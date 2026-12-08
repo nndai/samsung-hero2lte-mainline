@@ -88,9 +88,13 @@ static const struct mfd_cell s2mps15_devs[] = {
 	MFD_CELL_OF("s2mps13-clk", NULL, NULL, 0, 0, "samsung,s2mps13-clk"),
 };
 
+static const struct resource s2mps16_rtc_resources[] = {
+	DEFINE_RES_IRQ_NAMED(S2MPS16_IRQ_RTCA0, "alarm"),
+};
+
 static const struct mfd_cell s2mps16_devs[] = {
 	MFD_CELL_NAME("s2mps16-regulator"),
-	MFD_CELL_NAME("s2mps16-rtc"),
+	MFD_CELL_RES("s2mps16-rtc", s2mps16_rtc_resources),
 	MFD_CELL_OF("s2mps16-clk", NULL, NULL, 0, 0, "samsung,s2mps16-clk"),
 };
 
