@@ -45,3 +45,12 @@
 		mode-recovery = <0x12345674>;
 	};
 };
+
+/* the internal storage: a 32 GB UFS 2.0 device */
+&ufs {
+	status = "okay";
+};
+
+&ufs_phy {
+	status = "okay";
+};

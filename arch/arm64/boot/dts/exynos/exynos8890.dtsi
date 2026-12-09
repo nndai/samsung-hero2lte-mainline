@@ -967,6 +967,50 @@
 				      "unipro_cfg", "pcie_phy", "pcie_pll";
 		};
 
+		/*
+		 * The embedded UFS 2.0 host and its PHY. Samsung's universal8890
+		 * kernel programs them with exactly the Exynos7 (7420) values:
+		 * the PMA tables of phy-exynos7-ufs.c and the PCS/UniPro writes
+		 * of exynos7_ufs_pre_link/post_link. Only the PHY isolation
+		 * register moved (PMU 0x724, not 0x720) and there is one lane.
+		 */
+		ufs: ufs@155a0000 {
+			compatible = "samsung,exynos8890-ufs", "samsung,exynos7-ufs";
+			reg = <0x155a0000 0x100>,	/* HCI standard */
+			      <0x155a0100 0x200>,	/* vendor specific */
+			      <0x155a1000 0x800>,	/* UniPro */
+			      <0x155a2000 0x100>;	/* UFS protector */
+			reg-names = "hci", "vs_hci", "unipro", "ufsp";
+			interrupts = <GIC_SPI 209 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_ACLK_UFS_LINK_EMBEDDED>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_SCLK_UFSUNIPRO_EMBEDDED>;
+			clock-names = "core_clk", "sclk_unipro_main";
+			freq-table-hz = <0 0>, <0 0>;
+			lanes-per-direction = <1>;
+			pinctrl-0 = <&ufs_rst_n &ufs_refclk_out>;
+			pinctrl-names = "default";
+			phys = <&ufs_phy>;
+			phy-names = "ufs-phy";
+			status = "disabled";
+		};
+
+		ufs_phy: phy@155a1800 {
+			compatible = "samsung,exynos8890-ufs-phy",
+				     "samsung,exynos7-ufs-phy";
+			reg = <0x155a1800 0x800>;
+			reg-names = "phy-pma";
+			samsung,pmu-syscon = <&pmu_system_controller 0x724>;
+			#phy-cells = <0>;
+			/* one lane: rx1 is never used, rx0 stands in for it */
+			clocks = <&cmu_fsys0 CLK_MOUT_FSYS0_SCLK_FSYS0_24M_USER>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_PHYCLK_UFS_RX0_SYMBOL>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_PHYCLK_UFS_RX0_SYMBOL>,
+				 <&cmu_fsys0 CLK_GOUT_FSYS0_PHYCLK_UFS_TX0_SYMBOL>;
+			clock-names = "ref_clk", "rx1_symbol_clk",
+				      "rx0_symbol_clk", "tx0_symbol_clk";
+			status = "disabled";
+		};
+
 		mmc: mmc@15740000 {
 			compatible = "samsung,exynos8890-dw-mshc-smu",
 				     "samsung,exynos7-dw-mshc-smu";
