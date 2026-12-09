@@ -25,6 +25,15 @@
 	};
 };
 
+/*
+ * The MAX77854 (PMIC, charger, MUIC) at 0x66, its MUIC at 0x25. Mainline has
+ * no driver for it: the bus is enabled so userspace can reach the MUIC, whose
+ * switch S-Boot leaves open and which routes D+/D- to the AP's USB.
+ */
+&hsi2c_1 {
+	status = "okay";
+};
+
 &pmu_system_controller {
 	/* S-Boot reads the reboot reason from INFORM3, as on the 8895 */
 	reboot-mode {
