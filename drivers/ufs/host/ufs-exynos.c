@@ -2174,6 +2174,34 @@ static struct exynos_ufs_uic_attr exynos7_uic_attr = {
 	.pa_dbg_opt_suite1_off		= PA_DBG_OPTION_SUITE,
 };
 
+/* the Exynos7's, with Samsung's 8890 PA_DBG_OPTION_SUITE */
+static struct exynos_ufs_uic_attr exynos8890_uic_attr = {
+	.tx_trailingclks		= 0x10,
+	.tx_dif_p_nsec			= 3000000,	/* unit: ns */
+	.tx_dif_n_nsec			= 1000000,	/* unit: ns */
+	.tx_high_z_cnt_nsec		= 20000,	/* unit: ns */
+	.tx_base_unit_nsec		= 100000,	/* unit: ns */
+	.tx_gran_unit_nsec		= 4000,		/* unit: ns */
+	.tx_sleep_cnt			= 1000,		/* unit: ns */
+	.tx_min_activatetime		= 0xa,
+	.rx_filler_enable		= 0x2,
+	.rx_dif_p_nsec			= 1000000,	/* unit: ns */
+	.rx_hibern8_wait_nsec		= 4000000,	/* unit: ns */
+	.rx_base_unit_nsec		= 100000,	/* unit: ns */
+	.rx_gran_unit_nsec		= 4000,		/* unit: ns */
+	.rx_sleep_cnt			= 1280,		/* unit: ns */
+	.rx_stall_cnt			= 320,		/* unit: ns */
+	.rx_hs_g1_sync_len_cap		= SYNC_LEN_COARSE(0xf),
+	.rx_hs_g2_sync_len_cap		= SYNC_LEN_COARSE(0xf),
+	.rx_hs_g3_sync_len_cap		= SYNC_LEN_COARSE(0xf),
+	.rx_hs_g1_prep_sync_len_cap	= PREP_LEN(0xf),
+	.rx_hs_g2_prep_sync_len_cap	= PREP_LEN(0xf),
+	.rx_hs_g3_prep_sync_len_cap	= PREP_LEN(0xf),
+	.pa_dbg_clk_period_off		= PA_DBG_CLK_PERIOD,
+	.pa_dbg_opt_suite1_val		= 0x2e030103,
+	.pa_dbg_opt_suite1_off		= PA_DBG_OPTION_SUITE,
+};
+
 static const struct exynos_ufs_drv_data exynosauto_ufs_drvs = {
 	.uic_attr		= &exynos7_uic_attr,
 	.quirks			= UFSHCD_QUIRK_PRDT_BYTE_GRAN |
@@ -2221,6 +2249,145 @@ static const struct exynos_ufs_drv_data exynos_ufs_drvs = {
 	.post_link		= exynos7_ufs_post_link,
 	.pre_pwr_change		= exynos7_ufs_pre_pwr_change,
 	.post_pwr_change	= exynos7_ufs_post_pwr_change,
+};
+
+/*
+ * Exynos8890: the host and PHY are the Exynos7's, but the UFS Protector
+ * (FMP/SMU, the "ufsp" registers) belongs to the secure world: writing it
+ * from Linux, as exynos_ufs_config_smu() does, raises an SError. Samsung's
+ * universal8890 kernel asks EL3 instead, with the SIP calls shared with the
+ * 7420: FMP descriptors off, then the SMU initialised with protection off.
+ */
+#define EXYNOS8890_SMC_CMD_FMP		0xc2001810
+#define EXYNOS8890_SMC_CMD_SMU		0xc2001820
+#define EXYNOS8890_FMP_SECURITY		0x8
+#define EXYNOS8890_FMP_DESC_OFF		0x0
+#define EXYNOS8890_FMP_SMU_INIT		0x0
+#define EXYNOS8890_FMP_SMU_OFF		0x0
+#define EXYNOS8890_UFS_FMP_BASE		0x155a2000
+
+static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(EXYNOS8890_SMC_CMD_FMP, EXYNOS8890_FMP_SECURITY,
+		      EXYNOS8890_UFS_FMP_BASE, EXYNOS8890_FMP_DESC_OFF,
+		      0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_warn(ufs->hba->dev, "FMP security SMC failed: %ld\n", res.a0);
+
+	arm_smccc_smc(EXYNOS8890_SMC_CMD_SMU, EXYNOS8890_FMP_SMU_INIT,
+		      EXYNOS8890_FMP_SMU_OFF, 0, 0, 0, 0, 0, &res);
+	if (res.a0)
+		dev_warn(ufs->hba->dev, "SMU init SMC failed: %ld\n", res.a0);
+
+	return 0;
+}
+
+/*
+ * The rest of Samsung's 8890 link setup (exynos8890-hero*_common.dtsi
+ * phy-init, post-phy-init, calib-of-pwm/hs, and the universal8890 driver),
+ * in place of the Exynos7's: the 7420's TX/RX tweaks and its forced line
+ * reset are not part of it.
+ */
+#define EXYNOS8890_UNIP_DME_PACP_CNFBIT		0x0c8
+#define EXYNOS8890_UNIP_DME_LOCALL2TIMER0	0x098
+#define EXYNOS8890_UNIP_DME_REMOTEL2TIMER0	0x0a4
+
+static int exynos8890_ufs_pre_link(struct exynos_ufs *ufs)
+{
+	struct ufs_hba *hba = ufs->hba;
+	int i;
+
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_LOCAL_TX_LCC_ENABLE), 0x0);
+
+	exynos_ufs_enable_ov_tm(hba);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(0x401), 0x09);
+	for_each_ufs_tx_lane(ufs, i)
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x27a, i), 0x10);
+	for_each_ufs_rx_lane(ufs, i) {
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x30e, i), 0x01);
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x31f, i), 0x04);
+		ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x32c, i), 0x00);
+	}
+	exynos_ufs_disable_ov_tm(hba);
+
+	unipro_writel(ufs, 0x1, EXYNOS8890_UNIP_DME_PACP_CNFBIT);
+
+	return 0;
+}
+
+static int exynos8890_ufs_post_link(struct exynos_ufs *ufs)
+{
+	struct ufs_hba *hba = ufs->hba;
+
+	exynos_ufs_enable_dbg_mode(hba);
+	ufshcd_dme_set(hba, UIC_ARG_MIB(PA_SAVECONFIGTIME), 0x7d0);
+	exynos_ufs_disable_dbg_mode(hba);
+
+	return 0;
+}
+
+static int exynos8890_ufs_pre_pwr_change(struct exynos_ufs *ufs,
+					 struct ufs_pa_layer_attr *pwr)
+{
+	static const u32 local_l2[] = { 8000, 28000, 20000 };
+	static const u32 remote_l2[] = { 12000, 32000, 16000 };
+	struct ufs_hba *hba = ufs->hba;
+	int i;
+
+	/* the remote L2 timers, which the core leaves to us (quirk) */
+	for (i = 0; i < 3; i++) {
+		ufshcd_dme_set(hba, UIC_ARG_MIB(PA_PWRMODEUSERDATA0 + i),
+			       remote_l2[i]);
+		unipro_writel(ufs, local_l2[i],
+			      EXYNOS8890_UNIP_DME_LOCALL2TIMER0 + 4 * i);
+		unipro_writel(ufs, remote_l2[i],
+			      EXYNOS8890_UNIP_DME_REMOTEL2TIMER0 + 4 * i);
+	}
+
+	if (ufshcd_is_hs_mode(pwr)) {
+		if (max_t(u32, pwr->gear_rx, pwr->gear_tx) == UFS_HS_G3)
+			ufshcd_dme_set(hba, UIC_ARG_MIB(0x41a), 0x01);
+	} else {
+		exynos_ufs_enable_ov_tm(hba);
+		for_each_ufs_rx_lane(ufs, i)
+			ufshcd_dme_set(hba, UIC_ARG_MIB_SEL(0x337, i), 0x21);
+		exynos_ufs_disable_ov_tm(hba);
+	}
+
+	return 0;
+}
+
+static int exynos8890_ufs_post_pwr_change(struct exynos_ufs *ufs,
+					  const struct ufs_pa_layer_attr *pwr)
+{
+	if (!ufshcd_is_hs_mode(pwr))
+		ufshcd_dme_set(ufs->hba, UIC_ARG_MIB(0x41a), 0x00);
+
+	return 0;
+}
+
+static const struct exynos_ufs_drv_data exynos8890_ufs_drvs = {
+	.uic_attr		= &exynos8890_uic_attr,
+	.quirks			= UFSHCD_QUIRK_PRDT_BYTE_GRAN |
+				  UFSHCI_QUIRK_BROKEN_REQ_LIST_CLR |
+				  UFSHCI_QUIRK_BROKEN_HCE |
+				  UFSHCI_QUIRK_SKIP_RESET_INTR_AGGR |
+				  UFSHCD_QUIRK_BROKEN_OCS_FATAL_ERROR |
+				  UFSHCI_QUIRK_SKIP_MANUAL_WB_FLUSH_CTRL |
+				  UFSHCD_QUIRK_SKIP_DEF_UNIPRO_TIMEOUT_SETTING,
+	.opts			= EXYNOS_UFS_OPT_HAS_APB_CLK_CTRL |
+				  EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL |
+				  EXYNOS_UFS_OPT_BROKEN_RX_SEL_IDX |
+				  EXYNOS_UFS_OPT_SKIP_CONNECTION_ESTAB |
+				  EXYNOS_UFS_OPT_USE_SW_HIBERN8_TIMER |
+				  EXYNOS_UFS_OPT_UFSPR_SECURE,
+	.drv_init		= exynos8890_ufs_drv_init,
+	.pre_link		= exynos8890_ufs_pre_link,
+	.post_link		= exynos8890_ufs_post_link,
+	.pre_pwr_change		= exynos8890_ufs_pre_pwr_change,
+	.post_pwr_change	= exynos8890_ufs_post_pwr_change,
 };
 
 static struct exynos_ufs_uic_attr gs101_uic_attr = {
@@ -2314,6 +2481,8 @@ static const struct of_device_id exynos_ufs_of_match[] = {
 	  .data	      = &gs101_ufs_drvs },
 	{ .compatible = "samsung,exynos7-ufs",
 	  .data	      = &exynos_ufs_drvs },
+	{ .compatible = "samsung,exynos8890-ufs",
+	  .data	      = &exynos8890_ufs_drvs },
 	{ .compatible = "samsung,exynosautov9-ufs",
 	  .data	      = &exynosauto_ufs_drvs },
 	{ .compatible = "samsung,exynosautov9-ufs-vh",
