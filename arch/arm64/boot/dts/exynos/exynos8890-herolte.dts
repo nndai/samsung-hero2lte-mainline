@@ -113,6 +113,8 @@
 };
 
 &hsi2c_7 {
+	/* Samsung's kernel runs it at 400 kHz (its hsi2c default) */
+	clock-frequency = <400000>;
 	status = "okay";
 
 	touchscreen@48 {
