@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <linux/export.h>
+#include <linux/io.h>
 #include <linux/slab.h>
 
 #include <drm/drm_atomic.h>
@@ -198,6 +199,64 @@ static void drm_sysfb_memcpy(struct iosys_map *dst, const unsigned int *dst_pitc
 	drm_fb_memcpy(dst, dst_pitch, src, fb, clip);
 }
 
+/*
+ * XRGB8888 to ARGB8888 (a boot framebuffer whose format has alpha, as the
+ * Galaxy S7's "a8r8g8b8"): only the alpha byte changes, so set it while
+ * copying, two pixels at a time, straight into the framebuffer. The generic
+ * helper converts each line into a buffer and copies that out again, and
+ * took 30 ms for a 1440x2560 frame on the Exynos 8890's Cortex-A53s.
+ */
+static void drm_sysfb_xrgb8888_to_argb8888(struct iosys_map *dst, const unsigned int *dst_pitch,
+					   const struct iosys_map *src,
+					   const struct drm_framebuffer *fb,
+					   const struct drm_rect *clip,
+					   struct drm_format_conv_state *state)
+{
+	unsigned int width = drm_rect_width(clip), height = drm_rect_height(clip);
+	unsigned int spitch = fb->pitches[0];
+	unsigned int dpitch = dst_pitch && dst_pitch[0] ? dst_pitch[0] : width * 4;
+	const u8 *s;
+	unsigned int x, y;
+
+	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN) || src[0].is_iomem) {
+		drm_fb_xrgb8888_to_argb8888(dst, dst_pitch, src, fb, clip, state);
+		return;
+	}
+	s = (const u8 *)src[0].vaddr + fb->offsets[0] + clip->y1 * spitch + clip->x1 * 4;
+
+	if (dst[0].is_iomem) {
+		u8 __iomem *d = dst[0].vaddr_iomem;
+
+		for (y = 0; y < height; y++, s += spitch, d += dpitch) {
+			const u32 *sp = (const u32 *)s;
+			u8 __iomem *dp = d;
+
+			x = 0;
+			if (((uintptr_t)dp & 7) && width) {
+				__raw_writel(sp[0] | 0xff000000, dp);
+				x = 1;
+				dp += 4;
+			}
+			for (; x + 1 < width; x += 2, dp += 8)
+				__raw_writeq(((u64)sp[x] | ((u64)sp[x + 1] << 32)) |
+					     0xff000000ff000000ULL, dp);
+			if (x < width)
+				__raw_writel(sp[x] | 0xff000000, dp);
+		}
+		wmb();
+	} else {
+		u8 *d = dst[0].vaddr;
+
+		for (y = 0; y < height; y++, s += spitch, d += dpitch) {
+			const u32 *sp = (const u32 *)s;
+			u32 *dp = (u32 *)d;
+
+			for (x = 0; x < width; x++)
+				dp[x] = sp[x] | 0xff000000;
+		}
+	}
+}
+
 static drm_sysfb_blit_func drm_sysfb_get_blit_func(u32 dst_format, u32 src_format)
 {
 	if (src_format == dst_format) {
@@ -219,7 +278,7 @@ static drm_sysfb_blit_func drm_sysfb_get_blit_func(u32 dst_format, u32 src_forma
 		case DRM_FORMAT_BGR888:
 			return drm_fb_xrgb8888_to_bgr888;
 		case DRM_FORMAT_ARGB8888:
-			return drm_fb_xrgb8888_to_argb8888;
+			return drm_sysfb_xrgb8888_to_argb8888;
 		case DRM_FORMAT_XBGR8888:
 			return drm_fb_xrgb8888_to_xbgr8888;
 		case DRM_FORMAT_ABGR8888:
