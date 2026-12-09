@@ -1840,6 +1840,8 @@ static const struct regulator_ops s2mps16_buck_ops = {
 #define regulator_desc_s2mps16_ldo(num, min, step) {		\
 	.name		= "ldo"#num,				\
 	.id		= S2MPS16_LDO##num,			\
+	.of_match	= of_match_ptr("ldo"#num),		\
+	.regulators_node = of_match_ptr("regulators"),		\
 	.ops		= &s2mps16_ldo_ops,			\
 	.type		= REGULATOR_VOLTAGE,			\
 	.owner		= THIS_MODULE,				\
@@ -1856,6 +1858,8 @@ static const struct regulator_ops s2mps16_buck_ops = {
 #define regulator_desc_s2mps16_buck(num, min, step, vsel, enable) {	\
 	.name		= "buck"#num,					\
 	.id		= S2MPS16_BUCK##num,				\
+	.of_match	= of_match_ptr("buck"#num),			\
+	.regulators_node = of_match_ptr("regulators"),			\
 	.ops		= &s2mps16_buck_ops,				\
 	.type		= REGULATOR_VOLTAGE,				\
 	.owner		= THIS_MODULE,					\
