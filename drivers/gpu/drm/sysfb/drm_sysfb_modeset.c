@@ -412,19 +412,24 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
 		goto out_drm_gem_fb_end_cpu_access;
 
 	/*
-	 * There is no vblank: the event would be faked once the copy below is
-	 * done, and the compositor waits for it before drawing its next frame,
-	 * so drawing and copying took turns (on the Galaxy S7, 14 ms each).
-	 * Send it now instead. This copy reads only this commit's buffer,
-	 * which the compositor keeps until the next event, and the next
-	 * commit's copy waits for this one (the helpers' commit dependencies),
-	 * so the buffer the compositor gets back is never being read.
+	 * Hand the event over before the copy below, not after it: the
+	 * compositor waits for it before drawing its next frame, so drawing
+	 * and copying took turns (on the Galaxy S7, 14 ms each). With a vblank
+	 * (timer), it is armed for the next one, which paces the compositor at
+	 * the refresh rate while it draws during the copy; without, it is sent
+	 * now. This copy reads only this commit's buffer, which the compositor
+	 * keeps until the next event, and the next commit's copy waits for
+	 * this one (the helpers' commit dependencies), so the buffer the
+	 * compositor gets back is never being read.
 	 */
-	if (crtc_state->no_vblank && crtc_state->event) {
+	if (crtc_state->event) {
 		unsigned long flags;
 
 		spin_lock_irqsave(&dev->event_lock, flags);
-		drm_crtc_send_vblank_event(plane_state->crtc, crtc_state->event);
+		if (!crtc_state->no_vblank && drm_crtc_vblank_get(plane_state->crtc) == 0)
+			drm_crtc_arm_vblank_event(plane_state->crtc, crtc_state->event);
+		else
+			drm_crtc_send_vblank_event(plane_state->crtc, crtc_state->event);
 		crtc_state->event = NULL;
 		spin_unlock_irqrestore(&dev->event_lock, flags);
 	}

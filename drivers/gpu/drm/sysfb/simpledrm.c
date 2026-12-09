@@ -31,6 +31,8 @@
 #include <drm/drm_of.h>
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
+#include <drm/drm_vblank.h>
+#include <drm/drm_vblank_helper.h>
 
 #include "drm_sysfb_helper.h"
 
@@ -585,10 +587,12 @@ static const struct drm_plane_funcs simpledrm_primary_plane_funcs = {
 
 static const struct drm_crtc_helper_funcs simpledrm_crtc_helper_funcs = {
 	DRM_SYSFB_CRTC_HELPER_FUNCS,
+	DRM_CRTC_HELPER_VBLANK_FUNCS,
 };
 
 static const struct drm_crtc_funcs simpledrm_crtc_funcs = {
 	DRM_SYSFB_CRTC_FUNCS,
+	DRM_CRTC_VBLANK_TIMER_FUNCS,
 	.destroy = drm_crtc_cleanup,
 };
 
@@ -873,6 +877,16 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 						       width, height);
 
 	ret = drm_connector_attach_encoder(connector, encoder);
+	if (ret)
+		return ERR_PTR(ret);
+
+	/*
+	 * A vblank from a timer at the mode's 60 Hz: without one, the flip
+	 * event comes as soon as a frame is copied, and a compositor drawing
+	 * faster than the panel refreshes (70 frames a second on the Galaxy
+	 * S7) skips a refresh every few frames, which looks choppy.
+	 */
+	ret = drm_vblank_init(dev, 1);
 	if (ret)
 		return ERR_PTR(ret);
 
