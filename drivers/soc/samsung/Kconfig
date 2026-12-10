@@ -23,6 +23,16 @@ config EXYNOS_CHIPID
 	  Support for Samsung Exynos SoC ChipID and Adaptive Supply Voltage.
 	  This driver can also be built as module (exynos_chipid).
 
+config EXYNOS8890_DECON_VCLK
+	bool "Exynos8890 DECON video clock"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	depends on COMMON_CLK
+	help
+	  Run the Exynos8890 display controller's video clock from DISP_PLL
+	  instead of the oscillator the bootloader leaves it on, switching
+	  between two transfers to the panel. On the Galaxy S7 edge this
+	  takes the panel from 30 to 60 updates a second.
+
 config EXYNOS_USI
 	tristate "Exynos USI (Universal Serial Interface) driver"
 	default ARCH_EXYNOS && ARM64

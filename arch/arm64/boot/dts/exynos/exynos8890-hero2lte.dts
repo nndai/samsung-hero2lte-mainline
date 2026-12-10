@@ -30,6 +30,33 @@
  * no driver for it: the bus is enabled so userspace can reach the MUIC, whose
  * switch S-Boot leaves open and which routes D+/D- to the AP's USB.
  */
+&soc {
+	/*
+	 * DECON_F's video clock: S-Boot leaves it on the oscillator and the
+	 * S6E3HF4 is then updated at 30 Hz. Samsung's kernel runs it at 42 MHz
+	 * from DISP_PLL for this panel (WQHD, two DSC encoders).
+	 */
+	/*
+	 * It also sets the display's bus QoS as Samsung's BTS driver does:
+	 * at twice the read rate a busy GPU otherwise starves DECON.
+	 */
+	decon-vclk@13960000 {
+		compatible = "samsung,exynos8890-decon-vclk";
+		reg = <0x13960000 0x1000>,
+		      <0x11f30000 0x3000>, <0x11f40000 0x3000>,
+		      <0x10680000 0x3000>, <0x10690000 0x3000>,
+		      <0x13900000 0x100>;
+		reg-names = "decon", "bts-disp0-0", "bts-disp0-1",
+			    "bts-g3d0", "bts-g3d1", "dsim";
+		clocks = <&cmu_disp0 CLK_FOUT_DISP_PLL>,
+			 <&cmu_disp0 CLK_MOUT_DISP0_DISP_PLL>,
+			 <&cmu_disp0 CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0>,
+			 <&cmu_disp0 CLK_GOUT_DISP0_SCLK_DECON0_VCLK0>;
+		clock-names = "pll", "pll_mux", "vclk_mux", "vclk";
+		samsung,vclk-rate = <42000000>;
+	};
+};
+
 &hsi2c_1 {
 	status = "okay";
 };
