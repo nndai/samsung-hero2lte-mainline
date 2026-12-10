@@ -15,20 +15,22 @@ commit after it is one patch, with its author kept.
   MFD, regulators, clock and RTC, the MCT binding), taken from
   patchwork.kernel.org and rebased onto 7.3.
 - **homecharlygit** (ztOS): the S7 edge device tree, the UFS host and PHY,
-  the S6SA552 touchscreen driver, the S2MPS16 fixes and the `simpledrm`
-  speedups.
+  the S6SA552 touchscreen driver, the S2MPS16 fixes, the `simpledrm`
+  speedups and the DECON video clock driver (60 Hz).
 - The boot shim and Samsung boot image tools come from
   [dream2lte-mainline](https://github.com/proshiv85-byte/dream2lte-mainline).
 
 ## What works
 
 The 4 Cortex-A53 cores (the Mongoose cores stay off), 4 GB of RAM, the
-display through S-Boot's framebuffer (`simpledrm`, 1440x2560), the Mali-T880
+display through S-Boot's framebuffer (`simpledrm`, 1440x2560, 60 Hz: DECON's
+video clock is switched to DISP_PLL, with a panel watchdog), the Mali-T880
 MP12 GPU (`panfrost`), the S6SA552 touchscreen, the internal UFS storage
 (HS-G3, one lane), microSD, the keys, the S2MPS16 PMIC and RTC, and USB device
 mode once the MAX77854 MUIC's switch is closed (ztOS's initramfs does it).
 
-Not yet: CPU and GPU frequency scaling, a real display driver (DECON),
+Not yet: CPU and GPU frequency scaling, a full display driver (DECON/DSI
+scanout, DCS reads),
 brightness, Wi-Fi, Bluetooth, audio, the modem, sensors, the battery gauge,
 the cameras.
 
