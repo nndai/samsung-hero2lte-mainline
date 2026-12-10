@@ -24,7 +24,7 @@ commit after it is one patch, with its author kept.
 
 The 4 Cortex-A53 cores (the Mongoose cores stay off), 4 GB of RAM, the
 display through S-Boot's framebuffer (`simpledrm`, 1440x2560, 60 Hz: DECON's
-video clock is switched to DISP_PLL, with a panel watchdog), the Mali-T880
+video clock is switched to DISP_PLL 30 s after boot, with a panel watchdog), the Mali-T880
 MP12 GPU (`panfrost`), the S6SA552 touchscreen, the internal UFS storage
 (HS-G3, one lane), microSD, the keys, the S2MPS16 PMIC and RTC, and USB device
 mode once the MAX77854 MUIC's switch is closed (ztOS's initramfs does it).
