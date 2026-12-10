@@ -54,6 +54,7 @@
 			 <&cmu_disp0 CLK_GOUT_DISP0_SCLK_DECON0_VCLK0>;
 		clock-names = "pll", "pll_mux", "vclk_mux", "vclk";
 		samsung,vclk-rate = <42000000>;
+		samsung,switch-delay-ms = <30000>;
 	};
 };
 

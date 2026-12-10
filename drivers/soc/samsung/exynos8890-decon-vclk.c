@@ -108,7 +108,9 @@ struct decon_vclk {
 	struct clk *pll;
 	struct clk *pll_mux;
 	struct delayed_work watch;
+	struct delayed_work switch_work;
 	u32 frame;
+	u32 switch_delay_ms;
 	unsigned int recoveries;
 	unsigned int failed;
 };
@@ -196,11 +198,37 @@ static int decon_wait_transfer_end(struct decon_vclk *dv)
 	return -ETIMEDOUT;
 }
 
+static void decon_vclk_switch(struct work_struct *work)
+{
+	struct decon_vclk *dv = container_of(work, struct decon_vclk, switch_work.work);
+	struct device *dev = dv->dev;
+	u32 frame;
+	int ret;
+
+	ret = decon_wait_transfer_end(dv);
+	if (ret) {
+		/* DECON isn't running: switching can't catch it mid-transfer */
+		dev_info(dev, "no transfer to the panel seen\n");
+	}
+	ret = clk_set_parent(dv->vclk_mux, dv->pll_mux);
+	if (ret) {
+		dev_err(dev, "switching VCLK to the PLL: %d\n", ret);
+		return;
+	}
+
+	frame = readl(dv->regs + DECON_FRAME_ID);
+	msleep(100);
+	dev_info(dev, "VCLK %lu Hz, %u frames in 100 ms\n", clk_get_rate(dv->vclk),
+		 readl(dv->regs + DECON_FRAME_ID) - frame);
+	dv->frame = readl(dv->regs + DECON_FRAME_ID);
+	schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
+}
+
 static int decon_vclk_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct decon_vclk *dv;
-	u32 rate, frame;
+	u32 rate;
 	int ret;
 
 	dv = devm_kzalloc(dev, sizeof(*dv), GFP_KERNEL);
@@ -244,27 +272,15 @@ static int decon_vclk_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "selecting the PLL\n");
 
-	if (clk_is_match(clk_get_parent(dv->vclk_mux), dv->pll_mux)) {
-		dev_info(dev, "VCLK already runs from DISP_PLL\n");
-		return 0;
-	}
-
-	ret = decon_wait_transfer_end(dv);
-	if (ret) {
-		/* DECON isn't running: switching can't catch it mid-transfer */
-		dev_info(dev, "no transfer to the panel seen\n");
-	}
-	ret = clk_set_parent(dv->vclk_mux, dv->pll_mux);
-	if (ret)
-		return dev_err_probe(dev, ret, "switching VCLK to the PLL\n");
-
-	frame = readl(dv->regs + DECON_FRAME_ID);
-	msleep(100);
-	dev_info(dev, "VCLK %lu Hz, %u frames in 100 ms\n", clk_get_rate(dv->vclk),
-		 readl(dv->regs + DECON_FRAME_ID) - frame);
 	INIT_DELAYED_WORK(&dv->watch, decon_vclk_watch);
-	dv->frame = readl(dv->regs + DECON_FRAME_ID);
-	schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
+	INIT_DELAYED_WORK(&dv->switch_work, decon_vclk_switch);
+	/*
+	 * Not right away: early in boot, about 17 s in, something trips a panel
+	 * that already runs at 60 Hz (TE drops to 30 Hz or stops) in some boots.
+	 * What isn't known; nothing trips it afterwards, so wait until then.
+	 */
+	of_property_read_u32(dev->of_node, "samsung,switch-delay-ms", &dv->switch_delay_ms);
+	schedule_delayed_work(&dv->switch_work, msecs_to_jiffies(dv->switch_delay_ms));
 	return 0;
 }
 
