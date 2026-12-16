@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+#include "exynos8890-hero2lte.dts"
+
+/ {
+	chosen {
+		bootargs = "maxcpus=4 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused";
+		/delete-node/ framebuffer@e2a00000;
+	};
+
+
+	reserved-memory {
+		ramoops@92000000 {
+			/delete-property/ record-size;
+			console-size = <0x4000>;
+			pmsg-size = <0x4000>;
+		};
+	};
+
+	ram-reboot {
+		compatible = "syscon-reboot";
+		regmap = <&pmu_system_controller>;
+		offset = <0x400>;
+		mask = <1>;
+		value = <1>;
+	};
+};
+
+&pmu_system_controller {
+	reboot-mode {
+		/delete-property/ mode-bootloader;
+		/delete-property/ mode-download;
+	};
+};
+
+&soc {
+	/delete-node/ decon-vclk@13960000;
+};
+
+&ufs {
+	status = "disabled";
+};
+
+&ufs_phy {
+	status = "disabled";
+};
+
+&mmc {
+	status = "disabled";
+};
+
+&gpu {
+	/delete-property/ assigned-clocks;
+	/delete-property/ assigned-clock-rates;
+	status = "disabled";
+};
+
+&hsi2c_7 {
+	status = "disabled";
+};
+
+&usbdrd30_dwc3 {
+	dr_mode = "peripheral";
+	/delete-property/ usb-role-switch;
+	/delete-property/ role-switch-default-mode;
+};
+#include "exynos8890-hero2lte-full-ram.dtsi"
+&soc {
+	watchdog@10020000 {
+		compatible = "samsung,exynos8890-wdt";
+		reg = <0x10020000 0x100>;
+		clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_WDT_APOLLO>;
+		clock-names = "watchdog";
+		interrupts = <GIC_SPI 80 IRQ_TYPE_EDGE_RISING>;
+		samsung,syscon-phandle = <&pmu_system_controller>;
+		timeout-sec = <24>;
+	};
+};

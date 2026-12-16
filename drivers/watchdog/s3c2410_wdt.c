@@ -206,6 +206,8 @@ struct s3c2410_wdt {
 	const struct s3c2410_wdt_variant *drv_data;
 	struct regmap *pmureg;
 	u32 max_cnt;
+	unsigned int boot_rst_stat;
+	bool boot_rst_stat_valid;
 };
 
 static const struct s3c2410_wdt_variant drv_data_s3c6410 = {
@@ -240,6 +242,16 @@ static const struct s3c2410_wdt_variant drv_data_exynos7 = {
 	.rst_stat_bit = 23,	/* A57 WDTRESET */
 	.quirks = QUIRK_HAS_WTCLRINT_REG | QUIRK_HAS_PMU_MASK_RESET | \
 		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_AUTO_DISABLE,
+};
+
+static const struct s3c2410_wdt_variant drv_data_exynos8890 = {
+	.disable_reg = EXYNOS5_WDT_DISABLE_REG_OFFSET,
+	.mask_reset_reg = EXYNOS5_WDT_MASK_RESET_REG_OFFSET,
+	.mask_bit = 24,
+	.rst_stat_reg = EXYNOS5_RST_STAT_REG_OFFSET,
+	.rst_stat_bit = 24,
+	.quirks = QUIRK_HAS_PMU_MASK_RESET | QUIRK_HAS_PMU_RST_STAT |
+		  QUIRK_HAS_PMU_AUTO_DISABLE,
 };
 
 static const struct s3c2410_wdt_variant drv_data_exynos850_cl0 = {
@@ -371,6 +383,8 @@ static const struct s3c2410_wdt_variant drv_data_exynosautov920_cl1 = {
 };
 
 static const struct of_device_id s3c2410_wdt_match[] = {
+	{ .compatible = "samsung,exynos8890-wdt",
+	  .data = &drv_data_exynos8890 },
 	{ .compatible = "google,gs101-wdt",
 	  .data = &drv_data_gs101_cl0 },
 	{ .compatible = "samsung,s3c6410-wdt",
@@ -684,11 +698,30 @@ static inline unsigned int s3c2410wdt_get_bootstatus(struct s3c2410_wdt *wdt)
 	ret = regmap_read(wdt->pmureg, wdt->drv_data->rst_stat_reg, &rst_stat);
 	if (ret)
 		dev_warn(wdt->dev, "Couldn't get RST_STAT register\n");
-	else if (rst_stat & BIT(wdt->drv_data->rst_stat_bit))
-		return WDIOF_CARDRESET;
+	else {
+		wdt->boot_rst_stat = rst_stat;
+		wdt->boot_rst_stat_valid = true;
+		if (rst_stat & BIT(wdt->drv_data->rst_stat_bit))
+			return WDIOF_CARDRESET;
+	}
 
 	return 0;
 }
+
+static ssize_t boot_rst_stat_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct s3c2410_wdt *wdt = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "0x%08x\n", wdt->boot_rst_stat);
+}
+static DEVICE_ATTR_RO(boot_rst_stat);
+
+static struct attribute *s3c2410_boot_attrs[] = {
+	&dev_attr_boot_rst_stat.attr,
+	NULL,
+};
+static const struct attribute_group s3c2410_boot_group = { .attrs = s3c2410_boot_attrs };
 
 static inline int
 s3c2410_get_wdt_drv_data(struct platform_device *pdev, struct s3c2410_wdt *wdt)
@@ -864,6 +897,11 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 		return ret;
 
 	platform_set_drvdata(pdev, wdt);
+	if (wdt->boot_rst_stat_valid) {
+		ret = devm_device_add_group(dev, &s3c2410_boot_group);
+		if (ret)
+			dev_warn(dev, "Could not expose boot RST_STAT: %d\n", ret);
+	}
 
 	/* print out a statement of readiness */
 

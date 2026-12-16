@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+
+/ {
+	memory@80000000 {
+		reg = <0x0 0x80000000 0x7e400000>,
+		      <0x8 0x80000000 0x80000000>;
+	};
+};
+
+&{/reserved-memory} {
+	bootloader@80000000 {
+		reg = <0 0x80000000 0x80000>;
+		no-map;
+	};
+
+	snapshot@91200000 {
+		reg = <0 0x91200000 0xe00000>;
+		no-map;
+	};
+
+	firmware-log@92e02000 {
+		reg = <0 0x92e02000 0x296000>;
+		no-map;
+	};
+
+	ect@a0000000 {
+		reg = <0 0xa0000000 0x19000>;
+		no-map;
+	};
+
+	tima@b1000000 {
+		reg = <0 0xb1000000 0x200000>;
+		no-map;
+	};
+
+	vendor-multimedia@c0000000 {
+		reg = <0 0xc0000000 0x1ec00000>;
+		no-map;
+	};
+
+	modem@f0000000 {
+		reg = <0 0xf0000000 0x8800000>;
+		no-map;
+	};
+
+	secure-camera@fc000000 {
+		reg = <0 0xfc000000 0x1c00000>;
+		no-map;
+	};
+};
+
+/* Keep bus masters on the low bank used by the RAM bring-up. */
+
+&soc {
+	dma-ranges = <0x80000000 0x0 0x80000000 0x7e400000>;
+};
+
+&usbdrd30 {
+	dma-ranges = <0x80000000 0x80000000 0x7e400000>;
+};
