@@ -85,3 +85,10 @@ Ca `cpu.thermal` lấy mẫu khoảng 0,5 giây một lần. Mỗi lõi cần b�
 `wifi.tx-burst` chỉ xét cảnh báo mới trong lúc gửi. `debug.health` vẫn báo cả lỗi cũ cùng boot. Để thử tạo ring mới, ưu tiên chạy `wifi.tx-burst` ngay sau khi DHCP hoạt động, trước các bài tải khác. Các lượt sau có thể sử dụng lại ring đang mở.
 
 `collect` gọi `debug.collect` để lấy dmesg, journal, pstore và bootstatus trên Debian. Khi đang ở TWRP, dùng `collect --recovery-serial SERIAL` để thu bằng ADB. Log từng lượt được ghi vào PC. Giữ thư mục đó khi máy reset. `qualify` ghép các kết quả cùng SHA-256 BOOT và agent, lấy kết quả gần nhất đã thực thi cho mỗi ca. FAIL, ERROR hoặc thiếu ca đều chặn kết luận đạt.
+
+## Kết quả đối chiếu ngày 17/12/2026
+
+- Trước bản sửa TX, `wifi.tx-burst` tái hiện `invalid TCM index 0x0 (depth 0)`. Sau khi sửa, máy hoàn thành 16 lượt TX và `debug.health` đạt.
+- Trước bản sửa PHY, PCIe lần đầu báo `LTSSM 0x2`, sau đó dịch vụ thử lại và nhận DHCP. Với BOOT từ commit `f0e38fcf6`, ca `wifi.first-link` đạt ở 8,24 giây và ca `boot.clkout` hết lỗi -22. Kết quả này đến từ một lượt reboot qua TWRP.
+- Ca `cpu.thermal` trên cùng BOOT đạt 68,93°C, cả tám lõi bận 100% trong phút cuối. Sau tải, giới hạn xung đã tăng lại ở cả hai cụm. Ca đọc lại tệp UFS và volume Docker qua reboot cũng đạt.
+- Lượt đầy đủ nằm trong thư mục log `20261217-000616-ac9e1e`. Một lượt mở COM12 ngay sau reboot trước đó bị timeout ghi trong `20261217-000600-5e217d`.
