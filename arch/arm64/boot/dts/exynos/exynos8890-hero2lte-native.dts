@@ -3,14 +3,15 @@
 
 / {
 	chosen {
-		bootargs = "maxcpus=8 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused hero2lte_mixed_cache cpufreq.default_governor=userspace pci=nomsi";
+		bootargs = "maxcpus=8 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused hero2lte_mixed_cache cpufreq.default_governor=userspace pci=nomsi pstore.compress=none";
 		/delete-node/ framebuffer@e2a00000;
 	};
 
 	reserved-memory {
 		ramoops@92000000 {
-			/delete-property/ record-size;
-			console-size = <0x4000>;
+			/* Samsung 4.4 ess_pstore_init() splits 32 KiB into kmsg and pmsg. */
+			/delete-property/ console-size;
+			record-size = <0x4000>;
 			pmsg-size = <0x4000>;
 		};
 	};
