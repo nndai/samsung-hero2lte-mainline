@@ -30,6 +30,17 @@
 		pinctrl-0 = <&wifi_clkreq &wifi_enable_pins &wifi_reset_pins>;
 		reset-gpios = <&gpj1 2 GPIO_ACTIVE_LOW>;
 		enable-gpios = <&gpj1 3 GPIO_ACTIVE_HIGH>;
+
+		pcie@0,0 {
+			device_type = "pci";
+			reg = <0 0 0 0 0>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+
+			/* Samsung uses L1 without L0s for the BCM4359 link. */
+			aspm-no-l0s;
+		};
 	};
 };
 
