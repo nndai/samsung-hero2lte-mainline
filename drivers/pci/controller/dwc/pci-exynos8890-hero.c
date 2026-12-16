@@ -83,7 +83,7 @@ static void reset_phy_block(void __iomem *reg)
 	udelay(10);
 }
 
-static void exynos8890_phy_init(struct exynos8890_pcie *host)
+static int exynos8890_phy_init(struct exynos8890_pcie *host)
 {
 	/* Channel 0, 26 MHz reference, one lane, Gen 1. */
 	static const u8 common[] = {
@@ -101,6 +101,7 @@ static void exynos8890_phy_init(struct exynos8890_pcie *host)
 		0x00,
 	};
 	unsigned int i;
+	int ret;
 
 	update_bits(host->sysreg, BIT(1), 0);
 	update_bits(host->sysreg + 0xc, GENMASK(7, 1), 3 << 2);
@@ -116,6 +117,38 @@ static void exynos8890_phy_init(struct exynos8890_pcie *host)
 	update_bits(host->pcs + 0xc, BIT(4), BIT(4));
 	reset_phy_block(host->elbi + ELBI_MAC_RESET);
 	reset_phy_block(host->elbi + ELBI_PHY_RESET);
+
+	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++) {
+		ret = regmap_update_bits(host->cmu, phy_clk_regs[i],
+					 PHY_CLK_SELECT | PHY_CLK_IGNORE, PHY_CLK_SELECT);
+		if (ret)
+			return ret;
+	}
+	update_bits(host->elbi + ELBI_SW_WAKE, BIT(1), 0);
+	return 0;
+}
+
+/* Samsung 4.4 exynos_pcie_resumed_phydown() runs before WLAN_REG_ON. */
+static int exynos8890_phy_park(struct exynos8890_pcie *host)
+{
+	unsigned int i;
+	int ret;
+
+	ret = exynos8890_phy_init(host);
+	if (ret)
+		return ret;
+
+	/* exynos_phy_all_pwrdn() from pci-exynos8890_cal.c */
+	update_bits(host->phy + 0x15 * 4, GENMASK(6, 3), GENMASK(6, 3));
+	writel(0xff, host->phy + 0x4e * 4);
+	writel(0x3f, host->phy + 0x4f * 4);
+	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++) {
+		ret = regmap_update_bits(host->cmu, phy_clk_regs[i],
+					 PHY_CLK_SELECT | PHY_CLK_IGNORE, host->saved_mux[i]);
+		if (ret)
+			return ret;
+	}
+	return 0;
 }
 
 static bool link_active(u32 state)
@@ -151,7 +184,6 @@ static int exynos8890_init(struct dw_pcie_rp *port)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(port);
 	struct exynos8890_pcie *host = container_of(pci, struct exynos8890_pcie, pci);
-	unsigned int i;
 	int ret, irq;
 
 	dev_info(pci->dev, "Wi-Fi PCIe starting ELBI and PCS setup\n");
@@ -168,14 +200,9 @@ static int exynos8890_init(struct dw_pcie_rp *port)
 	writel(BIT(1), host->elbi + ELBI_LINKDOWN_RESET);
 	update_bits(host->elbi + ELBI_Q_CHANNEL, GENMASK(1, 0), GENMASK(1, 0));
 	dev_info(pci->dev, "Wi-Fi PCIe applying PHY calibration\n");
-	exynos8890_phy_init(host);
-	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++) {
-		ret = regmap_update_bits(host->cmu, phy_clk_regs[i],
-					 PHY_CLK_SELECT | PHY_CLK_IGNORE, PHY_CLK_SELECT);
-		if (ret)
-			return ret;
-	}
-	update_bits(host->elbi + ELBI_SW_WAKE, BIT(1), 0);
+	ret = exynos8890_phy_init(host);
+	if (ret)
+		return ret;
 	writel(1, host->elbi + ELBI_L1_WORKAROUND);
 
 	/* Channel 0 uses the legacy viewport within its single DBI page. */
@@ -294,12 +321,18 @@ static int exynos8890_pcie_probe(struct platform_device *pdev)
 	ret = clk_bulk_prepare_enable(NUM_BUS_CLOCKS, host->bus_clocks);
 	if (ret)
 		return ret;
-	gpiod_set_value_cansleep(host->enable, 1);
-	msleep(200);
 	ret = regmap_update_bits(host->pmu, PMU_WIFI0_PHY, BIT(0), BIT(0));
 	if (ret)
 		goto disable_wlan;
 
+	/* Hold PERST and WLAN_EN inactive during initial PHY calibration. */
+	writel(0, host->elbi + ELBI_LTSSM_ENABLE);
+	ret = exynos8890_phy_park(host);
+	if (ret)
+		goto restore_phy;
+
+	gpiod_set_value_cansleep(host->enable, 1);
+	msleep(200);
 	dev_info(dev, "Wi-Fi PCIe PHY power on, clearing PHY power-down\n");
 	update_bits(host->phy + 0x15 * 4, GENMASK(6, 3), 0);
 	writel(0, host->phy + 0x4e * 4);
@@ -312,6 +345,7 @@ static int exynos8890_pcie_probe(struct platform_device *pdev)
 
 	writel(0, host->elbi + ELBI_IRQ_ENABLE);
 	writel(0, host->elbi + ELBI_LTSSM_ENABLE);
+restore_phy:
 	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++)
 		regmap_update_bits(host->cmu, phy_clk_regs[i],
 				   PHY_CLK_SELECT | PHY_CLK_IGNORE, host->saved_mux[i]);
