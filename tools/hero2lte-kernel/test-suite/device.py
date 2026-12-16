@@ -12,7 +12,7 @@ import re
 import select
 import threading
 import shutil
-import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -154,6 +154,94 @@ def temperatures():
     return temps
 
 
+def thermal_policy(_):
+    zones = {}
+    for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
+        label = read(zone / "type")
+        if label not in ("apollo-cpu", "mngs-cpu"):
+            continue
+        trips = []
+        for path in sorted(zone.glob("trip_point_*_temp")):
+            base = str(path)[:-4]
+            trips.append({"type": read(base + "type"), "mc": int(read(path)),
+                          "hyst_mc": int(read(base + "hyst"))})
+        zones[label] = {"policy": read(zone / "policy"), "trips": trips}
+    notes.append({"thermal_zones": zones})
+    for name in ("apollo-cpu", "mngs-cpu"):
+        require(name in zones and zones[name]["policy"] == "step_wise", f"{name} policy")
+        trips = zones[name]["trips"]
+        passive = [t for t in trips if t["type"] == "passive"]
+        levels = [t["mc"] for t in passive]
+        require(len(levels) == (5 if name == "apollo-cpu" else 3) and
+                levels == sorted(set(levels)) and levels[-1] <= 70000,
+                f"{name} cooling steps incompatible with 70 C: {levels}")
+        require(all(t["hyst_mc"] == 3000 for t in passive), f"{name} hysteresis")
+        require(any(t["type"] == "critical" and t["mc"] == 105000 for t in trips),
+                f"{name} critical trip")
+    return zones
+
+
+def cpu_limits():
+    base = Path("/sys/devices/system/cpu/cpufreq")
+    return [int(read(base / f"policy{i}/scaling_max_freq")) for i in (0, 4)]
+
+
+def thermal_load(_):
+    cpu_state(None)
+    samples = []
+    workers = []
+    before = cpu_limits()
+    start = time.monotonic()
+    try:
+        # Bound each child even if the serial agent exits mid-test.
+        for _ in range(8):
+            workers.append(subprocess.Popen(
+                ["/usr/bin/busybox", "timeout", "110", "/usr/bin/busybox",
+                 "sha256sum", "/dev/zero"], stdout=subprocess.DEVNULL, start_new_session=True))
+        previous = core_counters({})
+        while time.monotonic() - start < 90:
+            time.sleep(.5)
+            require(all(p.poll() is None for p in workers), "Worker stopped early")
+            previous = core_counters(previous)
+            require(len(previous) == 8, "A CPU went offline")
+            sample = {"t": round(time.monotonic() - start, 2), "mc": temperatures(),
+                      "max_khz": cpu_limits(), "khz": [v["khz"] for v in previous.values()],
+                      "busy_pct": [v["busy_pct"] for v in previous.values()]}
+            samples.append(sample)
+            send_line("@SS7E PROGRESS cpu.thermal " + json.dumps(sample))
+            require(max(sample["mc"].values()) < 85000, "Thermal test stopped at 85 C")
+    finally:
+        for worker in workers:
+            worker.kill()
+        for worker in workers:
+            worker.wait()
+        notes.append({"before_khz": before, "thermal_samples": samples})
+    steady = [s for s in samples if s["t"] >= 30]
+    require(len(steady) >= 60, "Insufficient data in the last minute")
+    peaks = sorted(max(s["mc"].values()) for s in steady)
+    p95 = peaks[(95 * len(peaks) - 1) // 100]
+    busy = [sum(s["busy_pct"][i] or 0 for s in steady) / len(steady) for i in range(8)]
+    minimum = [min(s["max_khz"][i] for s in samples) for i in (0, 1)]
+    restored = []
+    for _ in range(30):
+        time.sleep(1)
+        restored.append({"max_khz": cpu_limits(), "mc": temperatures()})
+        if restored[-1]["max_khz"] == [1586000, 2288000]:
+            break
+    summary = {"steady_p95_mc": p95, "steady_peak_mc": peaks[-1],
+               "peak_mc": max(max(s["mc"].values()) for s in samples),
+               "mean_busy_pct": [round(x, 1) for x in busy], "min_caps_khz": minimum,
+               "recovery": restored}
+    notes.append({"thermal_result": summary})
+    require(min(busy) >= 85, "Expected sustained load on every core")
+    require(p95 <= 70000, f"Steady p95 exceeded 70 C: {p95} mC")
+    for i, cluster in enumerate(("apollo-cpu", "mngs-cpu")):
+        if max(s["mc"][cluster] for s in samples) >= 60000:
+            require(minimum[i] < [1586000, 2288000][i], f"{cluster} failed to throttle")
+            require(restored[-1]["max_khz"][i] > minimum[i], f"{cluster} cap did not recover")
+    return summary
+
+
 def display(_):
     require("tty0" in read("/sys/class/tty/console/active").split(), "tty0 console missing")
     require(read("/sys/class/graphics/fb0/virtual_size") == "1440,2560", "Unexpected framebuffer")
@@ -249,12 +337,14 @@ def docker_ready(_):
 
 
 def zram(_):
+    states = read("/sys/power/state").split()
+    require("disk" not in states, "Native RAM-only swap profile has hibernation enabled")
     require(re.search(r"^/dev/zram0\s", read("/proc/swaps"), re.M), "zram swap inactive")
     require("[lz4]" in read("/sys/block/zram0/comp_algorithm"), "Wrong zram compressor")
     size = int(read("/sys/block/zram0/disksize"))
     mm = read("/sys/block/zram0/mm_stat").split()
     require(0 < size <= 512 << 20 and 0 < int(mm[3]) <= 256 << 20, "zram bounds invalid")
-    return {"logical_bytes": size, "physical_limit_bytes": int(mm[3])}
+    return {"logical_bytes": size, "physical_limit_bytes": int(mm[3]), "sleep_states": states}
 
 
 def container_rm(name):
@@ -344,6 +434,36 @@ def network_transfers(a, count, container=False):
     require(all(r["rc"] == 0 and r["bytes"] == a["size"] and r.get("sha256") == a["sha"]
                 for r in rows), f"{count} transfers did not all finish with matching SHA-256")
     return {"transfers": rows}
+
+
+def tx_burst(a):
+    wifi = wifi_state(None)
+    url = urlsplit(endpoint(a))
+    before = out("dmesg", "--color=never")
+
+    def upload(priority):
+        payload = os.urandom(65536)
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=12)
+        try:
+            conn.connect()
+            conn.sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, priority << 5)
+            conn.request("POST", url.path, body=payload)
+            response = conn.getresponse()
+            require(response.status == 200 and response.read(65).decode() ==
+                    hashlib.sha256(payload).hexdigest(), f"TX priority {priority}: bad digest")
+            return len(payload)
+        finally:
+            conn.close()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        sent = sum(pool.map(upload, list(range(8)) * 2))
+    after = out("dmesg", "--color=never")
+    pattern = r"invalid (?:TCM|DMA) index|Flowring creation failed|timed out waiting for txstatus"
+    previous = set(line for line in before.splitlines() if re.search(pattern, line, re.I))
+    errors = [line for line in after.splitlines() if line not in previous and re.search(pattern, line, re.I)]
+    require(not errors, f"New TX ring warnings: {errors[-2:]}")
+    require(wifi_state(None) == wifi, "Wi-Fi lease or endpoint changed")
+    return {"bytes_sent": sent, "requests": 16, "prior_warnings": len(previous)}
 
 
 def ufs_download(a):
@@ -488,7 +608,8 @@ def collect(_):
 def kernel_health(_):
     log = out("dmesg", "--color=never")
     serious = [l for l in log.splitlines() if re.search(
-        r"Kernel panic|Internal error: Oops|soft lockup|hard LOCKUP|I/O error|invalid TCM index", l, re.I)]
+        r"Kernel panic|Internal error: Oops|soft lockup|hard LOCKUP|I/O error|invalid (?:TCM|DMA) index|"
+        r"CPU DVFS fault|Flowring creation failed|timed out waiting for txstatus|rcu: .*detected stalls", l, re.I)]
     boot = read(BOOT)
     notes.append({"boot_id": boot, "kernel_errors": serious})
     require(not serious, f"Kernel error detected: {serious[-3:]}")
@@ -602,6 +723,25 @@ def bus_start(_):
     return wifi
 
 
+def boot_probe(_):
+    log = out("journalctl", "-b", "-k", "--no-pager", "-o", "short-monotonic")
+    require("Linux version" in log, "Early boot log unavailable")
+    failures = [row for row in log.splitlines()
+                if "exynos-clkout" in row and ("cannot match parent" in row or "failed" in row)]
+    require(not failures, f"Unsupported clock-output probe: {failures[-1:]}")
+    return {"clkout_probe_errors": failures}
+
+
+def first_link(_):
+    journal = out("journalctl", "-b", "-k", "--no-pager", "-o", "short-monotonic")
+    events = [row for row in journal.splitlines() if "157a0000.pcie" in row and
+              ("Wi-Fi link training timed out" in row or "Wi-Fi PCIe link active" in row)]
+    notes.append({"link_events": events})
+    require("Wi-Fi PCIe probe requested" in journal and events, "Missing original PCIe probe log")
+    require("link active" in events[0], f"First training failed: {events[0]}")
+    return {"first_link": events[0], "attempts": len(events)}
+
+
 def persistence_prepare(_):
     require_ufs()
     state.mkdir(mode=0o700, exist_ok=True)
@@ -669,10 +809,12 @@ def move_marker(directory, restore):
 
 CASES = {
     "boot.ufs": identity,
+    "boot.clkout": boot_probe, "wifi.first-link": first_link,
     "ufs.persistence.prepare": persistence_prepare, "ufs.persistence": persistence_check,
     "boot.sd.prepare": lambda _: fallback_marker(False), "boot.sd.restore": lambda _: fallback_marker(True),
     "boot.sd": sd_boot,
     "cpu.info": cpu_state, "oled.console": display, "debug.pstore": pstore,
+    "cpu.thermal": thermal_load, "cpu.policy": thermal_policy, "wifi.tx-burst": tx_burst,
     "ufs.write": ufs_write, "ufs.trim": trim_state, "sd.write": sd_write, "wifi.boot": wifi_state,
     "wifi.single": lambda a: network_transfers(a, 1),
     "wifi.parallel": lambda a: network_transfers(a, 4), "wifi.ufs": ufs_download,

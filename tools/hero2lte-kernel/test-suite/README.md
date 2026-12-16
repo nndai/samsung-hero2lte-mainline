@@ -1,5 +1,7 @@
 # Bộ test Galaxy S7 edge chạy Debian 13
 
+[Danh sách từng ca, tiêu chí đạt và lệnh chạy lại](TEST-CASES.md)
+
 Mã test nằm trong Git. Windows giữ một phiên COM12 cho cả lượt chạy và chỉ gửi mã ca kiểm qua JSON. Debian chạy chương trình `device.py` đã cài. Log nằm trên PC, mỗi lượt một thư mục, ghi trực tiếp trong lúc chạy.
 
 ## Cài trên PC và điện thoại
@@ -24,8 +26,9 @@ Cho phép TCP từ IP S7 edge tới Python trên mạng thử nếu firewall PC 
 | Nhóm | Ca kiểm |
 | --- | --- |
 | hardware | Debian systemd trên UFS, 8 lõi, RAM, DVFS và nhiệt, framebuffer và console OLED, pstore, dấu panic và lỗi UFS |
+| thermal | Ngưỡng hạ xung, 90 giây tải 8 lõi, nhiệt độ ổn định và khôi phục giới hạn xung khi nguội |
 | storage | Ghi, flush và đối chiếu SHA-256 trên USERDATA và SS7E_DATA, đọc cấu hình TRIM |
-| wifi | Kết nối, DHCP, route, endpoint BCM4359, trạng thái dịch vụ retry, tải đơn và song song có kiểm hash, tải xuống UFS và giải nén offline |
+| wifi | Kết nối, DHCP, route, BCM4359, dịch vụ retry, gửi đồng thời nhiều mức ưu tiên, tải đơn và song song có kiểm hash, tải xuống UFS và giải nén offline |
 | docker | Module đúng phiên bản gồm `xt_nat`, overlay2, cgroup v2, CPU quota, swap zram thực tế, OOM, volume, DNS, NAT, publish cổng 18080 từ PC |
 | stress | Tạo/gỡ container với network none và bridge, kéo image, 8 worker tải cùng mạng và UFS, ghi tải/xung từng lõi và nhiệt |
 | physical | Nhìn OLED, cold boot Wi-Fi, tắt/bật điểm phát trên cùng boot, quan sát tự phục hồi PCIe, microSD fallback qua USB, đọc lại tệp UFS qua reboot |

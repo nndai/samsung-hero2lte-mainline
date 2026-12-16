@@ -19,15 +19,18 @@ import uuid
 from pathlib import Path
 
 GROUPS = {
-    "hardware": ["boot.ufs", "cpu.info", "oled.console", "debug.pstore", "debug.health"],
+    "hardware": ["boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
+                 "debug.pstore", "debug.health"],
+    "thermal": ["cpu.policy", "cpu.thermal", "debug.health"],
     "storage": ["ufs.write", "sd.write", "ufs.trim"],
-    "wifi": ["wifi.boot", "wifi.startup", "wifi.single", "wifi.parallel", "wifi.ufs"],
+    "wifi": ["wifi.boot", "wifi.startup", "wifi.first-link", "wifi.tx-burst",
+             "wifi.single", "wifi.parallel", "wifi.ufs"],
     "docker": ["docker.runtime", "swap.zram", "docker.limits", "docker.oom",
                "docker.volume", "docker.nat", "docker.internet", "docker.publish"],
     "stress": ["docker.churn.none", "docker.churn.bridge", "docker.pull", "load.combined", "debug.health"],
     "physical": ["oled.visual", "wifi.cold", "wifi.ap-cycle", "wifi.pcie-recovery", "boot.sd", "ufs.persistence", "docker.volume.reboot"],
 }
-NETWORK = {"wifi.single", "wifi.parallel", "wifi.ufs", "docker.nat", "load.combined"}
+NETWORK = {"wifi.single", "wifi.parallel", "wifi.ufs", "wifi.tx-burst", "docker.nat", "load.combined"}
 DOCKER = {"docker.limits", "docker.oom", "docker.volume", "docker.nat",
           "docker.internet", "docker.publish", "load.combined", "docker.churn.none", "docker.churn.bridge",
           "docker.pull", "docker.volume.prepare", "docker.volume.reboot"}
@@ -106,6 +109,22 @@ class Fixture:
         this = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                if self.client_address[0] != this.peer or self.path != "/" + this.token:
+                    self.send_error(404)
+                    return
+                if self.headers.get("Content-Length") != "65536":
+                    self.send_error(400)
+                    return
+                self.connection.settimeout(15)
+                data = self.rfile.read(65536)
+                digest = hashlib.sha256(data).hexdigest().encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(digest)))
+                self.end_headers()
+                self.wfile.write(digest)
+                self.log_message("received=%d sha256=%s", len(data), digest.decode())
+
             def do_GET(self):
                 if self.client_address[0] != this.peer or self.path != "/" + this.token:
                     self.send_error(404)
@@ -167,12 +186,30 @@ def local_result(case, status, reason, **meta):
     return dict(case=case, status=status, message=reason, **meta)
 
 
+def wifi_ready(usb, case):
+    # The kernel exposes USB while PCIe retry and DHCP are still in flight.
+    start = time.monotonic()
+    attempts = []
+    while True:
+        result = usb.ask(case)
+        waited = round(time.monotonic() - start, 2)
+        if passed(result) or result["status"] != "FAIL" or waited >= 75:
+            result.update(waited_s=waited, startup_attempts=attempts)
+            return result
+        attempts.append(result)
+        time.sleep(2)
+
+
 def selected(names):
     if "all" in names:
-        return list(dict.fromkeys(c for group in GROUPS.values() for c in group))
+        names = list(GROUPS)
     quick = GROUPS["hardware"] + ["wifi.boot", "swap.zram", "docker.runtime"]
     expanded = (quick if name == "quick" else GROUPS.get(name, [name]) for name in names)
-    return list(dict.fromkeys(case for cases in expanded for case in cases))
+    cases = list(dict.fromkeys(case for group in expanded for case in group))
+    if "debug.health" in cases:
+        cases.remove("debug.health")
+        cases.append("debug.health")
+    return cases
 
 
 def collect_recovery(a, directory):
@@ -239,6 +276,21 @@ def install(a, directory, wire):
         fixture.close()
 
 
+def request_recovery(a, directory, wire):
+    with UsbInstall(a.port, wire) as usb:
+        usb.start()
+        probe = usb.ask("boot.ufs")
+        archive(directory, "before-recovery.json", probe)
+        if not passed(probe) or probe["candidate"] != a.expect_boot:
+            usb.send('{"case":"exit"}')
+            raise ValueError("Expected hero2lte UFS boot and matching full BOOT SHA-256")
+        usb.send('{"case":"exit"}')
+        time.sleep(1)
+        usb.send("systemctl reboot --reboot-argument=recovery")
+        usb.ser.flush()
+    print(f"Requested recovery. Verify TWRP via ADB. Log: {directory.resolve()}")
+
+
 class UsbInstall(Usb):
     def __enter__(self):
         return self
@@ -261,7 +313,7 @@ def local_observation(usb, case, a):
             return local_result(case, "FAIL", "Boot ID did not change")
         if not a.before_boot or input("Máy vừa được tắt hẳn rồi bật bằng nút nguồn? [y/N] ").strip().lower() != "y":
             return local_result(case, "SKIP", "Requires --before-boot and a confirmed cold boot")
-        result = usb.ask("wifi.startup")
+        result = wifi_ready(usb, "wifi.startup")
         result["case"] = case
         return result
     if case == "wifi.ap-cycle":
@@ -322,9 +374,13 @@ def execute(a, directory, wire):
                 result = local_result(case, "SKIP", "Requires --disruptive")
             elif case in PHYSICAL:
                 result = local_observation(usb, case, a)
+            elif case in ("wifi.boot", "wifi.startup"):
+                result = wifi_ready(usb, case)
             elif case in NETWORK:
                 if not fixture:
                     result = local_result(case, "SKIP", "Specify --bind and --target IPv4 addresses")
+                elif case == "wifi.tx-burst":
+                    result = usb.ask(case, fixture.prepare(b""))
                 else:
                     size = a.mib << 20
                     payload = os.urandom(size)
@@ -334,7 +390,9 @@ def execute(a, directory, wire):
                     else:
                         meta = fixture.prepare(payload)
                     streams = 4 if case in ("wifi.parallel", "load.combined") else 1
-                    result = usb.ask(case, meta, 90 + 2 * streams * (a.mib + 1))
+                    result = usb.ask(case, meta, 150 + 2 * streams * (a.mib + 1))
+            elif case == "cpu.thermal":
+                result = usb.ask(case, timeout=155)
             elif case == "docker.pull":
                 result = usb.ask(case, {"image": a.image}, timeout=190)
             elif case == "docker.publish":
@@ -407,7 +465,7 @@ def qualify(base, runs):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("list", "install", "test", "collect", "qualify"))
+    p.add_argument("action", choices=("list", "install", "test", "collect", "qualify", "recovery"))
     p.add_argument("cases", nargs="*")
     p.add_argument("--port", default="COM12")
     p.add_argument("--bind", type=str, help="PC IPv4 on the same LAN")
@@ -420,6 +478,7 @@ def main():
     p.add_argument("--interactive", action="store_true")
     p.add_argument("--disruptive", action="store_true")
     p.add_argument("--before-boot")
+    p.add_argument("--expect-boot", help="Full BOOT SHA-256 for an explicit recovery reboot")
     a = p.parse_intermixed_args()
     for address in (a.bind, a.target):
         if address:
@@ -433,6 +492,15 @@ def main():
         return qualify(a.out, a.cases)
     directory = run_dir(a.out)
     with (directory / "serial.log").open("wb") as wire:
+        if a.action == "recovery":
+            if not a.disruptive or not re.fullmatch(r"[0-9a-f]{64}", a.expect_boot or ""):
+                p.error("recovery requires --disruptive --expect-boot SHA256")
+            try:
+                request_recovery(a, directory, wire)
+                return 0
+            except (OSError, ValueError) as e:
+                print(f"ERROR recovery: {e}. Log: {directory.resolve()}", file=sys.stderr)
+                return 1
         if a.action == "install":
             if not a.target or not a.bind:
                 p.error("install requires --bind and --target")
