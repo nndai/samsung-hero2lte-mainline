@@ -3,7 +3,7 @@
 
 / {
 	chosen {
-		bootargs = "maxcpus=8 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused hero2lte_mixed_cache cpufreq.default_governor=userspace";
+		bootargs = "maxcpus=8 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused hero2lte_mixed_cache cpufreq.default_governor=userspace pci=nomsi";
 		/delete-node/ framebuffer@e2a00000;
 	};
 
@@ -82,3 +82,9 @@
 };
 #include "exynos8890-hero2lte-ufs.dtsi"
 #include "exynos8890-hero2lte-cpu.dtsi"
+
+#include "exynos8890-hero2lte-wifi-pcie.dtsi"
+
+&{/pcie@157a0000} {
+	dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x7e400000>;
+};

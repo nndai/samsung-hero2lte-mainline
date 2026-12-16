@@ -392,6 +392,14 @@ config PCIE_ROCKCHIP_DW_EP
 	  Enables support for the DesignWare PCIe controller in the
 	  Rockchip SoC (except RK3399) to work in endpoint mode.
 
+config PCI_EXYNOS8890_HERO2LTE
+	bool "Samsung Galaxy S7 edge Exynos8890 Wi-Fi PCIe host"
+	depends on ARCH_EXYNOS && OF && GPIOLIB
+	select PCIE_DW_HOST
+	help
+	  Bring up the Galaxy S7 edge Exynos8890 channel 0 host in legacy
+	  INTx mode on explicit request from the diagnostic system.
+
 config PCI_EXYNOS
 	tristate "Samsung Exynos PCIe controller"
 	depends on ARCH_EXYNOS || COMPILE_TEST

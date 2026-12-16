@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/ {
+	pcie@157a0000 {
+		compatible = "samsung,hero2lte-wifi-pcie";
+		device_type = "pci";
+		reg = <0 0x157a0000 0x1000>, <0 0x1c000000 0x1000>,
+		      <0 0x15660000 0x1000>, <0 0x15630000 0x1000>,
+		      <0 0x15601044 0x10>, <0 0x156f0000 0x128>;
+		reg-names = "dbi", "config", "elbi", "phy", "sysreg", "pcs";
+		#address-cells = <3>;
+		#size-cells = <2>;
+		#interrupt-cells = <1>;
+		interrupts = <GIC_SPI 204 IRQ_TYPE_EDGE_RISING>;
+		interrupt-map-mask = <0 0 0 0>;
+		interrupt-map = <0 0 0 0 &gic GIC_SPI 204 IRQ_TYPE_EDGE_RISING>;
+		bus-range = <0 0xff>;
+		ranges = <0x81000000 0 0 0 0x1c001000 0 0x10000>,
+			 <0x82000000 0 0x1c011000 0 0x1c011000 0 0x1feefff>;
+		num-lanes = <1>;
+		max-link-speed = <1>;
+		samsung,pmu = <&pmu_system_controller>;
+		samsung,fsys1 = <&cmu_fsys1>;
+		clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_PCLK_PCIE_WIFI0>,
+			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_DBI>,
+			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_SLV>,
+			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_PCIE_WIFI0_MSTR>,
+			 <&cmu_fsys1 CLK_GOUT_FSYS1_ACLK_AHB2AXI_PCIE_WIFI0>;
+		clock-names = "pclk", "dbi", "slv", "mstr", "pcie_bus";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_clkreq &wifi_enable_pins &wifi_reset_pins>;
+		reset-gpios = <&gpj1 2 GPIO_ACTIVE_LOW>;
+		enable-gpios = <&gpj1 3 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&cmu_fsys1 {
+	compatible = "samsung,exynos8890-cmu-fsys1", "syscon";
+};
+
+&pinctrl_peric1 {
+	wifi_clkreq: wifi-clkreq-pins {
+		samsung,pins = "gpj1-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
+
+	wifi_enable_pins: wifi-enable-pins {
+		samsung,pins = "gpj1-3";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
+
+	wifi_reset_pins: wifi-reset-pins {
+		samsung,pins = "gpj1-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+	};
+};
