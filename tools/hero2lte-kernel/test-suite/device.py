@@ -434,11 +434,13 @@ def stress(a):
     name = "ss7e-test-" + uuid.uuid4().hex[:12]
     start = time.monotonic()
     samples = []
-    workers = [f"{name}-{n}" for n in range(8)]
+    jobs = tempfile.TemporaryDirectory(prefix="ss7e-jobs-", dir="/run")
     try:
-        for worker in workers:
-            run("docker", "run", "-d", "--network", "none", "--log-driver", "none", "--name", worker,
-                IMAGE, "/bin/busybox", "sha256sum", "/dev/zero", timeout=25)
+        (Path(jobs.name) / "jobs").write_text("/dev/zero\n" * 8)
+        run("docker", "run", "-d", "--network", "none", "--log-driver", "none", "--name", name,
+            "--mount", f"type=bind,src={jobs.name},dst=/test,readonly", IMAGE,
+            "/bin/busybox", "xargs", "-a", "/test/jobs", "-n", "1", "-P", "8",
+            "/bin/busybox", "sha256sum", timeout=45)
         previous = core_counters({})
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             net = pool.submit(network_transfers, a, 4, True)
@@ -447,9 +449,9 @@ def stress(a):
             disk = pool.submit(storage)
             for _ in range(18):
                 temperatures()
-                running = out("docker", "inspect", "-f", "{{.State.Running}}", *workers)
-                require(running.splitlines() == ["true"] * 8, "Load container exited")
-                pct = out("docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}", *workers)
+                running = out("docker", "inspect", "-f", "{{.State.Running}}", name)
+                require(running == "true", "Load container exited")
+                pct = out("docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}", name)
                 previous = core_counters(previous)
                 samples.append({"cpu": sum(float(s.rstrip("%")) for s in pct.splitlines()),
                                 "temperature_mc": temperatures(), "cores": previous})
@@ -462,8 +464,10 @@ def stress(a):
                 "disk_bytes": disk_bytes, **net_result}
     finally:
         notes.append({"stress_samples": samples})
-        for worker in workers:
-            container_rm(worker)
+        try:
+            container_rm(name)
+        finally:
+            jobs.cleanup()
 
 
 def collect(_):
