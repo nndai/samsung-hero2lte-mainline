@@ -1054,7 +1054,7 @@ static ssize_t disk_ro_show(struct device *dev,
 {
 	struct gendisk *disk = dev_to_disk(dev);
 
-	return sysfs_emit(buf, "%d\n", get_disk_ro(disk) ? 1 : 0);
+	return sysfs_emit(buf, "%d\n", bdev_read_only(disk->part0) ? 1 : 0);
 }
 
 ssize_t part_size_show(struct device *dev,

@@ -3082,6 +3082,90 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
 	return 0;
 }
 
+/* Include passthrough commands in the read-only policy. */
+static bool ufshcd_read_command(const struct scsi_cmnd *cmd)
+{
+	if (cmd->sc_data_direction != DMA_FROM_DEVICE &&
+	    cmd->sc_data_direction != DMA_NONE)
+		return false;
+
+	switch (cmd->cmnd[0]) {
+	case TEST_UNIT_READY:
+	case REQUEST_SENSE:
+	case INQUIRY:
+	case REPORT_LUNS:
+	case MODE_SENSE:
+	case MODE_SENSE_10:
+	case READ_CAPACITY:
+	case READ_6:
+	case READ_10:
+	case READ_12:
+	case READ_16:
+		return true;
+	case SERVICE_ACTION_IN_16:
+		return cmd->cmnd[1] == SAI_READ_CAPACITY_16;
+	default:
+		return false;
+	}
+}
+
+/* Check the actual 4 KiB LBA and length in the CDB before issuing it. */
+static bool ufshcd_userdata_command(struct scsi_cmnd *cmd)
+{
+	const struct scsi_device *sdev = cmd->device;
+	struct request *rq = scsi_cmd_to_rq(cmd);
+	u64 start = sdev->write_window_start >> 3;
+	u64 end = start + (sdev->write_window_len >> 3);
+	struct bio *bio;
+	u64 lba, count;
+
+	if (!sdev->write_window_len || sdev->sector_size != 4096)
+		return false;
+
+	/*
+	 * sd_sync_cache() also drains accepted writes before suspending.
+	 * It uses an internal PM request with a whole-LUN flush CDB.
+	 */
+	if (cmd->cmnd[0] == SYNCHRONIZE_CACHE ||
+	    cmd->cmnd[0] == SYNCHRONIZE_CACHE_16) {
+		if (cmd->sc_data_direction != DMA_NONE)
+			return false;
+
+		if (req_op(rq) == REQ_OP_FLUSH)
+			return true;
+
+		return req_op(rq) == REQ_OP_DRV_IN && (rq->rq_flags & RQF_PM) &&
+		       cmd->cmd_len == (cmd->cmnd[0] == SYNCHRONIZE_CACHE ? 10 : 16) &&
+		       !memchr_inv(cmd->cmnd + 1, 0, cmd->cmd_len - 1);
+	}
+
+	if (req_op(rq) != REQ_OP_WRITE || cmd->sc_data_direction != DMA_TO_DEVICE)
+		return false;
+
+	if (!rq->bio)
+		return false;
+
+	__rq_for_each_bio(bio, rq) {
+		if (bdev_read_only(bio->bi_bdev))
+			return false;
+	}
+
+	switch (cmd->cmnd[0]) {
+	case WRITE_10:
+		lba = get_unaligned_be32(&cmd->cmnd[2]);
+		count = get_unaligned_be16(&cmd->cmnd[7]);
+		break;
+	case WRITE_16:
+		lba = get_unaligned_be64(&cmd->cmnd[2]);
+		count = get_unaligned_be32(&cmd->cmnd[10]);
+		break;
+	default:
+		return false;
+	}
+
+	return lba >= start && lba < end && count && count <= end - lba;
+}
+
 /**
  * ufshcd_queuecommand - main entry point for SCSI requests
  * @host: SCSI host pointer
@@ -3096,6 +3180,13 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	int tag = scsi_cmd_to_rq(cmd)->tag;
 	int err = 0;
 	struct ufs_hw_queue *hwq = NULL;
+
+	if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY) && !ufshcd_read_command(cmd) &&
+	    !(IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) && ufshcd_userdata_command(cmd))) {
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0);
+		scsi_done(cmd);
+		return 0;
+	}
 
 	switch (hba->ufshcd_state) {
 	case UFSHCD_STATE_OPERATIONAL:
@@ -3368,6 +3459,21 @@ static int ufshcd_issue_dev_cmd(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 	return lrbp->utr_descriptor_ptr->header.ocs;
 }
 
+static bool ufshcd_read_query_allowed(const struct ufs_query_req *req)
+{
+	switch (req->upiu_req.opcode) {
+	case UPIU_QUERY_OPCODE_READ_ATTR:
+	case UPIU_QUERY_OPCODE_READ_DESC:
+	case UPIU_QUERY_OPCODE_READ_FLAG:
+		return true;
+	case UPIU_QUERY_OPCODE_SET_FLAG:
+		/* Required volatile initialization handshake after link startup. */
+		return req->upiu_req.idn == QUERY_FLAG_IDN_FDEVICEINIT;
+	default:
+		return false;
+	}
+}
+
 /**
  * ufshcd_exec_dev_cmd - API for sending device management requests
  * @hba: UFS hba
@@ -3395,6 +3501,16 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba,
 		return -ENOMEM;
 
 	tag = scsi_cmd_to_rq(cmd)->tag;
+
+	if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY) && cmd_type != DEV_CMD_TYPE_NOP) {
+		const struct ufs_query_req *req = &hba->dev_cmd.query.request;
+
+		if (cmd_type != DEV_CMD_TYPE_QUERY ||
+		    !ufshcd_read_query_allowed(req)) {
+			err = -EROFS;
+			goto out;
+		}
+	}
 
 	err = ufshcd_compose_dev_cmd(hba, cmd, cmd_type, tag);
 	if (unlikely(err))
@@ -5628,6 +5744,18 @@ static int ufshcd_sdev_configure(struct scsi_device *sdev,
 {
 	struct ufs_hba *hba = shost_priv(sdev->host);
 	struct request_queue *q = sdev->request_queue;
+
+	if (IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) &&
+	    of_machine_is_compatible("samsung,hero2lte") &&
+	    !strcmp(dev_name(hba->dev), "155a0000.ufs") &&
+	    !sdev->channel && !sdev->id && !sdev->lun &&
+	    !strcmp(sdev->model, "THGBF7G8K4LBATRA")) {
+		/* 512-byte sector coordinates from the verified factory GPT. */
+		sdev->write_window_start = 9703424;
+		sdev->write_window_len = 52748288;
+	} else if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY)) {
+		sdev->force_read_only = 1;
+	}
 
 	lim->dma_pad_mask = PRDT_DATA_BYTE_COUNT_PAD - 1;
 
@@ -9272,8 +9400,9 @@ static int ufshcd_add_lus(struct ufs_hba *hba)
 	 * pointer and hence must only be started after the WLUN pointer has
 	 * been initialized by ufshcd_scsi_add_wlus().
 	 */
-	schedule_delayed_work(&hba->ufs_rtc_update_work,
-			      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
+	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
+		schedule_delayed_work(&hba->ufs_rtc_update_work,
+				      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
 
 	ufs_bsg_probe(hba);
 	scsi_scan_host(hba->host);
@@ -9390,9 +9519,10 @@ static int ufshcd_post_device_init(struct ufs_hba *hba)
 	if (hba->dme_qos_sysfs_handle)
 		sysfs_notify_dirent(hba->dme_qos_sysfs_handle);
 
-	ufshcd_force_reset_auto_bkops(hba);
-
-	ufshcd_set_timestamp_attr(hba);
+	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY)) {
+		ufshcd_force_reset_auto_bkops(hba);
+		ufshcd_set_timestamp_attr(hba);
+	}
 
 	if (!hba->max_pwr_info.is_valid)
 		return 0;
@@ -9401,7 +9531,8 @@ static int ufshcd_post_device_init(struct ufs_hba *hba)
 	 * Set the right value to bRefClkFreq in LS_MODE before attempting to
 	 * switch to HS gears.
 	 */
-	if (ufshcd_get_op_mode(hba) == LS_MODE &&
+	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY) &&
+	    ufshcd_get_op_mode(hba) == LS_MODE &&
 	    hba->dev_ref_clk_freq != REF_CLK_FREQ_INVAL)
 		ufshcd_set_dev_ref_clk(hba);
 
@@ -9513,10 +9644,10 @@ static int ufshcd_probe_hba(struct ufs_hba *hba, bool init_dev_params)
 	 * Note: Error handler may issue the device reset hence resetting
 	 * bActiveICCLevel as well so it is always safe to set this here.
 	 */
-	ufshcd_set_active_icc_lvl(hba);
-
-	/* Enable UFS Write Booster if supported */
-	ufshcd_configure_wb(hba);
+	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY)) {
+		ufshcd_set_active_icc_lvl(hba);
+		ufshcd_configure_wb(hba);
+	}
 
 	if (hba->ee_usr_mask)
 		ufshcd_write_ee_control(hba);

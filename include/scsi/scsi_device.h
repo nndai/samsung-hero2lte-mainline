@@ -219,6 +219,10 @@ struct scsi_device {
 	unsigned set_dbd_for_ms:1; /* Set "DBD" field in mode sense */
 	unsigned read_before_ms:1;	/* perform a READ before MODE SENSE */
 	unsigned no_report_opcodes:1;	/* no REPORT SUPPORTED OPERATION CODES */
+	sector_t write_window_start;
+	sector_t write_window_len;
+
+	unsigned force_read_only:1;	/* Host only accepts reads */
 	unsigned no_write_same:1;	/* no WRITE SAME command */
 	unsigned use_16_for_rw:1; /* Use read/write(16) over read/write(10) */
 	unsigned use_16_for_sync:1;	/* Use sync (16) over sync (10) */

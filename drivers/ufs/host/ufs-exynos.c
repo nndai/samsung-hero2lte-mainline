@@ -2273,13 +2273,19 @@ static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 	arm_smccc_smc(EXYNOS8890_SMC_CMD_FMP, EXYNOS8890_FMP_SECURITY,
 		      EXYNOS8890_UFS_FMP_BASE, EXYNOS8890_FMP_DESC_OFF,
 		      0, 0, 0, 0, &res);
-	if (res.a0)
+	if (res.a0) {
 		dev_warn(ufs->hba->dev, "FMP security SMC failed: %ld\n", res.a0);
+		if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
+			return -EIO;
+	}
 
 	arm_smccc_smc(EXYNOS8890_SMC_CMD_SMU, EXYNOS8890_FMP_SMU_INIT,
 		      EXYNOS8890_FMP_SMU_OFF, 0, 0, 0, 0, 0, &res);
-	if (res.a0)
+	if (res.a0) {
 		dev_warn(ufs->hba->dev, "SMU init SMC failed: %ld\n", res.a0);
+		if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
+			return -EIO;
+	}
 
 	return 0;
 }

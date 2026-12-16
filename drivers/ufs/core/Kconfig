@@ -8,7 +8,26 @@
 #	Santosh Yaraganavi <santosh.sy@samsung.com>
 #	Vinayak Holikatti <h.vinayak@samsung.com>
 
+config SCSI_UFS_READ_ONLY
+	bool "Limit UFS to read-only discovery and I/O"
+	depends on !RPMB
+	help
+	  Expose all UFS disks read-only for board bring-up. Only permit
+	  discovery, reads and the volatile fDeviceInit handshake.
+	  Raw UFS BSG access is disabled to enforce the same policy.
+	  Leave this disabled for normal use.
+
+config SCSI_UFS_HERO2LTE_USERDATA
+	bool "Allow guarded writes to the tested hero2lte USERDATA"
+	depends on SCSI_UFS_READ_ONLY && ARCH_EXYNOS
+	help
+	  Permit ordinary block writes only in the known USERDATA range of
+	  the tested SM-G935F disk. Keep all other UFS devices and regions
+	  protected, including when userspace tries to clear read-only.
+	  Leave disabled unless testing this particular partition layout.
+
 config SCSI_UFS_BSG
+	depends on !SCSI_UFS_READ_ONLY
 	bool "Universal Flash Storage BSG device node"
 	select BLK_DEV_BSGLIB
 	help

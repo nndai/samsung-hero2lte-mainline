@@ -161,6 +161,8 @@ struct gendisk {
 	const struct block_device_operations *fops;
 	struct request_queue *queue;
 	void *private_data;
+	sector_t write_window_start;
+	sector_t write_window_len;
 
 	struct bio_set bio_split;
 
@@ -830,7 +832,15 @@ static inline bool get_disk_ro(struct gendisk *disk)
 
 static inline bool bdev_read_only(struct block_device *bdev)
 {
-	return bdev_test_flag(bdev, BD_READ_ONLY) || get_disk_ro(bdev->bd_disk);
+	struct gendisk *disk = bdev->bd_disk;
+
+	if (disk->write_window_len &&
+	    (bdev_partno(bdev) != 18 || bdev->bd_start_sect != disk->write_window_start ||
+	     bdev->bd_nr_sectors != disk->write_window_len || !bdev->bd_meta_info ||
+	     strcmp(bdev->bd_meta_info->volname, "USERDATA")))
+		return true;
+
+	return bdev_test_flag(bdev, BD_READ_ONLY) || get_disk_ro(disk);
 }
 
 bool set_capacity_and_notify(struct gendisk *disk, sector_t size);

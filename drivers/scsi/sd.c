@@ -3055,6 +3055,12 @@ sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 	struct scsi_mode_data data;
 	int old_wp = sdkp->write_prot;
 
+	if (sdp->force_read_only) {
+		sdkp->write_prot = 1;
+		set_disk_ro(sdkp->disk, 1);
+		return;
+	}
+
 	set_disk_ro(sdkp->disk, 0);
 	if (sdp->skip_ms_page_3f) {
 		sd_first_printk(KERN_NOTICE, sdkp, "Assuming Write Enabled\n");
@@ -4085,6 +4091,8 @@ static int sd_probe(struct scsi_device *sdp)
 
 	gd->fops = &sd_fops;
 	gd->private_data = sdkp;
+	gd->write_window_start = sdp->write_window_start;
+	gd->write_window_len = sdp->write_window_len;
 
 	/* defaults, until the device tells us otherwise */
 	sdp->sector_size = 512;
