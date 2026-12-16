@@ -147,11 +147,12 @@ static irqreturn_t exynos8890_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static int exynos8890_prepare_link(struct exynos8890_pcie *host)
+static int exynos8890_init(struct dw_pcie_rp *port)
 {
-	struct dw_pcie *pci = &host->pci;
+	struct dw_pcie *pci = to_dw_pcie_from_pp(port);
+	struct exynos8890_pcie *host = container_of(pci, struct exynos8890_pcie, pci);
 	unsigned int i;
-	int ret;
+	int ret, irq;
 
 	dev_info(pci->dev, "Wi-Fi PCIe starting ELBI and PCS setup\n");
 	writel(0, host->elbi + ELBI_LTSSM_ENABLE);
@@ -181,19 +182,6 @@ static int exynos8890_prepare_link(struct exynos8890_pcie *host)
 	if (dw_pcie_readl_dbi(pci, PCIE_ATU_VIEWPORT) == U32_MAX)
 		return dev_err_probe(pci->dev, -ENODEV, "PCIe iATU viewport unavailable\n");
 
-	return 0;
-}
-
-static int exynos8890_init(struct dw_pcie_rp *port)
-{
-	struct dw_pcie *pci = to_dw_pcie_from_pp(port);
-	struct exynos8890_pcie *host = container_of(pci, struct exynos8890_pcie, pci);
-	int ret, irq;
-
-	ret = exynos8890_prepare_link(host);
-	if (ret)
-		return ret;
-
 	writel(0, host->elbi + ELBI_LEVEL_ENABLE);
 	writel(0, host->elbi + ELBI_SPECIAL_ENABLE);
 	writel(ELBI_IRQ_MASK, host->elbi + ELBI_IRQ_PULSE);
@@ -207,7 +195,7 @@ static int exynos8890_init(struct dw_pcie_rp *port)
 	return ret;
 }
 
-static int exynos8890_train_link(struct dw_pcie *pci)
+static int exynos8890_start_link(struct dw_pcie *pci)
 {
 	struct exynos8890_pcie *host = container_of(pci, struct exynos8890_pcie, pci);
 	u32 state, target;
@@ -234,36 +222,6 @@ static int exynos8890_train_link(struct dw_pcie *pci)
 	dev_info(pci->dev, "Wi-Fi PCIe link active (LTSSM %#x)\n", state & 0x1f);
 
 	return 0;
-}
-
-static int exynos8890_start_link(struct dw_pcie *pci)
-{
-	struct exynos8890_pcie *host = container_of(pci, struct exynos8890_pcie, pci);
-	int attempt, ret;
-
-	for (attempt = 0; attempt < 3; attempt++) {
-		ret = exynos8890_train_link(pci);
-		if (!ret)
-			return 0;
-
-		/* Samsung exynos_pcie_establish_link() resets before retrying. */
-		gpiod_set_value_cansleep(host->reset, 1);
-		writel(0, host->elbi + ELBI_LTSSM_ENABLE);
-		if (attempt == 2)
-			break;
-
-		usleep_range(18000, 20000);
-		dev_info(pci->dev, "Retrying Wi-Fi PCIe link (%d/3)\n",
-			 attempt + 2);
-		ret = exynos8890_prepare_link(host);
-		if (ret)
-			return ret;
-		ret = dw_pcie_setup_rc(&pci->pp);
-		if (ret)
-			return ret;
-	}
-
-	return ret;
 }
 
 static const struct dw_pcie_ops exynos8890_pcie_ops = {
