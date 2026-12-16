@@ -4,7 +4,6 @@ set -euo pipefail
 project=$(realpath "$1")
 firmware="$project/assets/firmware/hero2lte-lineage24/lib/firmware/wifi"
 regdb="$project/assets/firmware/regdb"
-support="$(dirname "$(realpath "$0")")/support"
 
 # SM-G935F's vendor CID is murata_b90s_c0. Match its C0+ RF calibration.
 printf '%s  %s\n' \
@@ -24,25 +23,9 @@ file /lib/firmware/brcm/brcmfmac4359c-pcie.txt $firmware/nvram.txt_murata_c0_plu
 file /lib/firmware/brcm/brcmfmac4359c-pcie.clm_blob $firmware/bcmdhd_clm.blob 0444 0 0
 EOF_CPIO
 
-if [[ "${2:-}" == firmware-only ]]; then
-	printf '%s  %s\n' \
-		2fb33ca0074db573e05ef7dd50bb45b63c0ff98b7e852e1105ebad536fae8e6b "$regdb/regulatory.db" \
-		c941c08f51c93e46722293b85631604c3740d86c3de0c75f79aef50d2e919179 "$regdb/regulatory.db.p7s" |
-		sha256sum -c -
-	printf 'file /lib/firmware/%s %s 0444 0 0\n' \
-		regulatory.db "$regdb/regulatory.db" regulatory.db.p7s "$regdb/regulatory.db.p7s" >> initramfs.list
-	exit 0
-fi
-
-python3 -B "$support/wifi-userspace.py" "$project/assets/userspace/debian13-arm64.tar" "$regdb"
-
-# The shared packer lists libraries as 0644. The ELF interpreter needs +x.
-loader='/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1'
-wifi_test="$(dirname "$(realpath "$0")")/wifi-test.sh"
-awk -v loader="$loader" -v wifi_test="$wifi_test" '
-$1 == "file" && $2 == loader { $4 = "0755"; count++ }
-$1 == "file" && $2 == "/wifi-test.sh" { $3 = wifi_test; scripts++ }
-{ print }
-END { if (count != 1 || scripts != 1) exit 1 }
-' initramfs.list > initramfs.wifi.list
-mv -- initramfs.wifi.list initramfs.list
+printf '%s  %s\n' \
+	2fb33ca0074db573e05ef7dd50bb45b63c0ff98b7e852e1105ebad536fae8e6b "$regdb/regulatory.db" \
+	c941c08f51c93e46722293b85631604c3740d86c3de0c75f79aef50d2e919179 "$regdb/regulatory.db.p7s" |
+	sha256sum -c -
+printf 'file /lib/firmware/%s %s 0444 0 0\n' \
+	regulatory.db "$regdb/regulatory.db" regulatory.db.p7s "$regdb/regulatory.db.p7s" >> initramfs.list
