@@ -28,6 +28,7 @@
 #define ELBI_LTSSM_ENABLE     0x02c
 #define ELBI_L1_WORKAROUND    0x038
 #define ELBI_LINK_STATE       0x074
+#define ELBI_PM_DSTATE        0x088
 #define ELBI_EXIT_L1_MODE     0x0f4
 #define ELBI_LINKDOWN_RESET   0x1b8
 #define ELBI_CORE_RESET       0x1d0
@@ -36,6 +37,8 @@
 #define ELBI_MAC_RESET        0x290
 #define ELBI_Q_CHANNEL        0x2c8
 #define ELBI_INTX             (BIT(0) | BIT(2) | BIT(4) | BIT(6))
+#define ELBI_LINK_DOWN        BIT(30)
+#define ELBI_IRQ_MASK         (ELBI_INTX | ELBI_LINK_DOWN)
 
 #define PMU_WIFI0_PHY         0x071c
 #define FSYS1_WIFI0_TX_CLK    0x230
@@ -131,11 +134,16 @@ static bool exynos8890_link_up(struct dw_pcie *pci)
 static irqreturn_t exynos8890_irq(int irq, void *data)
 {
 	struct exynos8890_pcie *host = data;
-	u32 status = readl(host->elbi + ELBI_IRQ_PULSE) & ELBI_INTX;
+	u32 status = readl(host->elbi + ELBI_IRQ_PULSE) & ELBI_IRQ_MASK;
 
 	if (!status)
 		return IRQ_NONE;
 	writel(status, host->elbi + ELBI_IRQ_PULSE);
+	if (status & ELBI_LINK_DOWN)
+		dev_warn_ratelimited(host->pci.dev,
+				     "Wi-Fi PCIe link-down pulse, LTSSM %#x, PM D-state %#x\n",
+				     readl(host->elbi + ELBI_LINK_STATE) & 0x1f,
+				     readl(host->elbi + ELBI_PM_DSTATE));
 	return IRQ_HANDLED;
 }
 
@@ -176,14 +184,14 @@ static int exynos8890_init(struct dw_pcie_rp *port)
 
 	writel(0, host->elbi + ELBI_LEVEL_ENABLE);
 	writel(0, host->elbi + ELBI_SPECIAL_ENABLE);
-	writel(ELBI_INTX, host->elbi + ELBI_IRQ_PULSE);
+	writel(ELBI_IRQ_MASK, host->elbi + ELBI_IRQ_PULSE);
 	irq = platform_get_irq(to_platform_device(pci->dev), 0);
 	if (irq < 0)
 		return irq;
 	ret = devm_request_irq(pci->dev, irq, exynos8890_irq, IRQF_SHARED,
 			       dev_name(pci->dev), host);
 	if (!ret)
-		writel(ELBI_INTX, host->elbi + ELBI_IRQ_ENABLE);
+		writel(ELBI_IRQ_MASK, host->elbi + ELBI_IRQ_ENABLE);
 	return ret;
 }
 
@@ -297,8 +305,10 @@ static int exynos8890_pcie_probe(struct platform_device *pdev)
 	writel(0, host->phy + 0x4e * 4);
 	writel(0, host->phy + 0x4f * 4);
 	ret = dw_pcie_host_init(&host->pci.pp);
-	if (!ret)
+	if (!ret) {
+		platform_set_drvdata(pdev, host);
 		return 0;
+	}
 
 	writel(0, host->elbi + ELBI_IRQ_ENABLE);
 	writel(0, host->elbi + ELBI_LTSSM_ENABLE);
@@ -313,6 +323,25 @@ disable_wlan:
 	return ret;
 }
 
+static void exynos8890_pcie_remove(struct platform_device *pdev)
+{
+	struct exynos8890_pcie *host = platform_get_drvdata(pdev);
+	unsigned int i;
+
+	/* Quiesce the endpoint driver before asserting PERST or dropping power. */
+	dw_pcie_host_deinit(&host->pci.pp);
+	writel(0, host->elbi + ELBI_IRQ_ENABLE);
+	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), host);
+	gpiod_set_value_cansleep(host->reset, 1);
+	writel(0, host->elbi + ELBI_LTSSM_ENABLE);
+	gpiod_set_value_cansleep(host->enable, 0);
+	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++)
+		regmap_update_bits(host->cmu, phy_clk_regs[i],
+				   PHY_CLK_SELECT | PHY_CLK_IGNORE, host->saved_mux[i]);
+	regmap_update_bits(host->pmu, PMU_WIFI0_PHY, BIT(0), host->saved_power);
+	clk_bulk_disable_unprepare(NUM_BUS_CLOCKS, host->bus_clocks);
+}
+
 static const struct of_device_id exynos8890_pcie_match[] = {
 	{ .compatible = "samsung,hero2lte-wifi-pcie" },
 	{ }
@@ -320,10 +349,10 @@ static const struct of_device_id exynos8890_pcie_match[] = {
 
 static struct platform_driver exynos8890_pcie_driver = {
 	.probe = exynos8890_pcie_probe,
+	.remove = exynos8890_pcie_remove,
 	.driver = {
 		.name = "exynos8890-wifi-pcie",
 		.of_match_table = exynos8890_pcie_match,
-		.suppress_bind_attrs = true,
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };

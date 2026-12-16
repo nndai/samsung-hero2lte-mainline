@@ -673,7 +673,7 @@ static void brcmf_pcie_reset_device(struct brcmf_pciedev_info *devinfo)
 	u32 val;
 	u32 lsc;
 
-	if (!devinfo->ci)
+	if (!devinfo->ci || !pci_device_is_present(devinfo->pdev))
 		return;
 
 	/* Disable ASPM */
@@ -876,6 +876,9 @@ static void brcmf_pcie_bus_console_read(struct brcmf_pciedev_info *devinfo,
 		return;
 	addr = console->base_addr + BRCMF_CONSOLE_WRITEIDX_OFFSET;
 	newidx = brcmf_pcie_read_tcm32(devinfo, addr);
+	if (newidx >= console->bufsize)
+		return;
+
 	while (newidx != console->read_idx) {
 		addr = console->buf_addr + console->read_idx;
 		ch = brcmf_pcie_read_tcm8(devinfo, addr);
@@ -929,7 +932,10 @@ static irqreturn_t brcmf_pcie_quick_check_isr(int irq, void *arg)
 {
 	struct brcmf_pciedev_info *devinfo = (struct brcmf_pciedev_info *)arg;
 
-	if (brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint)) {
+	u32 status;
+
+	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
+	if (status && status != U32_MAX) {
 		brcmf_pcie_intr_disable(devinfo);
 		brcmf_dbg(PCIE, "Enter\n");
 		return IRQ_WAKE_THREAD;
@@ -945,6 +951,13 @@ static irqreturn_t brcmf_pcie_isr_thread(int irq, void *arg)
 
 	devinfo->in_irq = true;
 	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
+	if (status == U32_MAX) {
+		dev_err_ratelimited(&devinfo->pdev->dev,
+				    "PCIe endpoint mailbox is unavailable\n");
+		devinfo->in_irq = false;
+		return IRQ_NONE;
+	}
+
 	brcmf_dbg(PCIE, "Enter %x\n", status);
 	if (status) {
 		brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->mailboxint,
