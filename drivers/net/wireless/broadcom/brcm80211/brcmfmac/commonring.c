@@ -85,8 +85,9 @@ again:
 			return true;
 		}
 		if (retry) {
-			if (commonring->cr_update_rptr)
-				commonring->cr_update_rptr(commonring->cr_ctx);
+			if (commonring->cr_update_rptr &&
+			    commonring->cr_update_rptr(commonring->cr_ctx))
+				return false;
 			retry = false;
 			goto again;
 		}
@@ -94,8 +95,9 @@ again:
 	}
 
 	if (retry) {
-		if (commonring->cr_update_rptr)
-			commonring->cr_update_rptr(commonring->cr_ctx);
+		if (commonring->cr_update_rptr &&
+		    commonring->cr_update_rptr(commonring->cr_ctx))
+			return false;
 		retry = false;
 		goto again;
 	}
@@ -128,8 +130,9 @@ again:
 	}
 
 	if (retry) {
-		if (commonring->cr_update_rptr)
-			commonring->cr_update_rptr(commonring->cr_ctx);
+		if (commonring->cr_update_rptr &&
+		    commonring->cr_update_rptr(commonring->cr_ctx))
+			return NULL;
 		retry = false;
 		goto again;
 	}
@@ -167,8 +170,9 @@ again:
 	}
 
 	if (retry) {
-		if (commonring->cr_update_rptr)
-			commonring->cr_update_rptr(commonring->cr_ctx);
+		if (commonring->cr_update_rptr &&
+		    commonring->cr_update_rptr(commonring->cr_ctx))
+			return NULL;
 		retry = false;
 		goto again;
 	}
@@ -207,8 +211,11 @@ void brcmf_commonring_write_cancel(struct brcmf_commonring *commonring,
 void *brcmf_commonring_get_read_ptr(struct brcmf_commonring *commonring,
 				    u16 *n_items)
 {
-	if (commonring->cr_update_wptr)
-		commonring->cr_update_wptr(commonring->cr_ctx);
+	if (commonring->cr_update_wptr &&
+	    commonring->cr_update_wptr(commonring->cr_ctx)) {
+		*n_items = 0;
+		return NULL;
+	}
 
 	*n_items = (commonring->w_ptr >= commonring->r_ptr) ?
 				(commonring->w_ptr - commonring->r_ptr) :

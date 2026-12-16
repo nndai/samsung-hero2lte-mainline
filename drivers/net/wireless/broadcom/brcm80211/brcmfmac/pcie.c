@@ -1069,16 +1069,39 @@ static int brcmf_pcie_ring_mb_ring_bell(void *ctx)
 }
 
 
-static int brcmf_pcie_ring_mb_update_rptr(void *ctx)
+static int brcmf_pcie_ring_read_idx(struct brcmf_pcie_ringbuf *ring,
+				    u32 addr, u16 *ptr)
 {
-	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
 	struct brcmf_pciedev_info *devinfo = ring->devinfo;
-	struct brcmf_commonring *commonring = &ring->commonring;
+	u16 idx;
 
 	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
 		return -EIO;
 
-	commonring->r_ptr = devinfo->read_ptr(devinfo, ring->r_idx_addr);
+	/* A failed TCM read can return 0xffff. Keep the last valid index. */
+	idx = devinfo->read_ptr(devinfo, addr);
+	if (idx >= ring->commonring.depth) {
+		dev_err_ratelimited(&devinfo->pdev->dev,
+				    "ring %u: invalid %s index %#x (depth %u, rd %u wr %u)\n",
+				    ring->id, devinfo->dma_idx_sz ? "DMA" : "TCM",
+				    idx, ring->commonring.depth,
+				    ring->commonring.r_ptr, ring->commonring.w_ptr);
+		return -EIO;
+	}
+
+	*ptr = idx;
+	return 0;
+}
+
+static int brcmf_pcie_ring_mb_update_rptr(void *ctx)
+{
+	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
+	struct brcmf_commonring *commonring = &ring->commonring;
+	int ret;
+
+	ret = brcmf_pcie_ring_read_idx(ring, ring->r_idx_addr, &commonring->r_ptr);
+	if (ret)
+		return ret;
 
 	brcmf_dbg(PCIE, "R r_ptr %d (%d), ring %d\n", commonring->r_ptr,
 		  commonring->w_ptr, ring->id);
@@ -1090,13 +1113,12 @@ static int brcmf_pcie_ring_mb_update_rptr(void *ctx)
 static int brcmf_pcie_ring_mb_update_wptr(void *ctx)
 {
 	struct brcmf_pcie_ringbuf *ring = (struct brcmf_pcie_ringbuf *)ctx;
-	struct brcmf_pciedev_info *devinfo = ring->devinfo;
 	struct brcmf_commonring *commonring = &ring->commonring;
+	int ret;
 
-	if (devinfo->state != BRCMFMAC_PCIE_STATE_UP)
-		return -EIO;
-
-	commonring->w_ptr = devinfo->read_ptr(devinfo, ring->w_idx_addr);
+	ret = brcmf_pcie_ring_read_idx(ring, ring->w_idx_addr, &commonring->w_ptr);
+	if (ret)
+		return ret;
 
 	brcmf_dbg(PCIE, "R w_ptr %d (%d), ring %d\n", commonring->w_ptr,
 		  commonring->r_ptr, ring->id);
