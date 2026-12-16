@@ -66,6 +66,17 @@ Các lệnh chuẩn bị `ufs.persistence.prepare`, `docker.volume.prepare`, `bo
 
 ## Đọc kết quả nhiệt và Wi-Fi
 
+### Nguồn phần cứng của bản thử 70°C
+
+| Phần | Mã tham chiếu và thay đổi |
+| --- | --- |
+| Nhiệt CPU | `exynos8890-herolte_common.dtsi` của Samsung 4.4 tại `57af758d`. Giữ các mức giới hạn xung của hai cụm, áp dụng sớm hơn với bước đầu ở 60°C để đạt mục tiêu 70°C. DTS 7.3 gắn các mức này vào CPU cooling và giữ hysteresis 3°C. |
+| Hàng đợi TX Wi‑Fi | `dhd_bus_flow_ring_create_response()` trong `bcmdhd4361/dhd_pcie.c` của 4.4 đợi phản hồi tạo ring trước khi đưa gói vào phần cứng. Bản 7.3 áp dụng cùng trình tự qua `brcmf_flowring_open()` và giữ bộ kiểm tra chỉ số ring. |
+| Khởi tạo PCIe | `exynos_pcie_resumed_phydown()` và `exynos_phy_all_pwrdn()` của 4.4. Bản thử dùng lại thứ tự hiệu chỉnh rồi đưa PHY về nghỉ, cùng mặt nạ và giá trị thanh ghi. Phần tích hợp dùng GPIO descriptor, regmap và DesignWare của 7.3. |
+| Firmware Wi‑Fi | Giữ blob BCM4359 C0+, NVRAM Murata và CLM trích từ ROM Lineage24 hiện có. `tools/hero2lte-ram/wifi-firmware.sh` lưu ánh xạ tên và SHA-256 của bộ firmware. |
+
+### Cách đọc số đo
+
 `wifi.boot` và `wifi.startup` đợi tối đa khoảng 75 giây cho PCIe và DHCP sau khi USB có mặt. Trường `startup_attempts` ghi từng lần chưa sẵn sàng. Chạy `test wifi.startup wifi.first-link wifi.tx-burst debug.health` với tham số LAN để kiểm cả quá trình.
 
 Ca `cpu.thermal` lấy mẫu khoảng 0,5 giây một lần. Mỗi lõi cần bận trung bình tối thiểu 85% trong 60 giây cuối. Ở mỗi mẫu lấy nhiệt độ cao hơn giữa M1 và A53, rồi kiểm phân vị 95 của phút cuối ≤70°C. Đỉnh cả lượt và đỉnh phút cuối được báo riêng để thấy các lần vượt ngắn. Nếu cụm chạm 60°C, ca kiểm yêu cầu có giảm trần xung và tăng lại trong giai đoạn nguội tối đa 30 giây. Chương trình tự dừng tải ở 85°C. Đây là điều kiện dừng của bài thử.
