@@ -1,0 +1,9 @@
+[Unit]
+Description=Initialize Galaxy S7 edge PCIe Wi-Fi
+ConditionPathExists=/etc/ss7e/wifi.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ss7e-wifi-start
+ExecStart=/usr/bin/udevadm settle --timeout=15
+RemainAfterExit=yes

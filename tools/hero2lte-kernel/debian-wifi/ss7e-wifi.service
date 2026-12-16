@@ -1,0 +1,14 @@
+[Unit]
+Description=Connect Galaxy S7 edge Wi-Fi
+ConditionPathExists=/etc/ss7e/wifi.conf
+Requires=ss7e-wifi-pcie.service
+Wants=systemd-networkd.service ss7e-wifi-recovery.service
+After=ss7e-wifi-pcie.service
+
+[Service]
+ExecStart=/usr/sbin/wpa_supplicant -i wlp1s0 -c /etc/ss7e/wifi.conf
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

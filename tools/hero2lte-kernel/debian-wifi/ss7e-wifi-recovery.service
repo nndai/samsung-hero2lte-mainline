@@ -1,0 +1,8 @@
+[Unit]
+Description=Recover the Galaxy S7 edge Wi-Fi PCIe endpoint
+ConditionPathExists=/etc/ss7e/wifi.conf
+Requires=ss7e-wifi-pcie.service
+After=ss7e-wifi-pcie.service
+
+[Service]
+ExecStart=/usr/local/sbin/ss7e-wifi-link-watch

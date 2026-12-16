@@ -50,3 +50,23 @@ matched the expected SHA-256 on retry. In a separate access-point restart test,
 the phone regained its DHCP lease in 45 seconds from link loss without a PCIe
 rebind, and a 2 MiB transfer matched SHA-256. Startup after a phone reboot and
 automatic recovery from spontaneous endpoint loss remain unverified.
+
+## Enable Wi-Fi and recovery at Debian boot
+
+The units in `debian-wifi/` use the native initramfs helper
+`/usr/local/sbin/ss7e-wifi-start`, the predictable interface name `wlp1s0`,
+and the existing Debian wpa_supplicant and systemd-networkd packages.
+
+Install the three `.service` files in `/etc/systemd/system/`, the `.network`
+file in `/etc/systemd/network/`, and `wifi-link-watch.sh` as
+`/usr/local/sbin/ss7e-wifi-link-watch` with mode 0755. Provision the
+wpa_supplicant configuration in `/etc/ss7e/wifi.conf` with mode 0600 and
+`ctrl_interface=/run/wpa_supplicant`. Enable `ss7e-wifi.service`. This unit
+starts the PCIe helper, DHCP and recovery monitor. The monitor stays active
+after boot and has a three-attempt limit for each service run.
+
+For a microSD boot that uses a volatile overlay, install these files onto the
+persistent Debian filesystem while that filesystem is offline. Enable the
+unit using `systemctl --root=/path/to/rootfs enable ss7e-wifi.service`, or
+create the corresponding symlink in `multi-user.target.wants/`. Keep Wi-Fi
+credentials local to the device.
