@@ -4,6 +4,6 @@ ConditionPathExists=/etc/ss7e/wifi.conf
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/ss7e-wifi-start
-ExecStart=/usr/bin/udevadm settle --timeout=15
+ExecStart=/usr/local/sbin/ss7e-wifi-boot
+TimeoutStartSec=60s
 RemainAfterExit=yes
