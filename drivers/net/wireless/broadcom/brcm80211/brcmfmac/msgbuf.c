@@ -833,14 +833,17 @@ static int brcmf_msgbuf_tx_queue_data(struct brcmf_pub *drvr, int ifidx,
 	flowid = brcmf_flowring_lookup(flow, eh->h_dest, skb->priority, ifidx);
 	if (flowid == BRCMF_FLOWRING_INVALID_ID) {
 		flowid = brcmf_msgbuf_flowring_create(msgbuf, ifidx, skb);
-		if (flowid == BRCMF_FLOWRING_INVALID_ID) {
+		if (flowid == BRCMF_FLOWRING_INVALID_ID)
 			return -ENOMEM;
-		} else {
-			brcmf_flowring_enqueue(flow, flowid, skb);
-			return 0;
-		}
 	}
+
+	/* The create response schedules pending packets after opening the
+	 * flow. Until then the DMA ring may not even have a depth yet.
+	 */
 	queue_count = brcmf_flowring_enqueue(flow, flowid, skb);
+	if (!queue_count)
+		return 0;
+
 	force = ((queue_count % BRCMF_MSGBUF_TRICKLE_TXWORKER_THRS) == 0);
 	brcmf_msgbuf_schedule_txdata(msgbuf, flowid, force);
 

@@ -278,6 +278,10 @@ u32 brcmf_flowring_enqueue(struct brcmf_flowring *flow, u16 flowid,
 		if (skb_queue_len(&ring->skblist) < BRCMF_FLOWRING_LOW)
 			brcmf_flowring_block(flow, flowid, false);
 	}
+	/* Report only packets eligible for the TX worker. */
+	if (smp_load_acquire(&ring->status) != RING_OPEN)
+		return 0;
+
 	return skb_queue_len(&ring->skblist);
 }
 
@@ -339,7 +343,7 @@ void brcmf_flowring_open(struct brcmf_flowring *flow, u16 flowid)
 		return;
 	}
 
-	ring->status = RING_OPEN;
+	smp_store_release(&ring->status, RING_OPEN);
 }
 
 
