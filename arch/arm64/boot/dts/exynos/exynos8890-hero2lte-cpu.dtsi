@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 
 / {
-
 	cpus {
 		cpu-map {
 			cluster1 {
@@ -286,4 +285,3 @@
 &mngs_tmu {
 	samsung,hero2lte-vendor-hw-trip;
 };
-

@@ -63,7 +63,7 @@
 	};
 };
 
-#include "exynos8890-hero2lte-mmc-ro.dtsi"
+#include "exynos8890-hero2lte-mmc.dtsi"
 
 / {
 	aliases {
@@ -72,7 +72,6 @@
 };
 
 &mmc {
-	/delete-property/ samsung,hero2lte-read-only;
 	samsung,hero2lte-pio;
 	samsung,hero2lte-idmac-write;
 };
@@ -83,4 +82,15 @@
 
 &{/pcie@157a0000} {
 	dma-ranges = <0x02000000 0x0 0x80000000 0x0 0x80000000 0x0 0x7e400000>;
+};
+
+&hsi2c_15 {
+	pmic@66 {
+		interrupts = <6 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-parent = <&gpa3>;
+	};
+};
+
+&pmic_irq {
+	samsung,pins = "gpa3-6";
 };
