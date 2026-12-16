@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+
+/ {
+
+	cpus {
+		cpu-map {
+			cluster1 {
+				core0 { cpu = <&m1_cpu0>; };
+				core1 { cpu = <&m1_cpu1>; };
+				core2 { cpu = <&m1_cpu2>; };
+				core3 { cpu = <&m1_cpu3>; };
+			};
+		};
+
+		/* MPIDRs and PSCI convention from the Samsung 4.4 device tree. */
+		m1_cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <0>;
+			enable-method = "psci";
+		};
+
+		m1_cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <1>;
+			enable-method = "psci";
+		};
+
+		m1_cpu2: cpu@2 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <2>;
+			enable-method = "psci";
+		};
+
+		m1_cpu3: cpu@3 {
+			device_type = "cpu";
+			compatible = "samsung,mongoose-m1";
+			reg = <3>;
+			enable-method = "psci";
+		};
+	};
+};
+
+/ {
+	/* Mongoose PMU SPIs follow the last four interrupts of the
+	 * Exynos8890 vendor arm-pmu node. The A53 PMU lives in the SoC DT.
+	 */
+	pmu-m1 {
+		compatible = "arm,armv8-pmuv3";
+		interrupts = <GIC_SPI 40 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-affinity = <&m1_cpu0>, <&m1_cpu1>, <&m1_cpu2>, <&m1_cpu3>;
+	};
+
+};
+
+
+&soc {
+	mngs_tmu: thermal-sensor@10060000 {
+		compatible = "samsung,hero2lte-cpu-tmu";
+		reg = <0x10060000 0x200>;
+		clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_SFR_APBIF_TMU>,
+			 <&cmu_peris CLK_GOUT_PERIS_SCLK_TMU>,
+			 <&cmu_mngs CLK_DOUT_MNGS_MNGS>;
+		clock-names = "pclk", "sclk", "cluster";
+		#thermal-sensor-cells = <0>;
+	};
+
+	apollo_tmu: thermal-sensor@10064000 {
+		compatible = "samsung,hero2lte-cpu-tmu";
+		reg = <0x10064000 0x200>;
+		clocks = <&cmu_peris CLK_GOUT_PERIS_PCLK_SFR_APBIF_TMU>,
+			 <&cmu_peris CLK_GOUT_PERIS_SCLK_TMU>,
+			 <&cmu_apollo CLK_DOUT_APOLLO_APOLLO>;
+		clock-names = "pclk", "sclk", "cluster";
+		#thermal-sensor-cells = <0>;
+	};
+};
+
+/ {
+	cpu-dvfs {
+		compatible = "samsung,hero2lte-dvfs-test";
+		apollo-supply = <&s2mps16_buck3>;
+		mngs-supply = <&s2mps16_buck2>;
+		clocks = <&cmu_apollo CLK_DOUT_APOLLO_APOLLO>,
+			 <&cmu_mngs CLK_DOUT_MNGS_MNGS>,
+			 <&cmu_mif0 CLK_MOUT_MIF0_ACLK_MIF_PLL>,
+			 <&cmu_top CLK_MOUT_TOP_BUS0_PLL>,
+			 <&cmu_apollo CLK_MOUT_APOLLO_APOLLO_PLL>,
+			 <&cmu_apollo CLK_FOUT_APOLLO_PLL>,
+			 <&cmu_apollo CLK_MOUT_APOLLO_APOLLO>,
+			 <&cmu_apollo CLK_MOUT_APOLLO_BUS_PLL_APOLLO_USER>,
+			 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_APOLLO>,
+			 <&cmu_top CLK_DOUT_TOP_SCLK_BUS_PLL_APOLLO>,
+			 <&cmu_apollo CLK_DOUT_APOLLO_CNTCLK_APOLLO>,
+			 <&cmu_mngs CLK_MOUT_MNGS_MNGS_PLL>,
+			 <&cmu_mngs CLK_FOUT_MNGS_PLL>,
+			 <&cmu_mngs CLK_MOUT_MNGS_MNGS>,
+			 <&cmu_mngs CLK_MOUT_MNGS_BUS_PLL_MNGS_USER>,
+			 <&cmu_top CLK_GOUT_TOP_SCLK_BUS_PLL_MNGS>,
+			 <&cmu_top CLK_DOUT_TOP_SCLK_BUS_PLL_MNGS>,
+			 <&cmu_mngs CLK_DOUT_MNGS_CNTCLK_MNGS>,
+			 <&cmu_mngs CLK_DOUT_MNGS_PCLK_MNGS>,
+			 <&cmu_apollo CLK_DOUT_APOLLO_PCLK_DBG_APOLLO>,
+			 <&cmu_apollo CLK_DOUT_APOLLO_PCLK_APOLLO>,
+			 <&cmu_apollo CLK_DOUT_APOLLO_SCLK_PROMISE_APOLLO>,
+			 <&cmu_mngs CLK_DOUT_MNGS_SCLK_PROMISE_MNGS>;
+		clock-names = "apollo", "mngs", "mif", "bus",
+			      "a-primary", "a-pll", "a-mux", "a-user",
+			      "a-gate", "a-busdiv", "a-cnt",
+			      "b-primary", "b-pll", "b-mux", "b-user",
+			      "b-gate", "b-busdiv", "b-cnt", "b-pclk",
+			      "a-dbg", "a-pclk", "a-promise", "b-promise";
+	};
+};
+
+&cpu0 {
+	#cooling-cells = <2>;
+};
+
+&m1_cpu0 {
+	#cooling-cells = <2>;
+};
+
+/ {
+	thermal-zones {
+		apollo-cpu {
+			polling-delay-passive = <100>;
+			polling-delay = <250>;
+			thermal-sensors = <&apollo_tmu>;
+
+			trips {
+				apollo_passive: passive {
+					temperature = <54000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&apollo_passive>;
+					cooling-device = <&cpu0 3 3>;
+				};
+			};
+		};
+
+		mngs-cpu {
+			polling-delay-passive = <100>;
+			polling-delay = <250>;
+			thermal-sensors = <&mngs_tmu>;
+
+			trips {
+				mngs_passive: passive {
+					temperature = <54000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&mngs_passive>;
+					cooling-device = <&m1_cpu0 2 2>;
+				};
+			};
+		};
+	};
+};
+&{/cpu-dvfs} {
+	samsung,wifi-dvfs-test;
+	samsung,apollo-1586mhz;
+	samsung,mngs-2288mhz;
+};
+
+&apollo_passive {
+	temperature = <76000>;
+};
+
+&{/thermal-zones/apollo-cpu/trips} {
+	apollo_81: throttle-81 {
+		temperature = <81000>;
+		hysteresis = <3000>;
+		type = "passive";
+	};
+
+	apollo_86: throttle-86 {
+		temperature = <86000>;
+		hysteresis = <3000>;
+		type = "passive";
+	};
+
+	apollo_91: throttle-91 {
+		temperature = <91000>;
+		hysteresis = <3000>;
+		type = "passive";
+	};
+
+	apollo_96: throttle-96 {
+		temperature = <96000>;
+		hysteresis = <3000>;
+		type = "passive";
+	};
+
+	emergency {
+		temperature = <105000>;
+		hysteresis = <0>;
+		type = "critical";
+	};
+};
+
+&{/thermal-zones/apollo-cpu/cooling-maps} {
+	map0 {
+		cooling-device = <&cpu0 1 1>;
+	};
+
+	map1 {
+		trip = <&apollo_81>;
+		cooling-device = <&cpu0 2 2>;
+	};
+
+	map2 {
+		trip = <&apollo_86>;
+		cooling-device = <&cpu0 4 4>;
+	};
+
+	map3 {
+		trip = <&apollo_91>;
+		cooling-device = <&cpu0 5 5>;
+	};
+
+	map4 {
+		trip = <&apollo_96>;
+		cooling-device = <&cpu0 11 11>;
+	};
+};
+
+&mngs_passive {
+	temperature = <76000>;
+};
+
+&{/thermal-zones/mngs-cpu/trips} {
+	mngs_81: throttle-81 {
+		temperature = <81000>;
+		hysteresis = <3000>;
+		type = "passive";
+	};
+
+	mngs_86: throttle-86 {
+		temperature = <86000>;
+		hysteresis = <3000>;
+		type = "passive";
+	};
+
+	emergency {
+		temperature = <105000>;
+		hysteresis = <0>;
+		type = "critical";
+	};
+};
+
+&{/thermal-zones/mngs-cpu/cooling-maps} {
+	map0 {
+		cooling-device = <&m1_cpu0 4 4>;
+	};
+
+	map1 {
+		trip = <&mngs_81>;
+		cooling-device = <&m1_cpu0 9 9>;
+	};
+
+	map2 {
+		trip = <&mngs_86>;
+		cooling-device = <&m1_cpu0 15 15>;
+	};
+};
+
+&apollo_tmu {
+	samsung,hero2lte-vendor-hw-trip;
+};
+
+&mngs_tmu {
+	samsung,hero2lte-vendor-hw-trip;
+};
+

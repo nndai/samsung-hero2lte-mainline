@@ -463,8 +463,23 @@ SYM_FUNC_START(__enable_mmu)
 	cmp     x3, #ID_AA64MMFR0_EL1_TGRAN_SUPPORTED_MAX
 	b.gt    __no_granule_support
 	phys_to_ttbr x2, x2
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	/* Exynos8890 vendor ordering, including the TLBI before ISB. */
+	phys_to_ttbr x1, x1
+	offset_ttbr1 x1, x3
+	tlbi	vaae1, xzr
+	dsb	nsh
+	tlbi	vaae1, xzr
+	msr	ttbr0_el1, x2
+	msr	ttbr1_el1, x1
+	tlbi	vaae1, xzr
+	isb
+	tlbi	vaae1, xzr
+	dsb	nsh
+#else
 	msr	ttbr0_el1, x2			// load TTBR0
 	load_ttbr1 x1, x1, x3
+#endif
 
 	set_sctlr_el1	x0
 

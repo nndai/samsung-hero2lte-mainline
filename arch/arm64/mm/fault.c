@@ -868,6 +868,41 @@ static int do_bad(unsigned long far, unsigned long esr, struct pt_regs *regs)
 	return 1; /* "fault" */
 }
 
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+/*
+ * Vendor el1_da_tlb_conflict invalidates the local stage-1 TLB and
+ * retries. Only handle the measured M1 and current-EL data aborts.
+ * Bound retries even if a fault recurs at different PCs.
+ */
+static DEFINE_PER_CPU(unsigned int, hero2lte_retries);
+
+static int hero2lte_tlb_conflict(unsigned long far, unsigned long esr,
+				 struct pt_regs *regs)
+{
+	unsigned long flags;
+	unsigned int n;
+
+	if (user_mode(regs) || ESR_ELx_EC(esr) != ESR_ELx_EC_DABT_CUR)
+		return 1;
+	local_irq_save(flags);
+	if (read_cpuid_id() != 0x531f0011 || this_cpu_read(hero2lte_retries) >= 8) {
+		local_irq_restore(flags);
+		return 1;
+	}
+	n = this_cpu_inc_return(hero2lte_retries);
+	asm volatile("dsb nshst\n"
+		     "tlbi vmalle1\n"
+		     "dsb nsh\n"
+		     "isb" : : : "memory");
+	local_irq_restore(flags);
+	pr_warn_ratelimited("hero2lte: TLB conflict retry %u/8 on M1\n", n);
+	return 0;
+}
+NOKPROBE_SYMBOL(hero2lte_tlb_conflict);
+#else
+#define hero2lte_tlb_conflict do_bad
+#endif
+
 static int do_sea(unsigned long far, unsigned long esr, struct pt_regs *regs)
 {
 	const struct fault_info *inf;
@@ -987,7 +1022,7 @@ static const struct fault_info fault_info[] = {
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 45"			},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 46"			},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 47"			},
-	{ do_bad,		SIGKILL, SI_KERNEL,	"TLB conflict abort"		},
+	{ hero2lte_tlb_conflict, SIGKILL, SI_KERNEL,	"TLB conflict abort"		},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"Unsupported atomic hardware update fault"	},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 50"			},
 	{ do_bad,		SIGKILL, SI_KERNEL,	"unknown 51"			},

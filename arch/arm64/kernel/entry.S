@@ -28,6 +28,7 @@
 #include <asm/stacktrace/frame.h>
 #include <asm/thread_info.h>
 #include <asm/asm-uaccess.h>
+#include <asm/hero2lte-tlbi.h>
 #include <asm/unistd.h>
 
 	.macro	clear_gp_regs
@@ -212,8 +213,39 @@ alternative_cb_end
 	.if	\regsize == 32
 	mov	w0, w0				// zero upper 32 bits of x0
 	.endif
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	.if	\el == 0
+	/*
+	 * SP already addresses the checked pt_regs frame. Use the same
+	 * scratch convention as the trampoline, never a timer register.
+	 * AArch32 TLS owns TPIDRRO_EL0, and x30 is not an AArch32 GPR.
+	 */
+	.if	\regsize == 64
+	msr	tpidrro_el0, x30
+	.endif
+	mov	x30, sp
+	lsr	x30, x30, #12
+	tlbi	vaae1, x30
+	dsb	nsh
+	.if	\regsize == 64
+	mrs	x30, tpidrro_el0
+	msr	tpidrro_el0, xzr
+	.else
+	mov	x30, xzr
+	.endif
+	.endif
+#endif
 	stp	x0, x1, [sp, #16 * 0]
 	stp	x2, x3, [sp, #16 * 1]
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	/* Preserve EL0 fault state across the rest of the stack stores. */
+	.if	\el == 0
+	mrs	x0, elr_el1
+	mrs	x1, esr_el1
+	mrs	x2, spsr_el1
+	mrs	x3, far_el1
+	.endif
+#endif
 	stp	x4, x5, [sp, #16 * 2]
 	stp	x6, x7, [sp, #16 * 3]
 	stp	x8, x9, [sp, #16 * 4]
@@ -229,6 +261,12 @@ alternative_cb_end
 	stp	x28, x29, [sp, #16 * 14]
 
 	.if	\el == 0
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	msr	elr_el1, x0
+	msr	esr_el1, x1
+	msr	spsr_el1, x2
+	msr	far_el1, x3
+#endif
 	clear_gp_regs
 	mrs	x21, sp_el0
 	ldr_this_cpu	tsk, __entry_task, x20
@@ -633,7 +671,7 @@ SYM_CODE_END(ret_to_user)
 	mrs	\tmp, ttbr1_el1
 	add	\tmp, \tmp, #TRAMP_SWAPPER_OFFSET
 	bic	\tmp, \tmp, #USER_ASID_FLAG
-	msr	ttbr1_el1, \tmp
+	hero2lte_write_ttbr1 \tmp
 #ifdef CONFIG_QCOM_FALKOR_ERRATUM_1003
 alternative_if ARM64_WORKAROUND_QCOM_FALKOR_E1003
 	/* ASID already in \tmp[63:48] */
@@ -653,7 +691,7 @@ alternative_else_nop_endif
 	mrs	\tmp, ttbr1_el1
 	sub	\tmp, \tmp, #TRAMP_SWAPPER_OFFSET
 	orr	\tmp, \tmp, #USER_ASID_FLAG
-	msr	ttbr1_el1, \tmp
+	hero2lte_write_ttbr1 \tmp
 	/*
 	 * We avoid running the post_ttbr_update_workaround here because
 	 * it's only needed by Cavium ThunderX, which requires KPTI to be

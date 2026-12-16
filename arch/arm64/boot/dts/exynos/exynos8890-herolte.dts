@@ -184,8 +184,8 @@
 	pmic@66 {
 		compatible = "samsung,s2mps16-pmic";
 		reg = <0x66>;
-		interrupts = <2 IRQ_TYPE_LEVEL_LOW>;
-		interrupt-parent = <&gpa0>;
+		interrupts = <6 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-parent = <&gpa3>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&pmic_irq>;
 		wakeup-source;
@@ -532,7 +532,7 @@
 	pmic_irq: pmic-irq-pins {
 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
-		samsung,pins = "gpa0-3";
+		samsung,pins = "gpa3-6";
 	};
 
 	sd2_cd: sd2-cd-pins {

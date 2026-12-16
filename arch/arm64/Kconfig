@@ -458,6 +458,14 @@ config AMPERE_ERRATUM_AC04_CPU_23
 
 	  If unsure, say Y.
 
+config ARM64_HERO2LTE_TLBI
+	bool "Experimental Exynos8890 TTBR ordering for hero2lte"
+	depends on ARCH_EXYNOS && ARM64_VA_BITS_39 && ARM64_4K_PAGES
+	help
+	  Apply the hero2lte vendor TLBI sequence to all CPUs at MMU enable
+	  and address-space switches, KPTI, SW PAN and CPU resume.
+	  Dedicated hero2lte test images only.
+
 config ARM64_WORKAROUND_CLEAN_CACHE
 	bool
 

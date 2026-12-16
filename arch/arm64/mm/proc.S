@@ -177,6 +177,10 @@ alternative_else_nop_endif
 #endif
 
 	ptrauth_keys_install_kernel_nosync x14, x1, x2, x3
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	tlbi	vmalle1
+	dsb	nsh
+#endif
 	isb
 	ret
 SYM_FUNC_END(cpu_do_resume)

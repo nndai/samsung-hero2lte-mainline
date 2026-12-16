@@ -3,7 +3,7 @@
 
 / {
 	chosen {
-		bootargs = "maxcpus=4 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused";
+		bootargs = "maxcpus=8 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused hero2lte_mixed_cache cpufreq.default_governor=userspace";
 		/delete-node/ framebuffer@e2a00000;
 	};
 
@@ -81,3 +81,4 @@
 	samsung,hero2lte-idmac-write;
 };
 #include "exynos8890-hero2lte-ufs.dtsi"
+#include "exynos8890-hero2lte-cpu.dtsi"

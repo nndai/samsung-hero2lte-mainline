@@ -224,6 +224,11 @@ asmlinkage notrace void secondary_start_kernel(void)
 	 * this CPU ticks all of those. If it doesn't, the CPU will
 	 * fail to come online.
 	 */
+	if (!arm64_hero2lte_cache_valid()) {
+		pr_crit("CPU%u: unexpected cache geometry on hero2lte\n", cpu);
+		cpu_die_early();
+	}
+
 	check_local_cpu_capabilities();
 
 	ops = get_cpu_ops(cpu);

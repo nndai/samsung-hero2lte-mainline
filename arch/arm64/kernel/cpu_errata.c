@@ -115,6 +115,37 @@ is_kryo_midr(const struct arm64_cpu_capabilities *entry, int scope)
 	return model == entry->midr_range.model;
 }
 
+static bool hero2lte_mixed_cache __ro_after_init;
+
+static int __init hero2lte_mixed_cache_setup(char *unused)
+{
+	hero2lte_mixed_cache = true;
+	return 0;
+}
+early_param("hero2lte_mixed_cache", hero2lte_mixed_cache_setup);
+
+bool arm64_hero2lte_cache_valid(void)
+{
+	if (!hero2lte_mixed_cache)
+		return true;
+
+	u64 ctr = read_cpuid_cachetype();
+	u64 expected = arm64_ftr_reg_ctrel0.sys_val;
+	u64 mask = arm64_ftr_reg_ctrel0.strict_mask;
+
+	/*
+	 * Allow the measured instruction line sizes, retaining the smaller
+	 * 64-byte line as the system minimum. Data cache and DC ZVA geometry
+	 * must still match. No other secondary differences are accepted.
+	 */
+	if (read_sysreg(dczid_el0) != 4)
+		return false;
+	if (((ctr ^ expected) & mask) == 0)
+		return true;
+	return read_cpuid_id() == 0x531f0011 &&
+	       ctr == 0x84448005 && expected == 0x84448004;
+}
+
 static bool
 has_mismatched_cache_type(const struct arm64_cpu_capabilities *entry,
 			  int scope)
@@ -143,6 +174,16 @@ has_mismatched_cache_type(const struct arm64_cpu_capabilities *entry,
 	 */
 	ctr_raw = read_cpuid_cachetype() & mask;
 	ctr_real = read_cpuid_effective_cachetype() & mask;
+
+	if (ctr_real != sys && ctr_raw != sys)
+		pr_info("CPU%u: CTR_EL0 raw=%016x effective=%016x system=%016llx strict=%016llx DCZID_EL0=%016llx MIDR_EL1=%08x\n",
+			smp_processor_id(), read_cpuid_cachetype(),
+			read_cpuid_effective_cachetype(), arm64_ftr_reg_ctrel0.sys_val,
+			mask, read_sysreg(dczid_el0), read_cpuid_id());
+
+	/* Activate the normal CTR trapping alternatives before late CPU bring-up. */
+	if (hero2lte_mixed_cache && arm64_ftr_reg_ctrel0.sys_val == 0x84448004)
+		return true;
 
 	return (ctr_real != sys) && (ctr_raw != sys);
 }

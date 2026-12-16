@@ -228,6 +228,7 @@ properties:
           - qcom,oryon-2-2
           - qcom,oryon-2-3
           - qcom,scorpion
+          - samsung,mongoose-m1
           - samsung,mongoose-m2
           - samsung,mongoose-m3
           - samsung,mongoose-m5

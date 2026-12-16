@@ -56,6 +56,7 @@ static inline int access_ok(const void __user *addr, unsigned long size)
  * User access enabling/disabling.
  */
 #ifdef CONFIG_ARM64_SW_TTBR0_PAN
+#include <asm/hero2lte-tlbi.h>
 static inline void __uaccess_ttbr0_disable(void)
 {
 	unsigned long flags, ttbr;
@@ -65,8 +66,11 @@ static inline void __uaccess_ttbr0_disable(void)
 	ttbr &= ~TTBRx_EL1_ASID_MASK;
 	/* reserved_pg_dir placed before swapper_pg_dir */
 	write_sysreg(ttbr - RESERVED_SWAPPER_OFFSET, ttbr0_el1);
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	isb();
+#endif
 	/* Set reserved ASID */
-	write_sysreg(ttbr, ttbr1_el1);
+	hero2lte_write_ttbr1(ttbr);
 	isb();
 	local_irq_restore(flags);
 }
@@ -87,7 +91,7 @@ static inline void __uaccess_ttbr0_enable(void)
 	ttbr1 = read_sysreg(ttbr1_el1);
 	ttbr1 &= ~TTBRx_EL1_ASID_MASK;		/* safety measure */
 	ttbr1 |= ttbr0 & TTBRx_EL1_ASID_MASK;
-	write_sysreg(ttbr1, ttbr1_el1);
+	hero2lte_write_ttbr1(ttbr1);
 
 	/* Restore user page table */
 	write_sysreg(ttbr0, ttbr0_el1);

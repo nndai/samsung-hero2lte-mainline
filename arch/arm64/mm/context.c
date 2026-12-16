@@ -14,6 +14,7 @@
 
 #include <asm/cpufeature.h>
 #include <asm/mmu_context.h>
+#include <asm/hero2lte-tlbi.h>
 #include <asm/smp.h>
 #include <asm/tlbflush.h>
 
@@ -365,7 +366,7 @@ void cpu_do_switch_mm(phys_addr_t pgd_phys, struct mm_struct *mm)
 	ttbr1 |= FIELD_PREP(TTBRx_EL1_ASID_MASK, asid);
 
 	cpu_set_reserved_ttbr0_nosync();
-	write_sysreg(ttbr1, ttbr1_el1);
+	hero2lte_write_ttbr1(ttbr1);
 	write_sysreg(ttbr0, ttbr0_el1);
 	isb();
 	post_ttbr_update_workaround();
