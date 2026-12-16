@@ -16,7 +16,6 @@ dtb-$(CONFIG_ARCH_EXYNOS) += \
 	exynos850-e850-96.dtb		\
 	exynos8855-smdk.dtb		\
 	exynos8890-hero2lte.dtb		\
-dtb-$(CONFIG_ARCH_EXYNOS) += exynos8890-hero2lte-native.dtb
 	exynos8890-herolte.dtb		\
 	exynos8895-dreamlte.dtb		\
 	exynos9810-starlte.dtb		\
@@ -26,3 +25,5 @@ dtb-$(CONFIG_ARCH_EXYNOS) += exynos8890-hero2lte-native.dtb
 	exynos990-x1slte.dtb		\
 	exynosautov9-sadk.dtb		\
 	exynosautov920-sadk.dtb
+
+dtb-$(CONFIG_ARCH_EXYNOS) += exynos8890-hero2lte-native.dtb
