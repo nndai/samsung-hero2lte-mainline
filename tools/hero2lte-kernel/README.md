@@ -70,3 +70,25 @@ persistent Debian filesystem while that filesystem is offline. Enable the
 unit using `systemctl --root=/path/to/rootfs enable ss7e-wifi.service`, or
 create the corresponding symlink in `multi-user.target.wants/`. Keep Wi-Fi
 credentials local to the device.
+
+## Debian 13 on UFS USERDATA
+
+The existing native initramfs can boot the Debian root from
+`/dev/sda18[/ss7e-debian13]`. It checks the UFS controller, partition geometry,
+ext4 UUID and root marker before mounting the filesystem writable. If the
+checks fail, it tries the original microSD root.
+
+`install-debian-userdata.sh --format-verified-userdata` is a provisioning
+tool for this verified SM-G935F layout. Run it as root while booted from the
+matching microSD. This formats USERDATA and requires consent to erase that
+partition. It rejects an identified filesystem, mounts the microSD read-only,
+verifies a test file after a read-only remount, and stages the Debian root
+and its existing Wi-Fi configuration before adding the UFS marker. Keep the
+microSD inserted for fallback.
+
+On the current native kernel, USERDATA passed readback and an offline ext4
+check. Debian booted from UFS with systemd and automatically rejoined the test
+Wi-Fi. A 2 MiB transfer matched SHA-256. Temporarily renaming the UFS marker
+booted the original microSD with Wi-Fi, and both test files were still readable
+from USERDATA. Restoring the marker selects UFS again. BOOT, RECOVERY and the
+two small boot LUNs retained their hashes during the test.
