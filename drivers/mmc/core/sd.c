@@ -8,6 +8,7 @@
  */
 
 #include <linux/err.h>
+#include <linux/of.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/stat.h>
@@ -929,6 +930,9 @@ int mmc_sd_get_ro(struct mmc_host *host)
 	 * E.g. because they only have micro-SD card slot. For those systems
 	 * assume that the SD card is always read-write.
 	 */
+	if (of_property_read_bool(mmc_dev(host)->of_node,
+				  "samsung,hero2lte-read-only"))
+		return 1;
 	if (host->caps2 & MMC_CAP2_NO_WRITE_PROTECT)
 		return 0;
 

@@ -381,6 +381,14 @@ static inline void dw_mci_set_cto(struct dw_mci *host)
 	spin_unlock_irqrestore(&host->irq_lock, irqflags);
 }
 
+static bool dw_mci_hero2lte_pio(struct dw_mci *host)
+{
+	struct device_node *node = host->dev->of_node;
+
+	return of_property_read_bool(node, "samsung,hero2lte-read-only") ||
+	       of_property_read_bool(node, "samsung,hero2lte-pio");
+}
+
 static void dw_mci_start_command(struct dw_mci *host,
 				 struct mmc_command *cmd, u32 cmd_flags)
 {
@@ -395,8 +403,8 @@ static void dw_mci_start_command(struct dw_mci *host,
 
 	mci_writel(host, CMD, cmd_flags | SDMMC_CMD_START);
 
-	/* response expected command only */
-	if (cmd_flags & SDMMC_CMD_RESP_EXP)
+	/* The hero2lte edge IRQ also needs a deadline for CMD0. */
+	if ((cmd_flags & SDMMC_CMD_RESP_EXP) || dw_mci_hero2lte_pio(host))
 		dw_mci_set_cto(host);
 }
 
@@ -484,6 +492,30 @@ static void dw_mci_dmac_complete_dma(void *arg)
 	}
 }
 
+static void dw_mci_idmac_program_ring(struct dw_mci *host)
+{
+	if (host->dma_64bit_address == 1) {
+		/* Mask out interrupts - get Tx & Rx complete only */
+		mci_writel(host, IDSTS64, IDMAC_INT_CLR);
+		mci_writel(host, IDINTEN64, SDMMC_IDMAC_INT_NI |
+				SDMMC_IDMAC_INT_RI | SDMMC_IDMAC_INT_TI);
+
+		/* Set the descriptor base address */
+		mci_writel(host, DBADDRL, host->sg_dma & 0xffffffff);
+		mci_writel(host, DBADDRU, (u64)host->sg_dma >> 32);
+
+	} else {
+		/* Mask out interrupts - get Tx & Rx complete only */
+		mci_writel(host, IDSTS, IDMAC_INT_CLR);
+		mci_writel(host, IDINTEN, SDMMC_IDMAC_INT_NI |
+				SDMMC_IDMAC_INT_RI | SDMMC_IDMAC_INT_TI);
+
+		/* Set the descriptor base address */
+		mci_writel(host, DBADDR, host->sg_dma);
+	}
+
+}
+
 static int dw_mci_idmac_init(struct dw_mci *host)
 {
 	int i;
@@ -538,26 +570,7 @@ static int dw_mci_idmac_init(struct dw_mci *host)
 	}
 
 	dw_mci_idmac_reset(host);
-
-	if (host->dma_64bit_address == 1) {
-		/* Mask out interrupts - get Tx & Rx complete only */
-		mci_writel(host, IDSTS64, IDMAC_INT_CLR);
-		mci_writel(host, IDINTEN64, SDMMC_IDMAC_INT_NI |
-				SDMMC_IDMAC_INT_RI | SDMMC_IDMAC_INT_TI);
-
-		/* Set the descriptor base address */
-		mci_writel(host, DBADDRL, host->sg_dma & 0xffffffff);
-		mci_writel(host, DBADDRU, (u64)host->sg_dma >> 32);
-
-	} else {
-		/* Mask out interrupts - get Tx & Rx complete only */
-		mci_writel(host, IDSTS, IDMAC_INT_CLR);
-		mci_writel(host, IDINTEN, SDMMC_IDMAC_INT_NI |
-				SDMMC_IDMAC_INT_RI | SDMMC_IDMAC_INT_TI);
-
-		/* Set the descriptor base address */
-		mci_writel(host, DBADDR, host->sg_dma);
-	}
+	dw_mci_idmac_program_ring(host);
 
 	return 0;
 }
@@ -657,6 +670,34 @@ err_own_bit:
 	return -EINVAL;
 }
 
+static bool dw_mci_hero2lte_idmac_write(struct dw_mci *host)
+{
+	return of_property_read_bool(host->dev->of_node,
+				     "samsung,hero2lte-idmac-write");
+}
+
+/* Sample without reading the FIFO or acknowledging IRQs. */
+static void dw_mci_hero2lte_trace(struct dw_mci *host, const char *phase)
+{
+	struct idmac_desc_64addr *d = host->sg_cpu;
+	u32 status;
+
+	if (!host->dma_64bit_address || !host->using_dma ||
+	    host->dir_status != MMC_DATA_WRITE || !dw_mci_hero2lte_idmac_write(host))
+		return;
+
+	status = mci_readl(host, STATUS);
+	dev_info_ratelimited(host->dev,
+		"MMC2 %s desc=%08x:%x buf=%x:%08x next=%x:%08x base=%x:%08x cur=%x:%08x dma=%x:%08x id=%x raw=%x st=%x fifo=%u th=%x bus=%u card=%u total=%u\n",
+		phase, READ_ONCE(d->des0), d->des2, d->des5, d->des4,
+		d->des7, d->des6, mci_readl(host, DBADDRU), mci_readl(host, DBADDRL),
+		mci_readl(host, DSCADDRU), mci_readl(host, DSCADDRL),
+		mci_readl(host, BUFADDRU), mci_readl(host, BUFADDRL),
+		mci_readl(host, IDSTS64), mci_readl(host, RINTSTS), status,
+		SDMMC_GET_FCNT(status), mci_readl(host, FIFOTH),
+		mci_readl(host, TBBCNT), mci_readl(host, TCBCNT), mci_readl(host, BYTCNT));
+}
+
 static int dw_mci_idmac_start_dma(struct dw_mci *host, unsigned int sg_len)
 {
 	u32 temp;
@@ -670,8 +711,11 @@ static int dw_mci_idmac_start_dma(struct dw_mci *host, unsigned int sg_len)
 	wmb();
 
 	/* Make sure to reset DMA in case we did PIO before this */
-	dw_mci_ctrl_reset(host, SDMMC_CTRL_DMA_RESET);
-	dw_mci_idmac_reset(host);
+	if (!dw_mci_hero2lte_idmac_write(host)) {
+		dw_mci_ctrl_reset(host, SDMMC_CTRL_DMA_RESET);
+		dw_mci_idmac_reset(host);
+	}
+	dw_mci_idmac_program_ring(host);
 
 	/* Select IDMAC interface */
 	temp = mci_readl(host, CTRL);
@@ -688,6 +732,7 @@ static int dw_mci_idmac_start_dma(struct dw_mci *host, unsigned int sg_len)
 
 	/* Start it running */
 	mci_writel(host, PLDMND, 1);
+	dw_mci_hero2lte_trace(host, "start");
 
 out:
 	return ret;
@@ -854,6 +899,8 @@ static void dw_mci_pre_req(struct mmc_host *mmc,
 
 	/* This data might be unmapped at this time */
 	data->host_cookie = COOKIE_UNMAPPED;
+	if (dw_mci_hero2lte_idmac_write(host) && !(data->flags & MMC_DATA_WRITE))
+		return;
 
 	if (dw_mci_pre_dma_transfer(host, mrq->data,
 				COOKIE_PRE_MAPPED) < 0)
@@ -998,7 +1045,8 @@ static int dw_mci_submit_data_dma(struct dw_mci *host, struct mmc_data *data)
 	host->using_dma = 0;
 
 	/* If we don't have a channel, we can't do DMA */
-	if (!host->use_dma)
+	if (!host->use_dma || (dw_mci_hero2lte_idmac_write(host) &&
+			      !(data->flags & MMC_DATA_WRITE)))
 		return -ENODEV;
 
 	sg_len = dw_mci_pre_dma_transfer(host, data, COOKIE_MAPPED);
@@ -1021,7 +1069,11 @@ static int dw_mci_submit_data_dma(struct dw_mci *host, struct mmc_data *data)
 	 * If current block size is same with previous size,
 	 * no need to update fifoth.
 	 */
-	if (host->prev_blksz != data->blksz)
+	if (dw_mci_hero2lte_idmac_write(host) && host->fifo_depth == 64 &&
+	    host->data_shift == 3)
+		/* Samsung 4.4 MMC2: burst 16, RX watermark 15, TX watermark 48. */
+		mci_writel(host, FIFOTH, SDMMC_SET_FIFOTH(3, 15, 48));
+	else if (host->prev_blksz != data->blksz)
 		dw_mci_adjust_fifoth(host, data);
 
 	/* Enable the DMA interface */
@@ -1031,6 +1083,8 @@ static int dw_mci_submit_data_dma(struct dw_mci *host, struct mmc_data *data)
 
 	/* Disable RX/TX IRQs, let DMA handle it */
 	spin_lock_irqsave(&host->irq_lock, irqflags);
+	if (dw_mci_hero2lte_idmac_write(host))
+		mci_writel(host, RINTSTS, SDMMC_INT_TXDR | SDMMC_INT_RXDR);
 	temp = mci_readl(host, INTMASK);
 	temp  &= ~(SDMMC_INT_RXDR | SDMMC_INT_TXDR);
 	mci_writel(host, INTMASK, temp);
@@ -1173,7 +1227,8 @@ static void dw_mci_setup_bus(struct dw_mci *host, bool force_clkinit)
 
 		/* enable clock; only low power if no SDIO */
 		clk_en_a = SDMMC_CLKEN_ENABLE;
-		if (!test_bit(DW_MMC_CARD_NO_LOW_PWR, &host->flags))
+		if (!dw_mci_hero2lte_pio(host) &&
+		    !test_bit(DW_MMC_CARD_NO_LOW_PWR, &host->flags))
 			clk_en_a |= SDMMC_CLKEN_LOW_PWR;
 		mci_writel(host, CLKENA, clk_en_a);
 
@@ -1198,6 +1253,16 @@ static void dw_mci_set_data_timeout(struct dw_mci *host,
 	const struct dw_mci_drv_data *drv_data = host->drv_data;
 	u32 clk_div, tmout;
 	u64 tmp;
+
+	/*
+	 * Exynos8890 interprets TMOUT[10:8] as the extended timeout
+	 * count. A generic cycle value can yield zero and assert DRTO
+	 * immediately. Keep the known 4.19 register value for MMC2.
+	 */
+	if (dw_mci_hero2lte_pio(host)) {
+		mci_writel(host, TMOUT, U32_MAX);
+		return;
+	}
 
 	if (drv_data && drv_data->set_data_timeout)
 		return drv_data->set_data_timeout(host, timeout_ns);
@@ -1282,10 +1347,55 @@ static void dw_mci_start_request(struct dw_mci *host, struct mmc_command *cmd)
 	host->stop_cmdr = dw_mci_prep_stop_abort(host, cmd);
 }
 
+/* The SD profile admits initialization, status, and data reads only.
+ * Block ioctls that could issue raw commands are rejected independently.
+ */
+static bool hero_sd_command_allowed(const struct mmc_command *cmd)
+{
+	if (!cmd)
+		return true;
+	if (cmd->data && cmd->data->flags & MMC_DATA_WRITE)
+		return false;
+	switch (cmd->opcode) {
+	case 0:  /* GO_IDLE_STATE */
+	case 2:  /* ALL_SEND_CID */
+	case 3:  /* SEND_RELATIVE_ADDR */
+	case 6:  /* SWITCH_FUNC or SET_BUS_WIDTH */
+	case 7:  /* SELECT_CARD */
+	case 8:  /* SEND_IF_COND */
+	case 9:  /* SEND_CSD */
+	case 10: /* SEND_CID */
+	case 12: /* STOP_TRANSMISSION */
+	case 13: /* SEND_STATUS or SD_STATUS */
+	case 16: /* SET_BLOCKLEN */
+	case 17: /* READ_SINGLE_BLOCK */
+	case 18: /* READ_MULTIPLE_BLOCK */
+	case 23: /* SET_BLOCK_COUNT */
+	case 41: /* SD_SEND_OP_COND */
+	case 42: /* SET_CLR_CARD_DETECT via APP_CMD, with no write data */
+	case 51: /* SEND_SCR */
+	case 55: /* APP_CMD */
+		return true;
+	default:
+		return false;
+	}
+}
 static void dw_mci_request(struct mmc_host *mmc, struct mmc_request *mrq)
 {
 	struct dw_mci *host = mmc_priv(mmc);
 	struct mmc_command *cmd;
+
+	if (of_property_read_bool(host->dev->of_node, "samsung,hero2lte-read-only") &&
+	    ((mrq->data && mrq->data->flags & MMC_DATA_WRITE) ||
+	     !hero_sd_command_allowed(mrq->cmd) ||
+	     !hero_sd_command_allowed(mrq->sbc) ||
+	     !hero_sd_command_allowed(mrq->stop))) {
+		dev_info_ratelimited(host->dev, "read-only command rejected: CMD%u\n",
+				     mrq->cmd->opcode);
+		mrq->cmd->error = -EROFS;
+		mmc_request_done(mmc, mrq);
+		return;
+	}
 
 	WARN_ON(host->mrq);
 
@@ -1864,6 +1974,10 @@ static void dw_mci_set_drto(struct dw_mci *host)
 	drto_ms = DIV_ROUND_UP_ULL((u64)MSEC_PER_SEC * drto_clks * drto_div,
 				   host->bus_hz);
 
+	/* Retain a bounded software deadline independently of the MMC2 register. */
+	if (dw_mci_hero2lte_pio(host))
+		drto_ms = min(drto_ms, 1000U);
+
 	dev_dbg(host->dev, "drto_ms: %u\n", drto_ms);
 
 	/* add a bit spare time */
@@ -2011,7 +2125,8 @@ static void dw_mci_work_func(struct work_struct *t)
 				 * If all data-related interrupts don't come
 				 * within the given time in reading data state.
 				 */
-				if (host->dir_status == MMC_DATA_READ)
+				if (host->dir_status == MMC_DATA_READ ||
+				    dw_mci_hero2lte_pio(host))
 					dw_mci_set_drto(host);
 				break;
 			}
@@ -2051,7 +2166,8 @@ static void dw_mci_work_func(struct work_struct *t)
 				 * interrupt doesn't come within the given time.
 				 * in reading data state.
 				 */
-				if (host->dir_status == MMC_DATA_READ)
+				if (host->dir_status == MMC_DATA_READ ||
+				    dw_mci_hero2lte_pio(host))
 					dw_mci_set_drto(host);
 				break;
 			}
@@ -2588,6 +2704,7 @@ static void dw_mci_write_data_pio(struct dw_mci *host)
 	unsigned int len;
 	unsigned int fifo_depth = host->fifo_depth;
 	unsigned int remain, fcnt;
+	bool hero_pio = dw_mci_hero2lte_pio(host);
 
 	do {
 		if (!sg_miter_next(sg_miter))
@@ -2614,7 +2731,13 @@ static void dw_mci_write_data_pio(struct dw_mci *host)
 		sg_miter->consumed = offset;
 		status = mci_readl(host, MINTSTS);
 		mci_writel(host, RINTSTS, SDMMC_INT_TXDR);
-	} while (status & SDMMC_INT_TXDR); /* if TXDR write again */
+			/*
+		 * MMC2 can report TXDR before there is room in the FIFO.
+		 * Return on no progress so that the edge drain and timeout can run.
+		 */
+		if (hero_pio && !offset)
+			break;
+	} while (status & SDMMC_INT_TXDR);
 
 	if (!remain) {
 		if (!sg_miter_next(sg_miter))
@@ -2652,11 +2775,28 @@ static void dw_mci_handle_cd(struct dw_mci *host)
 		msecs_to_jiffies(host->detect_delay_ms));
 }
 
+/* Caller holds irq_lock. */
+static void dw_mci_data_interrupt(struct dw_mci *host, u32 pending)
+{
+	timer_delete(&host->dto_timer);
+	mci_writel(host, RINTSTS, SDMMC_INT_DATA_OVER);
+	if (!host->data_status)
+		host->data_status = pending;
+	smp_wmb(); /* drain writebuffer */
+	if (host->dir_status == MMC_DATA_READ && host->sg)
+		dw_mci_read_data_pio(host, true);
+	set_bit(EVENT_DATA_COMPLETE, &host->pending_events);
+	queue_work(system_bh_wq, &host->bh_work);
+}
+
 static irqreturn_t dw_mci_interrupt(int irq, void *dev_id)
 {
 	struct dw_mci *host = dev_id;
+	bool hero_pio = dw_mci_hero2lte_pio(host);
+	unsigned int drain_budget = 32;
 	u32 pending;
 
+again:
 	pending = mci_readl(host, MINTSTS); /* read-only mask reg */
 
 	if (pending) {
@@ -2713,36 +2853,34 @@ static irqreturn_t dw_mci_interrupt(int irq, void *dev_id)
 
 		if (pending & SDMMC_INT_DATA_OVER) {
 			spin_lock(&host->irq_lock);
-
-			timer_delete(&host->dto_timer);
-
-			mci_writel(host, RINTSTS, SDMMC_INT_DATA_OVER);
-			if (!host->data_status)
-				host->data_status = pending;
-			smp_wmb(); /* drain writebuffer */
-			if (host->dir_status == MMC_DATA_READ) {
-				if (host->sg != NULL)
-					dw_mci_read_data_pio(host, true);
-			}
-			set_bit(EVENT_DATA_COMPLETE, &host->pending_events);
-			queue_work(system_bh_wq, &host->bh_work);
-
+			if (!hero_pio || (mci_readl(host, MINTSTS) & SDMMC_INT_DATA_OVER))
+				dw_mci_data_interrupt(host, pending);
 			spin_unlock(&host->irq_lock);
 		}
 
 		if (pending & SDMMC_INT_RXDR) {
+			if (hero_pio)
+				spin_lock(&host->irq_lock);
 			mci_writel(host, RINTSTS, SDMMC_INT_RXDR);
 			if (host->dir_status == MMC_DATA_READ && host->sg)
 				dw_mci_read_data_pio(host, false);
+			if (hero_pio)
+				spin_unlock(&host->irq_lock);
 		}
 
 		if (pending & SDMMC_INT_TXDR) {
+			if (hero_pio)
+				spin_lock(&host->irq_lock);
 			mci_writel(host, RINTSTS, SDMMC_INT_TXDR);
 			if (host->dir_status == MMC_DATA_WRITE && host->sg)
 				dw_mci_write_data_pio(host);
+			if (hero_pio)
+				spin_unlock(&host->irq_lock);
 		}
 
 		if (pending & SDMMC_INT_CMD_DONE) {
+			if (hero_pio && host->using_dma)
+				dw_mci_hero2lte_trace(host, "cmd");
 			spin_lock(&host->irq_lock);
 
 			mci_writel(host, RINTSTS, SDMMC_INT_CMD_DONE);
@@ -2765,12 +2903,18 @@ static irqreturn_t dw_mci_interrupt(int irq, void *dev_id)
 
 	}
 
+	/* DATA_OVER can assert while RXDR still holds this edge IRQ high. */
+	if (hero_pio && pending && --drain_budget)
+		goto again;
+
 	if (host->use_dma != TRANS_MODE_IDMAC)
 		return IRQ_HANDLED;
 
 	/* Handle IDMA interrupts */
 	if (host->dma_64bit_address == 1) {
 		pending = mci_readl(host, IDSTS64);
+		if (pending & SDMMC_IDMAC_INT_TI)
+			dw_mci_hero2lte_trace(host, "ti");
 		if (pending & (SDMMC_IDMAC_INT_TI | SDMMC_IDMAC_INT_RI)) {
 			mci_writel(host, IDSTS64, SDMMC_IDMAC_INT_TI |
 							SDMMC_IDMAC_INT_RI);
@@ -2920,7 +3064,11 @@ static void dw_mci_init_dma(struct dw_mci *host)
 	* simpler request/acknowledge handshake mechanism and both of them
 	* are regarded as external dma master for dw_mmc.
 	*/
+	if (dw_mci_hero2lte_pio(host) && !dw_mci_hero2lte_idmac_write(host))
+		goto no_dma;
 	host->use_dma = SDMMC_GET_TRANS_MODE(mci_readl(host, HCON));
+	if (dw_mci_hero2lte_idmac_write(host) && host->use_dma != DMA_INTERFACE_IDMA)
+		goto no_dma;
 	if (host->use_dma == DMA_INTERFACE_IDMA) {
 		host->use_dma = TRANS_MODE_IDMAC;
 	} else if (host->use_dma == DMA_INTERFACE_DWDMA ||
@@ -3077,8 +3225,12 @@ static void dw_mci_dto_timer(struct timer_list *t)
 	 */
 	pending = mci_readl(host, MINTSTS); /* read-only mask reg */
 	if (pending & SDMMC_INT_DATA_OVER) {
-		/* The interrupt should fire; no need to act but we can warn */
-		dev_warn(host->dev, "Unexpected data interrupt latency\n");
+		if (dw_mci_hero2lte_pio(host)) {
+			dev_info_ratelimited(host->dev, "Recovered pending PIO data interrupt\n");
+			dw_mci_data_interrupt(host, pending);
+		} else {
+			dev_warn(host->dev, "Unexpected data interrupt latency\n");
+		}
 		goto exit;
 	}
 	if (test_bit(EVENT_DATA_COMPLETE, &host->pending_events)) {
@@ -3099,7 +3251,15 @@ static void dw_mci_dto_timer(struct timer_list *t)
 		 * we should notify the driver to terminate current transfer
 		 * and report a data timeout to the core.
 		 */
-		host->data_status = SDMMC_INT_DRTO;
+		dw_mci_hero2lte_trace(host, "timeout");
+		if (dw_mci_hero2lte_idmac_write(host) && host->using_dma)
+			dev_warn_ratelimited(host->dev,
+					     "MMC2 DMA timeout: raw=%#x idsts=%#x ctrl=%#x bmod=%#x\n",
+					     mci_readl(host, RINTSTS),
+					     host->dma_64bit_address ? mci_readl(host, IDSTS64) :
+								       mci_readl(host, IDSTS),
+					     mci_readl(host, CTRL), mci_readl(host, BMOD));
+	host->data_status = SDMMC_INT_DRTO;
 		set_bit(EVENT_DATA_ERROR, &host->pending_events);
 		set_bit(EVENT_DATA_COMPLETE, &host->pending_events);
 		queue_work(system_bh_wq, &host->bh_work);
@@ -3281,7 +3441,7 @@ int dw_mci_probe(struct dw_mci *host)
 		width = 16;
 		host->data_shift = 1;
 	} else if (i == 2) {
-		if ((host->quirks & DW_MMC_QUIRK_FIFO64_32)) {
+		if ((host->quirks & DW_MMC_QUIRK_FIFO64_32) || dw_mci_hero2lte_pio(host)) {
 			host->push_data = dw_mci_push_data64_32;
 			host->pull_data = dw_mci_pull_data64_32;
 		} else {

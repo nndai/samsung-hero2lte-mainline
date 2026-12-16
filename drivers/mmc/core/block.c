@@ -44,6 +44,7 @@
 #include <linux/rpmb.h>
 
 #include <linux/mmc/ioctl.h>
+#include <linux/of.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
@@ -818,6 +819,11 @@ static int mmc_blk_ioctl(struct block_device *bdev, blk_mode_t mode,
 		md = mmc_blk_get(bdev->bd_disk);
 		if (!md)
 			return -EINVAL;
+		if (of_property_read_bool(mmc_dev(md->queue.card->host)->of_node,
+					  "samsung,hero2lte-read-only")) {
+			mmc_blk_put(md);
+			return -EROFS;
+		}
 		ret = mmc_blk_ioctl_cmd(md,
 					(struct mmc_ioc_cmd __user *)arg,
 					NULL);
@@ -830,6 +836,11 @@ static int mmc_blk_ioctl(struct block_device *bdev, blk_mode_t mode,
 		md = mmc_blk_get(bdev->bd_disk);
 		if (!md)
 			return -EINVAL;
+		if (of_property_read_bool(mmc_dev(md->queue.card->host)->of_node,
+					  "samsung,hero2lte-read-only")) {
+			mmc_blk_put(md);
+			return -EROFS;
+		}
 		ret = mmc_blk_ioctl_multi_cmd(md,
 					(struct mmc_ioc_multi_cmd __user *)arg,
 					NULL);

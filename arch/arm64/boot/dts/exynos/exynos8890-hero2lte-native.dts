@@ -44,9 +44,6 @@
 	status = "disabled";
 };
 
-&mmc {
-	status = "disabled";
-};
 
 &gpu {
 	/delete-property/ assigned-clocks;
@@ -74,4 +71,18 @@
 		samsung,syscon-phandle = <&pmu_system_controller>;
 		timeout-sec = <24>;
 	};
+};
+
+#include "exynos8890-hero2lte-mmc-ro.dtsi"
+
+/ {
+	aliases {
+		mshc2 = &mmc;
+	};
+};
+
+&mmc {
+	/delete-property/ samsung,hero2lte-read-only;
+	samsung,hero2lte-pio;
+	samsung,hero2lte-idmac-write;
 };

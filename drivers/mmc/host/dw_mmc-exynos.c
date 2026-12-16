@@ -6,6 +6,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/arm-smccc.h>
 #include <linux/platform_device.h>
 #include <linux/clk.h>
 #include <linux/mmc/host.h>
@@ -104,6 +105,41 @@ static inline u8 dw_mci_exynos_get_ciu_div(struct dw_mci *host)
 static void dw_mci_exynos_config_smu(struct dw_mci *host)
 {
 	struct dw_mci_exynos_priv_data *priv = host->priv;
+
+	/*
+	 * Samsung's 4.4 firmware ABI configures unencrypted descriptors
+	 * for external MMC2 before using IDMAC.
+	 */
+	if (of_property_read_bool(host->dev->of_node, "samsung,hero2lte-idmac-write") &&
+	    of_machine_is_compatible("samsung,hero2lte") &&
+	    of_alias_get_id(host->dev->of_node, "mshc") == 2) {
+		struct arm_smccc_res res;
+
+		arm_smccc_smc(0xc2001810, 8, 0x15741000, 0, 0, 0, 0, 0, &res);
+		if (res.a0) {
+			dev_warn(host->dev, "MMC2 FMP descriptor setup failed: %ld\n",
+				 (long)res.a0);
+			return;
+		}
+
+		/*
+		 * Exynos8890: the firmware call selects the descriptor type.
+		 * Samsung 4.4 also sets up the plain SD sector window on this
+		 * controller. Without it the IDMAC fetches the descriptor but
+		 * no payload bytes reach the FIFO.
+		 */
+		mci_writel(host, MPSBEGIN0, 0);
+		mci_writel(host, MPSEND0, SDMMC_ENDING_SEC_NR_MAX);
+		mci_writel(host, MPSCTRL0, SDMMC_MPSCTRL_SECURE_READ_BIT |
+			   SDMMC_MPSCTRL_SECURE_WRITE_BIT |
+			   SDMMC_MPSCTRL_NON_SECURE_READ_BIT |
+			   SDMMC_MPSCTRL_NON_SECURE_WRITE_BIT |
+			   SDMMC_MPSCTRL_VALID);
+		dev_info(host->dev, "MMC2 SD sector window %#x..%#x ctrl=%#x\n",
+			 mci_readl(host, MPSBEGIN0), mci_readl(host, MPSEND0),
+			 mci_readl(host, MPSCTRL0));
+		return;
+	}
 
 	/*
 	 * If Exynos is provided the Security management,
@@ -334,6 +370,14 @@ static void dw_mci_exynos_set_ios(struct dw_mci *host, struct mmc_ios *ios)
 	struct dw_mci_exynos_priv_data *priv = host->priv;
 	unsigned int wanted = ios->clock;
 	u32 timing = ios->timing, clksel;
+
+	if (of_property_read_bool(host->dev->of_node, "samsung,hero2lte-read-only") ||
+	    of_property_read_bool(host->dev->of_node, "samsung,hero2lte-pio")) {
+		/* Exynos8890 MMC2 FORCE_CLK_STOP, MMC_HWACG_CONTROL. */
+		void __iomem *gate = host->regs + 0xb0;
+
+		writel_relaxed(readl_relaxed(gate) & ~BIT(4), gate);
+	}
 
 	switch (timing) {
 	case MMC_TIMING_MMC_HS400:

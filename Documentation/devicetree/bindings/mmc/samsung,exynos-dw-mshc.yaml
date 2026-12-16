@@ -107,6 +107,25 @@ properties:
       phase shift value in receive mode for single data rate mode operation.
       See also samsung,dw-mshc-hs400-timing property.
 
+  samsung,hero2lte-idmac-write:
+    description: Use the internal DMA engine for MMC2 writes on Galaxy S7 edge.
+      Reads retain the board-specific PIO path.
+    type: boolean
+
+  samsung,hero2lte-pio:
+    type: boolean
+    description:
+      Exynos8890 MMC2 board profile using programmed I/O, a continuously
+      running card clock and the controller's extended data timeout encoding.
+      Use on the hero2lte removable SD controller with the oscillator parent.
+
+  samsung,hero2lte-read-only:
+    type: boolean
+    description:
+      Read-only hero2lte diagnostic profile for the same MMC2 controller.
+      Selects the same controller behavior as samsung,hero2lte-pio and
+      permits card initialization, status and data reads only.
+
   samsung,read-strobe-delay:
     $ref: /schemas/types.yaml#/definitions/uint32
     description:
