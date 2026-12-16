@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 
 GROUPS = {
-    "hardware": ["boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
+    "hardware": ["usb.ready", "boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
                  "debug.pstore", "debug.health"],
     "thermal": ["cpu.policy", "cpu.thermal", "debug.health"],
     "storage": ["ufs.write", "sd.write", "ufs.trim"],
@@ -348,13 +348,15 @@ def execute(a, directory, wire):
     usb = None
     archive(directory, "plan.json", {"cases": cases, "port": a.port, "mib": a.mib,
                     "target": a.target, "bind": a.bind, "image": a.image, "started": time.time()})
-    active = ""
+    active = "usb.ready"
     candidate = {}
+    usb_start = time.monotonic()
     try:
         usb = Usb(a.port, wire)
         usb.start()
         probe = usb.ask("debug.pstore")
         initial = probe["boot_id"]
+        usb_seconds = round(time.monotonic() - usb_start, 2)
         candidate = {k: probe[k] for k in ("candidate", "agent", "release")}
         archive(directory, "device-start.json", probe)
         if NETWORK.intersection(cases) and a.bind and a.target:
@@ -366,7 +368,9 @@ def execute(a, directory, wire):
             if case in DOCKER and docker is None:
                 docker = usb.ask("docker.runtime", timeout=100)
                 archive(directory, "docker-prerequisite.json", docker)
-            if case in DOCKER and not passed(docker):
+            if case == "usb.ready":
+                result = local_result(case, "PASS", "Agent round trip completed", seconds=usb_seconds)
+            elif case in DOCKER and not passed(docker):
                 result = local_result(case, "SKIP", "Docker prerequisite failed")
             elif "all" in a.cases and case == "boot.sd" and root != "overlay":
                 result = local_result(case, "SKIP", "Run boot.sd on the microSD fallback boot")

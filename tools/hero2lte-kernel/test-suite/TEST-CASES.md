@@ -19,6 +19,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 
 | Nhóm | Mã ca | Điều kiện đạt và dữ liệu ghi lại |
 | --- | --- | --- |
+| hardware | `usb.ready` | Sau khi COM12 xuất hiện, mở cổng, khởi chạy agent và nhận phản hồi có boot ID. Ghi thời gian bắt tay và giữ lỗi ghi/đọc USB nếu thất bại |
 | hardware | `boot.ufs` | Đúng hero2lte, Debian 13, systemd PID 1, root USERDATA đúng marker, các thiết bị khối được bảo vệ ở trạng thái chỉ đọc |
 | hardware | `boot.clkout` | Có journal từ đầu boot và không gặp lỗi ghép driver exynos-clkout với PMU, từng báo -22 |
 | hardware | `cpu.info` | CPU0–7 online, MemTotal nằm trong dải 3–4 triệu KiB, hai cụm dùng schedutil và đọc được cả hai cảm biến nhiệt |
