@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the BOOT installer with applets extracted from the exact TWRP image."""
 
+import argparse
 import hashlib
 import lzma
 from pathlib import Path
@@ -8,9 +9,9 @@ import shlex
 import stat
 import struct
 import subprocess
-import sys
 import tempfile
 from zipfile import ZipFile
+from boot_format import BOOTLOADER_DTBH
 
 TOOLS = ("realpath", "sed", "tr", "mktemp", "unzip", "wc", "sha256sum",
          "head", "dd", "sync", "rm", "rmdir")
@@ -56,7 +57,7 @@ def executable(path, text):
     path.chmod(0o755)
 
 
-def run_case(arm, sbin, script, zip_file, original, boot, case):
+def run_case(arm, sbin, script, zip_file, original, boot, case, bootloader):
     name, model, label, valid_base, corrupt_zip, short_write, expected = case
     with tempfile.TemporaryDirectory(prefix="ss7e-boot-fixture-") as staging:
         root = Path(staging)
@@ -88,7 +89,7 @@ def run_case(arm, sbin, script, zip_file, original, boot, case):
                 statement = f"touch {shlex.quote(str(marker))}\n" + ("exit 0" if short_write else statement)
             executable(wrappers / app, statement)
         revision = "8" if name == "wrong revision" else "9"
-        loader = "OTHER" if name == "wrong bootloader" else "G935FXXU8EVG3"
+        loader = "OTHER" if name == "wrong bootloader" else bootloader
         executable(wrappers / "getprop", f'case "$1" in ro.boot.hw_rev) echo {revision} ;; ro.bootloader) echo {loader} ;; ro.product.device) echo {shlex.quote(model)} ;; *) exit 1 ;; esac')
         executable(wrappers / "blockdev", 'echo 41943040')
 
@@ -119,7 +120,15 @@ def run_case(arm, sbin, script, zip_file, original, boot, case):
 
 
 def main():
-    recovery, original_image, zip_file = (Path(x).resolve() for x in sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("recovery", type=Path)
+    parser.add_argument("original_image", type=Path)
+    parser.add_argument("zip_file", type=Path)
+    parser.add_argument("--bootloader", choices=BOOTLOADER_DTBH, default="G935FXXU8EVG3")
+    args = parser.parse_args()
+    recovery, original_image, zip_file = (
+        args.recovery.resolve(), args.original_image.resolve(), args.zip_file.resolve()
+    )
     original = original_image.read_bytes()
     with ZipFile(zip_file) as handle:
         assert handle.testzip() is None
@@ -148,7 +157,7 @@ def main():
             ("read-back failure", "hero2lte", "BOOT", True, False, True, "BOOT read-back mismatch."),
         )
         for case in cases:
-            run_case(arm, sbin, script, zip_file, original, boot, case)
+            run_case(arm, sbin, script, zip_file, original, boot, case, args.bootloader)
 
 
 if __name__ == "__main__":

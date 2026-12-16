@@ -4,34 +4,36 @@ set -euo pipefail
 
 here=$(dirname "$(realpath "$0")")
 repo=$(git -C "$here" rev-parse --show-toplevel)
-out=$(realpath "${1:?usage: package.sh BUILD_DIR BASELINE_BOOT BASELINE_SHA INITRAMFS}")
+out=$(realpath "${1:?usage: package.sh BUILD_DIR BASELINE_BOOT BASELINE_SHA INITRAMFS [BOOTLOADER]}")
 baseline=$(realpath "${2:?full BOOT backup}")
 baseline_sha=${3:?verified baseline SHA-256}
 initramfs=$(realpath "${4:?gzip initramfs}")
+bootloader=${5:-G935FXXU8EVG3}
 bundle="$out/bundle"
 support="$here/../hero2lte-ram/support"
 recovery="$repo/../../assets/rom/TWRP_hero2lte-origin-for-kernel4.4.img"
 [[ "$(cat "$out/source-commit")" == "$(git -C "$repo" rev-parse HEAD)" ]]
 mkdir -p "$bundle"
-python3 -B "$here/boot-assets.py" extract "$baseline" "$baseline_sha" "$bundle"
+python3 -B "$here/boot-assets.py" extract "$baseline" "$baseline_sha" "$bundle" --bootloader "$bootloader"
 "$here/../hero2lte-ram/shim.sh" "$out" exynos8890-hero2lte-native.dtb > "$out/shim.log"
 cp "$out/linux/arch/arm64/boot/Image" "$out/shim"/shim.{bin,dtb} "$bundle/"
-python3 -B "$here/boot-assets.py" image "$bundle" "$initramfs" "$out/boot-native.img"
+python3 -B "$here/boot-assets.py" image "$bundle" "$initramfs" "$out/boot-native.img" --bootloader "$bootloader"
 
-PYTHONPATH="$support" python3 -B - "$out" "$baseline" <<'PY'
+PYTHONPATH="$support" python3 -B - "$out" "$baseline" "$bootloader" <<'PY'
 import sys
 from package import installer, Path
 
-out, baseline = map(Path, sys.argv[1:])
+out, baseline = map(Path, sys.argv[1:3])
+bootloader = sys.argv[3]
 original = baseline.read_bytes()
 probe = (out / "boot-native.img").read_bytes()
-installer(out, "hero2lte-native-BOOT-only", original, probe)
+installer(out, "hero2lte-native-BOOT-only", original, probe, bootloader=bootloader)
 installed = probe + original[len(probe):]
 (out / "expected-full.img").write_bytes(installed)
-installer(out, "rollback-BOOT-only", installed, original)
+installer(out, "rollback-BOOT-only", installed, original, bootloader=bootloader)
 PY
 
 python3 -B "$support/test-installer.py" "$recovery" "$baseline" \
-	"$out/hero2lte-native-BOOT-only.zip" > "$out/install-verify.log"
+	"$out/hero2lte-native-BOOT-only.zip" --bootloader "$bootloader" > "$out/install-verify.log"
 python3 -B "$support/test-installer.py" "$recovery" "$out/expected-full.img" \
-	"$out/rollback-BOOT-only.zip" > "$out/rollback-verify.log"
+	"$out/rollback-BOOT-only.zip" --bootloader "$bootloader" > "$out/rollback-verify.log"

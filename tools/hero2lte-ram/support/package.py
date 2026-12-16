@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create an installer with exact start and payload BOOT hashes."""
 import hashlib
+from boot_format import BOOTLOADER_DTBH
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
@@ -12,10 +13,12 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def installer(output, name, base, target):
+def installer(output, name, base, target, *, bootloader="G935FXXU8EVG3"):
+    if bootloader not in BOOTLOADER_DTBH:
+        raise ValueError("unsupported bootloader")
     script = (support / "update-binary.in").read_text()
-    guards = """[ "$(getprop ro.boot.hw_rev)" = 9 ] || abort "Unexpected hardware revision."
-[ "$(getprop ro.bootloader)" = G935FXXU8EVG3 ] || abort "Unexpected bootloader."
+    guards = f"""[ "$(getprop ro.boot.hw_rev)" = 9 ] || abort "Unexpected hardware revision."
+[ "$(getprop ro.bootloader)" = {bootloader} ] || abort "Unexpected bootloader."
 """
     if script.count("\nbootdev=\n") != 1:
         raise ValueError("BOOT installer template changed")

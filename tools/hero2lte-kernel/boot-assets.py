@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hero2lte-ram/support"))
 
-from boot_format import (BOOT_LIMIT, DTBH_SHA, Boot, arm64_image, boot_prefix,
+from boot_format import (BOOT_LIMIT, BOOTLOADER_DTBH, Boot, arm64_image, boot_prefix,
                          parse_boot, replace_kernel)
 
 
@@ -19,27 +19,28 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def extract(source, expected_sha, bundle):
+def extract(source, expected_sha, bundle, bootloader):
     full = source.read_bytes()
     if len(full) != BOOT_LIMIT or digest(full) != expected_sha:
         raise ValueError("expected the hash and size of a verified full BOOT dump")
     prefix = boot_prefix(full)
     boot = parse_boot(prefix)
-    if digest(boot.dtb) != DTBH_SHA or replace_kernel(boot, boot.kernel) != prefix:
+    if digest(boot.dtb) != BOOTLOADER_DTBH[bootloader] or replace_kernel(boot, boot.kernel) != prefix:
         raise ValueError("unexpected DTBH or Samsung BOOT round-trip mismatch")
     (bundle / "sboot-header.bin").write_bytes(boot.header)
     (bundle / "sboot.dtbh").write_bytes(boot.dtb)
 
 
-def assemble(bundle, initramfs, output):
+def assemble(bundle, initramfs, output, bootloader):
     header = bytearray((bundle / "sboot-header.bin").read_bytes())
     dtbh = (bundle / "sboot.dtbh").read_bytes()
     shim = (bundle / "shim.bin").read_bytes()
     image = (bundle / "Image").read_bytes()
     runtime = (bundle / "shim.dtb").read_bytes()
+    second_addr = 0x10f00000 if bootloader == "G935FXXU8ETI2" else 0
     if (len(header) != 2048 or header[:8] != b"ANDROID!" or
-            struct.unpack_from("<4I", header, 24) != (0, 0, 0x10000100, 2048) or
-            struct.unpack_from("<I", header, 40)[0] != len(dtbh) or digest(dtbh) != DTBH_SHA):
+            struct.unpack_from("<4I", header, 24) != (0, second_addr, 0x10000100, 2048) or
+            struct.unpack_from("<I", header, 40)[0] != len(dtbh) or digest(dtbh) != BOOTLOADER_DTBH[bootloader]):
         raise ValueError("unexpected header or DTBH for SM-G935F rev 9")
     offset, size, flags = arm64_image(image)
     shim_offset, _, shim_flags = arm64_image(shim)
@@ -77,12 +78,14 @@ def main():
     image_parser.add_argument("bundle", type=Path)
     image_parser.add_argument("initramfs", type=Path)
     image_parser.add_argument("output", type=Path)
+    for command in (extract_parser, image_parser):
+        command.add_argument("--bootloader", choices=BOOTLOADER_DTBH, default="G935FXXU8EVG3")
     args = parser.parse_args()
     try:
         if args.command == "extract":
-            extract(args.source, args.expected_sha, args.bundle)
+            extract(args.source, args.expected_sha, args.bundle, args.bootloader)
         else:
-            assemble(args.bundle, args.initramfs, args.output)
+            assemble(args.bundle, args.initramfs, args.output, args.bootloader)
     except (OSError, EOFError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
