@@ -19,3 +19,34 @@ tools/hero2lte-kernel/package.sh /path/to/output BASELINE-BOOT.img BASELINE-SHA2
 ```
 
 Supply a full verified BOOT backup from the supported layout and a separately prepared initramfs. The packaging tool checks the DTBH and header, then verifies the BOOT-only installation and rollback using the project TWRP fixture. The installer checks revision 9, the validated G935FXXU8EVG3 bootloader, the expected BOOT hash and the written data. Other bootloader or DTBH combinations require independent validation. The fixture validates the installer, while hardware operation requires a device boot.
+
+## Wi-Fi recovery test on SM-G935F
+
+A kernel panic captured during a LAN transfer was traced to an out-of-range
+BCM4359 completion index. The driver now rejects the index. A subsequent loss
+of PCIe access returned all ones in the endpoint configuration space while
+Debian and USB remained responsive. The device tree keeps L1 enabled without
+L0s, matching the Samsung 4.4 link configuration. The cause of spontaneous
+endpoint loss remains undetermined.
+
+With the native Wi-Fi controller already started and network configuration in
+place, the root-only `wifi-link-watch.sh` can be run as a temporary diagnostic.
+
+```sh
+systemd-run --unit=ss7e-link-watch --property=RuntimeMaxSec=30min \
+  /bin/sh /absolute/path/to/wifi-link-watch.sh
+journalctl -u ss7e-link-watch
+```
+
+The script checks the controller and BCM4359 IDs before monitoring. It rebinds
+the Wi-Fi PCIe host after three consecutive all-ones reads. Each rebind briefly
+interrupts Wi-Fi. Run the test while a USB console is available. Network
+association and DHCP are handled by the existing Debian services. The script
+is opt-in and the transient unit expires or disappears on reboot.
+
+On hardware, a controlled PCIe link loss triggered automatic rebind. Debian
+kept the same boot ID, Wi-Fi regained its DHCP lease, and a new 8 MiB transfer
+matched the expected SHA-256 on retry. In a separate access-point restart test,
+the phone regained its DHCP lease in 45 seconds from link loss without a PCIe
+rebind, and a 2 MiB transfer matched SHA-256. Startup after a phone reboot and
+automatic recovery from spontaneous endpoint loss remain unverified.
