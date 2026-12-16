@@ -1,0 +1,63 @@
+#!/sbin/sh
+# TWRP installer for the LineageOS 24 kernel on hero2lte.
+set -eu
+PATH=/sbin:/system/bin:/system/xbin:/vendor/bin
+export PATH
+outfd=${2:-0}
+zipfile=${3:-}
+tmp=
+
+say() {
+    if [ "$outfd" -gt 0 ] && [ -e "/proc/self/fd/$outfd" ]; then
+        printf 'ui_print %s\nui_print\n' "$*" > "/proc/self/fd/$outfd"
+    else
+        printf '%s\n' "$*"
+    fi
+}
+
+abort() {
+    say "ERROR: $*"
+    exit 1
+}
+
+cleanup() {
+    if [ -n "$tmp" ]; then
+        rm -f "$tmp/boot.img"
+        rmdir "$tmp"
+    fi
+}
+trap cleanup EXIT
+
+[ -f "$zipfile" ] || abort "Cannot read the ZIP."
+[ "$(getprop ro.product.device)" = hero2lte ] || abort "Expected hero2lte."
+bootdev=
+for candidate in /dev/block/bootdevice/by-name/BOOT /dev/block/platform/155a0000.ufs/by-name/BOOT /dev/block/by-name/BOOT; do
+    [ -b "$candidate" ] || continue
+    resolved=$(realpath "$candidate") || continue
+    [ -b "$resolved" ] || continue
+    partition="/sys/class/block/${resolved##*/}/uevent"
+    [ -r "$partition" ] || continue
+    partname=$(sed -n 's/^PARTNAME=//p' "$partition" | tr '[:lower:]' '[:upper:]')
+    [ "$partname" = BOOT ] || continue
+    bootdev=$resolved
+    break
+done
+[ -n "$bootdev" ] || abort "Cannot identify BOOT."
+
+capacity=$(blockdev --getsize64 "$bootdev") || abort "Cannot read BOOT capacity."
+[ "$capacity" -ge @PAYLOAD_SIZE@ ] && [ "$capacity" -ge @BASE_SIZE@ ] || abort "BOOT is too small."
+tmp=$(mktemp -d /tmp/hero2lte-boot.XXXXXX) || abort "Cannot create temporary directory."
+unzip -p "$zipfile" boot.img > "$tmp/boot.img" || abort "Cannot extract boot.img."
+size=$(wc -c < "$tmp/boot.img" | tr -d '[:space:]')
+[ "$size" = @PAYLOAD_SIZE@ ] || abort "BOOT payload size mismatch."
+actual=$(sha256sum "$tmp/boot.img") || abort "Cannot hash boot.img."
+[ "${actual%% *}" = @PAYLOAD_SHA@ ] || abort "BOOT payload SHA-256 mismatch."
+current=$(head -c @BASE_SIZE@ "$bootdev" | sha256sum) || abort "Cannot hash installed BOOT."
+[ "${current%% *}" = @BASE_SHA@ ] || abort "Installed BOOT differs from the 2026-11-26 ROM template."
+
+say "Writing the verified LineageOS 24 kernel to BOOT."
+dd if="$tmp/boot.img" of="$bootdev" bs=4194304 || abort "BOOT write failed."
+sync
+written=$(head -c @PAYLOAD_SIZE@ "$bootdev" | sha256sum) || abort "Cannot verify BOOT read-back."
+[ "${written%% *}" = @PAYLOAD_SHA@ ] || abort "BOOT read-back mismatch. Restore the original BOOT in TWRP."
+say "BOOT written and verified."

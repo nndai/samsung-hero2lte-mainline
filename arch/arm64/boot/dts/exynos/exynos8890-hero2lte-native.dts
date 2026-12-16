@@ -7,7 +7,6 @@
 		/delete-node/ framebuffer@e2a00000;
 	};
 
-
 	reserved-memory {
 		ramoops@92000000 {
 			/delete-property/ record-size;
@@ -35,9 +34,6 @@
 &soc {
 	/delete-node/ decon-vclk@13960000;
 };
-
-
-
 
 &gpu {
 	/delete-property/ assigned-clocks;
