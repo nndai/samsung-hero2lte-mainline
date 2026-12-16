@@ -2,6 +2,8 @@
 
 This profile targets the SM-G935F revision 9. It combines the tested RAM map, MMC2, guarded UFS USERDATA access, Mongoose/A53 DVFS and BCM4359 support. The S-Boot wrapper accepts a separate gzip initramfs. The kernel keeps Linux's Spectre reporting, with system suspend and deep idle outside this port.
 
+See the [hardware test suite](test-suite/README.md) for reusable verification and local logs.
+
 ## Build
 
 From this checkout, with the AArch64 cross-toolchain available:

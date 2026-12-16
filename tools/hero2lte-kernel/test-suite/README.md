@@ -1,0 +1,63 @@
+# Bộ test Galaxy S7 edge chạy Debian 13
+
+Mã test nằm trong Git. Windows giữ một phiên COM12 cho cả lượt chạy và chỉ gửi mã ca kiểm qua JSON. Debian chạy chương trình `device.py` đã cài. Log nằm trên PC, mỗi lượt một thư mục, ghi trực tiếp trong lúc chạy.
+
+## Cài trên PC và điện thoại
+
+Cần Python 3.11 trở lên trên Windows, gói `pyserial`, cáp USB có dữ liệu và shell root Debian trên COM12. Cần Python đầy đủ trên Debian, cùng các gói của ca tương ứng như `busybox-static`, Docker và bộ lệnh hệ thống. Nếu thiếu Python đầy đủ, cài gói `python3` từ Debian trước. Lệnh `install` đưa agent qua mạng LAN, kiểm SHA-256 rồi cài vào `/usr/local/lib/ss7e-test/device.py`. Thực hiện một lần cho mỗi bản agent hoặc mỗi rootfs thử. Dùng `--port` nếu Windows đổi số COM.
+
+Mở PowerShell trong thư mục này. Thay địa chỉ IP theo máy đang dùng.
+
+```powershell
+python -m pip install pyserial
+python .\ss7e.py install --bind 192.168.1.28 --target 192.168.1.83
+python .\ss7e.py list
+python .\ss7e.py test quick
+python .\ss7e.py test wifi.single --bind 192.168.1.28 --target 192.168.1.83
+python .\ss7e.py test storage wifi docker stress --bind 192.168.1.28 --target 192.168.1.83
+```
+
+Cho phép TCP từ IP S7 edge tới Python trên mạng thử nếu firewall PC hỏi. Fixture có URL ngẫu nhiên và kiểm đúng IP của điện thoại.
+
+## Phạm vi
+
+| Nhóm | Ca kiểm |
+| --- | --- |
+| hardware | Debian systemd trên UFS, 8 lõi, RAM, DVFS và nhiệt, framebuffer và console OLED, pstore, dấu panic và lỗi UFS |
+| storage | Ghi, flush và đối chiếu SHA-256 trên USERDATA và SS7E_DATA, đọc cấu hình TRIM |
+| wifi | Kết nối, DHCP, route, endpoint BCM4359, trạng thái dịch vụ retry, tải đơn và song song có kiểm hash, tải xuống UFS và giải nén offline |
+| docker | Module đúng phiên bản gồm `xt_nat`, overlay2, cgroup v2, CPU quota, swap zram thực tế, OOM, volume, DNS, NAT, publish cổng 18080 từ PC |
+| stress | Tạo/gỡ container với network none và bridge, kéo image, 8 worker tải cùng mạng và UFS, ghi tải/xung từng lõi và nhiệt |
+| physical | Nhìn OLED, cold boot Wi-Fi, tắt/bật điểm phát trên cùng boot, quan sát tự phục hồi PCIe, microSD fallback qua USB, đọc lại tệp UFS qua reboot |
+
+`test all` liệt kê và thử toàn bộ ca. Một số ca cần hai môi trường boot hoặc thao tác tay. Chạy riêng những ca đó rồi dùng `qualify` để tổng hợp theo SHA-256 của BOOT và SHA-256 của agent. Lệnh trả mã khác 0 khi còn FAIL, ERROR hoặc ca thiếu. Muốn giới hạn bộ lượt dùng để kết luận, truyền tên các thư mục lượt chạy theo thứ tự cũ đến mới sau `qualify`. Dùng thư mục `--out` mới cho mỗi bản cần chốt.
+
+```powershell
+python .\ss7e.py test oled.visual --interactive
+python .\ss7e.py test wifi.ap-cycle --interactive
+python .\ss7e.py test wifi.cold --interactive --before-boot BOOT-ID-CU
+python .\ss7e.py qualify
+```
+
+Lấy boot ID cũ trong `device-start.json`, tắt máy hoàn toàn rồi bật bằng nút nguồn cho ca `wifi.cold`. Để kiểm UFS qua reboot, chạy `test ufs.persistence.prepare --disruptive`, reboot thường, rồi chạy `test ufs.persistence`. Với volume Docker, chạy `test docker.volume.prepare --disruptive`, reboot rồi chạy `test docker.volume.reboot`.
+
+Để kiểm microSD fallback, xác nhận trước thẻ boot được và có agent cùng phiên bản trên rootfs thẻ. Chạy `test boot.sd.prepare --disruptive` rồi reboot thường. Chạy `test boot.sd` trên COM12, sau đó `test boot.sd.restore --disruptive` và reboot về UFS. Hai ca prepare/restore chỉ đổi tên tệp chọn root trên USERDATA. Giữ bản cài TWRP và phương án rollback hiện có. Suite đọc hash BOOT để ghép lượt chạy và chỉ ghi tệp thử trên filesystem đã xác minh. Download Mode, BOOT, RECOVERY và bảng phân vùng nằm ngoài đường ghi của suite.
+
+## Đọc log
+
+Mặc định `ss7e-test-results` trong thư mục hiện tại. Dùng `--out` để lưu ở nơi khác. Các tệp chính gồm `summary.json`, log JSON từng ca, `serial.log`, `device-logs.json` và `http.log` nếu có tải LAN. `--recovery-serial` giới hạn việc thu hồi qua ADB vào đúng S7 edge ở TWRP. Có thể chạy thu hồi sau khi vào TWRP nếu lúc reset USB chưa nhận.
+
+```powershell
+python .\ss7e.py collect --recovery-serial MA-ADB-CUA-S7
+```
+
+Ca kiểm ghi marker đầu và cuối qua pmsg. Với reset cứng, kết quả phụ thuộc RAM lưu pstore và phần dữ liệu đã tới PC. Lượt gián đoạn là ERROR trong báo cáo. PASS áp dụng cho tải, điều kiện và bản đã ghi trong báo cáo. Suspend, cảm ứng, camera, sensor hub và AFC nằm ngoài bộ kiểm này.
+
+
+### Tái hiện reset dưới tải
+
+`test wifi.single wifi.parallel wifi.ufs` tách tải LAN vào RAM, tải song song và tải tệp nén xuống UFS rồi giải nén offline. Chọn `--mib 32` khi cần tăng cỡ tệp. `test docker.churn.none docker.churn.bridge docker.pull` tách vòng đời container khỏi lần kéo image. Để thử đúng image từng gây reset, dùng `test docker.pull --image python:3.12` hoặc `--image postgres:16`. Ca kéo image yêu cầu tải lớp mới. Image đã có sẵn có thể cho kết quả SKIP. Suite giữ nguyên các image có sẵn.
+
+`wifi.pcie-recovery` kiểm bằng chứng endpoint BCM4359 bị mất rồi phục hồi trên cùng boot. Ca này là SKIP cho tới khi journal ghi nhận một sự kiện thật. `ufs.trim` chỉ đọc khả năng discard và lịch fstrim, đủ để phát hiện cấu hình thiếu mà không gửi lệnh TRIM trong bài tải.
+
+Trong lúc test, agent đẩy các dòng kernel liên quan tới Wi-Fi/PCIe, UFS, watchdog và panic qua COM12 để PC ghi ngay vào `serial.log`. `device-logs.json` bổ sung các dòng dmesg, journal, pstore và bootstatus còn truy cập được.

@@ -1,0 +1,747 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Typed test agent for a locally connected hero2lte. No remote exec API."""
+import concurrent.futures
+import hashlib
+import gzip
+import errno
+import http.client
+import json
+import os
+import re
+import select
+import threading
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+BOOT = Path("/proc/sys/kernel/random/boot_id")
+UFS = "/dev/sda18"
+SD = "/dev/mmcblk0p2"
+UFS_ID = "f2f54b79-94ff-41a3-930e-f7705fec25b8"
+SD_ID = "bfcd760d-31b9-46a2-b626-553d3086a956"
+IMAGE = "ss7e-test-suite:v1"
+state = Path("/var/lib/ss7e-test")
+notes = []
+wire_lock = threading.Lock()
+
+
+class TestFailure(Exception):
+    pass
+
+
+class TestSkip(Exception):
+    pass
+
+
+def send_line(text):
+    with wire_lock:
+        print(text, flush=True)
+
+
+def follow_kernel(stop):
+    try:
+        fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        os.lseek(fd, 0, os.SEEK_END)
+        while not stop.is_set():
+            if not select.select([fd], [], [], .5)[0]:
+                continue
+            try:
+                row = os.read(fd, 65536).decode(errors="replace").strip()
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EPIPE):
+                    continue
+                return
+            if re.search(r"panic|oops|lockup|brcmfmac|PCIe Wi-Fi|ufs|I/O error|watchdog", row, re.I):
+                for line in row.splitlines():
+                    send_line("@SS7E KMSG " + line)
+    finally:
+        os.close(fd)
+
+
+def require(ok, message):
+    if not ok:
+        raise TestFailure(message)
+
+
+def read(path):
+    return Path(path).read_text().strip()
+
+
+def run(*args, timeout=15, check=True):
+    p = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
+    notes.append(dict(argv=args, rc=p.returncode, stdout=p.stdout, stderr=p.stderr))
+    if check:
+        require(p.returncode == 0, f"{args[0]} exited {p.returncode}: {p.stderr[-350:]}")
+    return p
+
+
+def out(*args, **kwargs):
+    return run(*args, **kwargs).stdout.strip()
+
+
+def wait_until(fn, seconds, why):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if fn():
+            return
+        time.sleep(1)
+    raise TestFailure(why)
+
+
+def root_source():
+    return out("findmnt", "-n", "-o", "SOURCE", "/")
+
+
+def require_ufs():
+    require(root_source() == UFS + "[/ss7e-debian13]", "Expected Debian root on verified UFS")
+
+
+def identity(_):
+    require("hero2lte" in Path("/sys/firmware/devicetree/base/compatible").read_text(),
+            "Wrong device")
+    require("VERSION_CODENAME=trixie" in read("/usr/lib/os-release"), "Expected Debian 13")
+    require(read("/proc/1/comm") == "systemd", "PID 1 is not systemd")
+    require_ufs()
+    require(read("/etc/ss7e-ufs-root") == "ss7e-ufs-debian13-v1", "Wrong UFS root marker")
+    for dev in ("sda", "sda5", "sda6", "sdb", "sdc"):
+        require(read(f"/sys/class/block/{dev}/ro") == "1", f"{dev} must be read-only")
+    return {"release": os.uname().release, "root": root_source()}
+
+
+def wifi_state(_):
+    require("active" == out("systemctl", "is-active", "ss7e-wifi"), "Wi-Fi service down")
+    require("active" == out("systemctl", "is-active", "ss7e-wifi-recovery"), "Recovery service down")
+    require(out("iw", "dev", "wlp1s0", "link").startswith("Connected"), "Wi-Fi not associated")
+    addr = out("ip", "-4", "-o", "addr", "show", "dev", "wlp1s0", "scope", "global")
+    require(" inet " in addr and "dynamic" in addr, "No DHCP IPv4 lease")
+    require("wlp1s0" in out("ip", "route", "show", "default"), "No Wi-Fi default route")
+    with open("/sys/bus/pci/devices/0000:01:00.0/config", "rb") as f:
+        pci_id = f.read(4).hex()
+    require(pci_id == "e4141544", "BCM4359 endpoint not responding")
+    return {"ip": addr.split()[3], "pci_id": pci_id}
+
+
+def cpu_state(_):
+    require(read("/sys/devices/system/cpu/online") == "0-7", "Expected eight online cores")
+    ram = int(re.search(r"^MemTotal:\s+(\d+)", read("/proc/meminfo"), re.M)[1])
+    require(3_000_000 <= ram <= 4_000_000, f"Unexpected usable RAM {ram} KiB")
+    clusters = {}
+    for i in (0, 4):
+        base = Path(f"/sys/devices/system/cpu/cpufreq/policy{i}")
+        require(read(base / "scaling_governor") == "schedutil", f"Policy {i} governor")
+        clusters[i] = {k: read(base / k) for k in ("scaling_cur_freq", "scaling_min_freq", "scaling_max_freq")}
+    return {"mem_kib": ram, "clusters": clusters, "temperature_mc": temperatures()}
+
+
+def temperatures():
+    temps = {}
+    for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
+        label = read(zone / "type")
+        if label in ("apollo-cpu", "mngs-cpu"):
+            temps[label] = int(read(zone / "temp"))
+    require(len(temps) == 2 and all(0 < n < 90_000 for n in temps.values()),
+            f"Missing sensors or thermal stop: {temps}")
+    return temps
+
+
+def display(_):
+    require("tty0" in read("/sys/class/tty/console/active").split(), "tty0 console missing")
+    require(read("/sys/class/graphics/fb0/virtual_size") == "1440,2560", "Unexpected framebuffer")
+    require("fbcon=font:TER16x32" in read("/proc/cmdline"), "Unexpected console font")
+    require(run("systemctl", "is-active", "getty@tty1", check=False).stdout.strip() != "active",
+            "Login prompt is occupying the OLED")
+    require("s6sa552" not in read("/proc/bus/input/devices").lower(), "Touch driver active")
+    require(re.search(r"DECON handoff: .*frames=[1-9]\d*", out("dmesg", "--color=never")),
+            "No DECON scanout evidence")
+    return {"framebuffer": "1440x2560", "font": "16x32", "visual_confirmation": "manual"}
+
+
+def pstore(_):
+    require(Path("/dev/pmsg0").is_char_device(), "Missing pmsg device")
+    require(int(read("/sys/module/ramoops/parameters/record_size")) >= 16384, "Panic record too small")
+    require("pstore" in out("findmnt", "-n", "-o", "FSTYPE", "/sys/fs/pstore"), "pstore not mounted")
+    names = sorted(p.name for p in Path("/sys/fs/pstore").iterdir())
+    require(not any(n.startswith("dmesg-ramoops") for n in names), "Unreviewed panic records present")
+    return {"records": names, "record_size": int(read("/sys/module/ramoops/parameters/record_size")),
+            "root": root_source()}
+
+
+def file_probe(directory, size=4 << 20):
+    require(Path(directory).is_dir(), "Probe directory not present")
+    with tempfile.NamedTemporaryFile(prefix=".ss7e-test-", dir=directory) as f:
+        payload = os.urandom(size)
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+        os.posix_fadvise(f.fileno(), 0, size, os.POSIX_FADV_DONTNEED)
+        with open(f.name, "rb") as saved:
+            require(hashlib.file_digest(saved, "sha256").digest() == hashlib.sha256(payload).digest(),
+                    "Readback SHA-256 mismatch")
+    return size
+
+
+def ufs_write(_):
+    require_ufs()
+    require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
+    return {"bytes": file_probe("/var/tmp"), "readback": "sha256"}
+
+
+def trim_state(_):
+    require_ufs()
+    maximum = int(read("/sys/class/block/sda/queue/discard_max_bytes"))
+    timer = out("systemctl", "is-enabled", "fstrim.timer", check=False)
+    require(maximum == 0 or timer == "enabled", "UFS supports discard but fstrim.timer is disabled")
+    return {"discard_max_bytes": maximum, "fstrim_timer": timer}
+
+
+def sd_write(_):
+    require(out("blkid", "-s", "UUID", "-o", "value", SD) == SD_ID, "Unexpected SS7E_DATA UUID")
+    require(Path("/dev/disk/by-label/SS7E_DATA").resolve() == Path(SD), "Unexpected microSD target")
+    require(run("findmnt", "-rn", "-S", SD, check=False).returncode == 1, "SS7E_DATA already mounted")
+    with tempfile.TemporaryDirectory(prefix="ss7e-sd-", dir="/run") as d:
+        run("mount", "-t", "ext4", "-o", "rw,nodiscard", SD, d)
+        try:
+            size = file_probe(d)
+        finally:
+            run("umount", d)
+    return {"bytes": size, "target": "SS7E_DATA"}
+
+
+def docker_ready(_):
+    info = out("docker", "info", "--format",
+               "{{.Driver}} {{.CgroupVersion}} {{.CgroupDriver}}")
+    require(info == "overlay2 2 systemd", f"Unexpected Docker runtime: {info}")
+    release = os.uname().release
+    require(Path(f"/lib/modules/{release}/modules.dep").is_file(), "Matching module tree missing")
+    vermagic = out("modinfo", "-F", "vermagic", "xt_nat")
+    require(vermagic.startswith(release + " "), "xt_nat vermagic differs")
+    require(run("modprobe", "xt_nat").returncode == 0, "xt_nat load failed")
+    if run("docker", "image", "inspect", IMAGE, check=False).returncode:
+        with tempfile.TemporaryDirectory(prefix="ss7e-image-", dir="/run") as d:
+            p = Path(d)
+            (p / "bin").mkdir()
+            shutil.copy2("/usr/bin/busybox", p / "bin/busybox")
+            (p / "memory.awk").write_text(
+                'BEGIN {\n'
+                '  x = "0123456789abcdef"\n'
+                '  while (length(x) < 65536) x = x x\n'
+                '  for (i = 0; i < count; i++) a[i] = x i\n'
+                '  print "ALLOCATED"; fflush()\n'
+                '  while (spin) n++\n'
+                '}\n'
+            )
+            run("tar", "-C", d, "-cf", str(p / "root.tar"), "bin", "memory.awk")
+            run("docker", "import", str(p / "root.tar"), IMAGE, timeout=45)
+    require(out("docker", "run", "--rm", "--network", "none", IMAGE,
+                "/bin/busybox", "uname", "-m", timeout=25) == "aarch64",
+            "Container did not run")
+    return {"storage": "overlay2", "cgroup": 2, "vermagic": vermagic}
+
+
+def zram(_):
+    require(re.search(r"^/dev/zram0\s", read("/proc/swaps"), re.M), "zram swap inactive")
+    require("[lz4]" in read("/sys/block/zram0/comp_algorithm"), "Wrong zram compressor")
+    size = int(read("/sys/block/zram0/disksize"))
+    mm = read("/sys/block/zram0/mm_stat").split()
+    require(0 < size <= 512 << 20 and 0 < int(mm[3]) <= 256 << 20, "zram bounds invalid")
+    return {"logical_bytes": size, "physical_limit_bytes": int(mm[3])}
+
+
+def container_rm(name):
+    run("docker", "rm", "-f", name, check=False, timeout=15)
+
+
+def docker_limits(_):
+    zram(None)
+    name = "ss7e-test-" + uuid.uuid4().hex[:12]
+    fields = ("cpu.max", "cpu.stat", "memory.max", "memory.swap.max", "memory.swap.current")
+    try:
+        run("docker", "run", "-d", "--name", name, "--network", "none", "--cpus=.5",
+            "--memory=64m", "--memory-swap=160m", IMAGE, "/bin/busybox",
+            "awk", "-v", "count=1550", "-v", "spin=1", "-f", "/memory.awk", timeout=25)
+        wait_until(lambda: "ALLOCATED" in out("docker", "logs", name), 30, "Allocation timed out")
+        time.sleep(2)
+        result = {k: out("docker", "exec", name, "/bin/busybox", "cat", f"/sys/fs/cgroup/{k}")
+                  for k in fields}
+        require(result["cpu.max"] == "50000 100000", "Wrong CPU quota")
+        require(int(dict(l.split() for l in result["cpu.stat"].splitlines())["nr_throttled"]) > 0,
+                "CPU quota did not throttle")
+        require(int(result["memory.max"]) == 64 << 20, "Wrong RAM ceiling")
+        require(int(result["memory.swap.max"]) == 96 << 20, "Wrong swap ceiling")
+        require(0 < int(result["memory.swap.current"]) <= 96 << 20, "No measured swap usage")
+    finally:
+        container_rm(name)
+    return result
+
+
+def docker_oom(_):
+    name = "ss7e-test-" + uuid.uuid4().hex[:12]
+    try:
+        p = run("docker", "run", "--name", name, "--network", "none", "--memory=64m",
+                "--memory-swap=80m", IMAGE, "/bin/busybox", "awk",
+                "-v", "count=2300", "-f", "/memory.awk",
+                check=False, timeout=45)
+        require(p.returncode == 137 and out("docker", "inspect", "-f", "{{.State.OOMKilled}}", name) == "true",
+                "Expected cgroup OOM at the combined limit")
+    finally:
+        container_rm(name)
+    return {"exit": 137, "oom_killed": True}
+
+
+def endpoint(a):
+    url = urlsplit(a["url"])
+    require(url.scheme == "http" and re.fullmatch(r"[0-9.]+", url.hostname or "")
+            and url.port and re.fullmatch(r"/[a-f0-9]{32}", url.path), "Invalid test endpoint")
+    return a["url"]
+
+
+def transfer(a, container=False, directory="/run", expand=False, streams=1):
+    url = endpoint(a)
+    cmd = (["docker", "run", "--rm", IMAGE, "/bin/busybox"] if container else ["/usr/bin/busybox"])
+    start = time.monotonic()
+    with tempfile.TemporaryFile(dir=directory) as f:
+        deadline = 30 + 2 * streams * ((a["size"] + (1 << 20) - 1) >> 20)
+        try:
+            p = subprocess.run(cmd + ["wget", "-q", "-T", "16", "-O", "-", url],
+                               stdout=f, stderr=subprocess.PIPE, timeout=deadline)
+            rc, detail = p.returncode, p.stderr.decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            rc, detail = 124, f"Transfer exceeded {deadline} seconds"
+        size = f.tell()
+        if expand:
+            f.flush()
+            os.fsync(f.fileno())
+            os.posix_fadvise(f.fileno(), 0, size, os.POSIX_FADV_DONTNEED)
+        f.seek(0)
+        sha = hashlib.file_digest(f, "sha256").hexdigest()
+        if expand and rc == 0:
+            require(sha == a["sha"], "UFS download SHA-256 mismatch")
+            send_line("@SS7E PROGRESS wifi.ufs download verified, checking offline gzip")
+            f.seek(0)
+            with gzip.GzipFile(fileobj=f) as source:
+                require(hashlib.file_digest(source, "sha256").hexdigest() == a["expanded_sha"],
+                        "Offline decompression SHA-256 mismatch")
+    return dict(bytes=size, sha256=sha, seconds=round(time.monotonic()-start, 3),
+                rc=rc, stderr=detail)
+
+
+def network_transfers(a, count, container=False):
+    def one(_):
+        return transfer(a, container, streams=count)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
+        rows = list(pool.map(one, range(count)))
+    notes.append({"transfers": rows})
+    require(all(r["rc"] == 0 and r["bytes"] == a["size"] and r.get("sha256") == a["sha"]
+                for r in rows), f"{count} transfers did not all finish with matching SHA-256")
+    return {"transfers": rows}
+
+
+def ufs_download(a):
+    require_ufs()
+    require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
+    result = transfer(a, directory="/var/tmp", expand=True)
+    notes.append(result)
+    require(result["rc"] == 0 and result["bytes"] == a["size"], "UFS download incomplete")
+    return result
+
+
+def churn(network):
+    start = time.monotonic()
+    for n in range(30):
+        out("docker", "run", "--rm", "--network", network, IMAGE,
+            "/bin/busybox", "true", timeout=15)
+        if (n + 1) % 5 == 0:
+            send_line(f"@SS7E PROGRESS docker.churn.{network} {n + 1}/30")
+    return {"network": network, "cycles": 30, "seconds": round(time.monotonic() - start, 2)}
+
+
+def pull_image(image):
+    args = ["docker", "pull", image]
+    lines = []
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace", bufsize=1) as process:
+        def consume():
+            for row in process.stdout:
+                lines.append(row)
+                send_line("@SS7E PROGRESS docker.pull " + row.rstrip())
+
+        reader = threading.Thread(target=consume, daemon=True)
+        reader.start()
+        try:
+            rc = process.wait(timeout=165)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            rc = 124
+        reader.join(timeout=3)
+    output = "".join(lines)
+    notes.append({"argv": args, "rc": rc, "stdout": output})
+    require(rc == 0, f"docker pull exited {rc}")
+    return output
+
+
+def image_pull(a):
+    name = a["image"]
+    require(name in ("alpine:3.20", "python:3.12-slim", "python:3.12", "node:22-bookworm",
+                     "postgres:16"), "Unsupported regression-test image")
+    image = "docker.io/library/" + name
+    output = pull_image(image)
+    require("Digest: sha256:" in output, "Docker did not report an image digest")
+    fresh = "Downloaded newer image" in output
+    if not fresh:
+        raise TestSkip("Image already cached. Remove this test tag when safe to retest layer downloads.")
+    return {"image": image, "downloaded": True}
+
+
+def internet(_):
+    dns = out("docker", "run", "--rm", IMAGE, "/bin/busybox", "nslookup", "deb.debian.org",
+              timeout=25)
+    require("Address" in dns, "Container DNS returned no address")
+    run("docker", "run", "--rm", IMAGE, "/bin/busybox", "wget", "-q", "-T", "12", "-O", "/dev/null",
+        "http://deb.debian.org/debian/dists/trixie/Release.gpg", timeout=30)
+    return {"dns": "ok", "http": "ok"}
+
+
+def core_counters(previous):
+    counters = {}
+    for row in read("/proc/stat").splitlines():
+        name, *fields = row.split()
+        if re.fullmatch(r"cpu[0-7]", name):
+            freq = f"/sys/devices/system/cpu/{name}/cpufreq/scaling_cur_freq"
+            ticks = list(map(int, fields[:8]))
+            row = {"jiffies": ticks, "khz": int(read(freq))}
+            if name in previous:
+                old = previous[name]["jiffies"]
+                total = sum(ticks) - sum(old)
+                idle = sum(ticks[3:5]) - sum(old[3:5])
+                row["busy_pct"] = round(100 * (total - idle) / total, 1) if total > 0 else None
+            counters[name] = row
+    return counters
+
+
+def stress(a):
+    require_ufs()
+    name = "ss7e-test-" + uuid.uuid4().hex[:12]
+    start = time.monotonic()
+    samples = []
+    workers = [f"{name}-{n}" for n in range(8)]
+    try:
+        for worker in workers:
+            run("docker", "run", "-d", "--network", "none", "--log-driver", "none", "--name", worker,
+                IMAGE, "/bin/busybox", "sha256sum", "/dev/zero", timeout=25)
+        previous = core_counters({})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            net = pool.submit(network_transfers, a, 4, True)
+            def storage():
+                return sum(file_probe("/var/tmp", 8 << 20) for _ in range(8))
+            disk = pool.submit(storage)
+            for _ in range(18):
+                temperatures()
+                running = out("docker", "inspect", "-f", "{{.State.Running}}", *workers)
+                require(running.splitlines() == ["true"] * 8, "Load container exited")
+                pct = out("docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}", *workers)
+                previous = core_counters(previous)
+                samples.append({"cpu": sum(float(s.rstrip("%")) for s in pct.splitlines()),
+                                "temperature_mc": temperatures(), "cores": previous})
+                send_line("@SS7E PROGRESS load.combined " + json.dumps(samples[-1]))
+                time.sleep(3)
+            disk_bytes = disk.result()
+            net_result = net.result()
+        require(max(s["cpu"] for s in samples) >= 650, "Load did not fill eight cores")
+        return {"seconds": round(time.monotonic()-start, 2), "samples": samples,
+                "disk_bytes": disk_bytes, **net_result}
+    finally:
+        notes.append({"stress_samples": samples})
+        for worker in workers:
+            container_rm(worker)
+
+
+def collect(_):
+    for p in sorted([*Path("/sys/fs/pstore").glob("*"), *Path("/var/lib/systemd/pstore").glob("*")]):
+        if p.is_file():
+            notes.append({"pstore": str(p), "data": p.read_text(errors="replace")[:65536]})
+    run("dmesg", "--color=never", check=False)
+    run("journalctl", "--list-boots", "--no-pager", check=False)
+    run("journalctl", "-b", "-1", "-k", "--no-pager", "-n", "120", check=False, timeout=15)
+    run("journalctl", "-b", "--no-pager", "-n", "250", check=False, timeout=25)
+    run("journalctl", "-b", "-u", "docker", "-u", "ss7e-wifi-pcie", "-u", "ss7e-wifi",
+        "-u", "ss7e-wifi-recovery", "-u", "systemd-networkd", "--no-pager", check=False, timeout=25)
+    watchdog = Path("/sys/class/watchdog/watchdog0/bootstatus")
+    return {"boot": read(BOOT), "cmdline": read("/proc/cmdline"),
+            "watchdog_bootstatus": read(watchdog) if watchdog.exists() else None}
+
+
+def kernel_health(_):
+    log = out("dmesg", "--color=never")
+    serious = [l for l in log.splitlines() if re.search(
+        r"Kernel panic|Internal error: Oops|soft lockup|hard LOCKUP|I/O error|invalid TCM index", l, re.I)]
+    boot = read(BOOT)
+    notes.append({"boot_id": boot, "kernel_errors": serious})
+    require(not serious, f"Kernel error detected: {serious[-3:]}")
+    return {"panic": False}
+
+
+def docker_publish(a):
+    name = "ss7e-test-" + uuid.uuid4().hex[:12]
+    token = a["token"]
+    require(re.fullmatch("[a-f0-9]{32}", token), "Invalid publish token")
+    bind = wifi_state(None)["ip"].split("/")[0]
+    with tempfile.TemporaryDirectory(prefix="ss7e-http-", dir="/run") as d:
+        (Path(d) / "index.html").write_text(token)
+        try:
+            run("docker", "run", "-d", "--name", name, "-p", f"{bind}:18080:8080",
+                "--mount", f"type=bind,src={d},dst=/www,readonly", IMAGE,
+                "/bin/busybox", "httpd", "-f", "-p", "8080", "-h", "/www", timeout=25)
+            time.sleep(12)
+            require(out("docker", "inspect", "-f", "{{.State.Running}}", name) == "true",
+                    "Published test container exited")
+        finally:
+            container_rm(name)
+    return {"bind": bind, "port": 18080}
+
+
+def docker_volume(_):
+    volume = "ss7e-test-" + uuid.uuid4().hex[:12]
+    token = uuid.uuid4().hex
+    run("docker", "volume", "create", volume)
+    try:
+        bind = ["--mount", f"type=volume,src={volume},dst=/data"]
+        with tempfile.TemporaryDirectory(prefix="ss7e-volume-", dir="/run") as d:
+            probe = Path(d) / "probe"
+            probe.write_text(token)
+            run("docker", "run", "--rm", "--network", "none", *bind,
+                "--mount", f"type=bind,src={probe},dst=/probe,readonly", IMAGE,
+                "/bin/busybox", "cp", "/probe", "/data/probe")
+        require(out("docker", "run", "--rm", "--network", "none", *bind, IMAGE,
+                    "/bin/busybox", "cat", "/data/probe") == token, "Volume contents differ")
+    finally:
+        run("docker", "volume", "rm", volume, check=False)
+    return {"persisted_between_containers": True}
+
+
+def docker_volume_prepare(_):
+    require_ufs()
+    state.mkdir(mode=0o700, exist_ok=True)
+    receipt = state / "docker-volume.json"
+    require(not receipt.exists(), "A reboot volume probe already exists")
+    volume = "ss7e-test-reboot-" + uuid.uuid4().hex
+    token = uuid.uuid4().hex
+    run("docker", "volume", "create", volume)
+    try:
+        with tempfile.TemporaryDirectory(prefix="ss7e-volume-", dir="/run") as d:
+            probe = Path(d) / "probe"
+            probe.write_text(token)
+            run("docker", "run", "--rm", "--network", "none", "--mount",
+                f"type=volume,src={volume},dst=/data", "--mount",
+                f"type=bind,src={probe},dst=/probe,readonly", IMAGE,
+                "/bin/busybox", "cp", "/probe", "/data/probe")
+        run("sync", "-f", "/var/lib/docker")
+        with receipt.open("x") as f:
+            json.dump({"volume": volume, "token": token, "boot": read(BOOT)}, f)
+        run("sync", "-f", str(state))
+    except Exception:
+        receipt.unlink(missing_ok=True)
+        run("docker", "volume", "rm", volume, check=False)
+        raise
+    return {"volume": volume}
+
+
+def docker_volume_reboot(_):
+    require_ufs()
+    receipt = state / "docker-volume.json"
+    if not receipt.is_file():
+        raise TestSkip("Run docker.volume.prepare and reboot first")
+    probe = json.loads(read(receipt))
+    require(probe["boot"] != read(BOOT), "Boot ID did not change")
+    volume = probe["volume"]
+    require(re.fullmatch(r"ss7e-test-reboot-[a-f0-9]{32}", volume), "Unexpected test volume")
+    run("docker", "volume", "inspect", volume)
+    require(out("docker", "run", "--rm", "--network", "none", "--mount",
+                f"type=volume,src={volume},dst=/data,readonly", IMAGE,
+                "/bin/busybox", "cat", "/data/probe") == probe["token"], "Volume data changed")
+    run("docker", "volume", "rm", volume)
+    receipt.unlink()
+    return {"volume": volume, "previous_boot": probe["boot"]}
+
+
+def sd_boot(_):
+    require(root_source() == "overlay", "Root is not microSD overlay")
+    require("switch_root to Debian 13 on MMC2" in out("dmesg"), "microSD fallback not observed")
+    return {"root": "microSD overlay"}
+
+
+def bus_recovery(_):
+    wifi = wifi_state(None)
+    journal = out("journalctl", "-b", "-u", "ss7e-wifi-recovery", "--no-pager")
+    if "endpoint returned ffff:ffff" not in journal:
+        raise TestSkip("No endpoint loss on this boot; check AP reconnect separately")
+    results = re.findall(r"PCIe Wi-Fi config after recovery: (\S+)", journal)
+    require(results and results[-1] == "e4141544", "PCIe did not recover its endpoint")
+    return {"config_reads": results, **wifi}
+
+
+def bus_start(_):
+    wifi = wifi_state(None)
+    entries = out("journalctl", "-b", "-u", "ss7e-wifi-pcie", "--no-pager")
+    wifi["retried"] = "Retrying Wi-Fi PCIe" in entries
+    require(read("/proc/uptime").split()[0] != "0.00", "Invalid boot uptime")
+    return wifi
+
+
+def persistence_prepare(_):
+    require_ufs()
+    state.mkdir(mode=0o700, exist_ok=True)
+    probe = state / "ufs-persistence.bin"
+    receipt = state / "ufs-persistence.json"
+    require(not probe.exists() and not receipt.exists(), "A persistence probe already exists")
+    payload = os.urandom(1 << 20)
+    with probe.open("xb") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+    meta = {"boot": read(BOOT), "sha256": hashlib.sha256(payload).hexdigest()}
+    with receipt.open("x") as f:
+        json.dump(meta, f)
+        f.flush()
+        os.fsync(f.fileno())
+    run("sync", "-f", str(state))
+    return meta
+
+
+def persistence_check(_):
+    require_ufs()
+    probe = state / "ufs-persistence.bin"
+    receipt = state / "ufs-persistence.json"
+    if not receipt.is_file():
+        raise TestSkip("Run ufs.persistence.prepare and reboot before checking")
+    meta = json.loads(receipt.read_text())
+    require(meta["boot"] != read(BOOT), "Reboot was not observed")
+    with probe.open("rb") as f:
+        require(hashlib.file_digest(f, "sha256").hexdigest() == meta["sha256"],
+                "UFS contents changed across reboot")
+    receipt.unlink()
+    probe.unlink()
+    run("sync", "-f", str(state))
+    return {**meta, "after": read(BOOT)}
+
+
+def fallback_marker(restore=False):
+    require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Wrong USERDATA")
+    if not restore:
+        require_ufs()
+        return move_marker(Path("/etc"), False)
+    sd_boot(None)
+    require(run("findmnt", "-rn", "-S", UFS, check=False).returncode == 1, "USERDATA already mounted")
+    require(Path("/dev/disk/by-partlabel/USERDATA").resolve() == Path(UFS), "Wrong UFS partition")
+    with tempfile.TemporaryDirectory(prefix="ss7e-fallback-", dir="/run") as d:
+        run("mount", "-t", "ext4", "-o", "rw,nodiscard", UFS, d)
+        try:
+            return move_marker(Path(d) / "ss7e-debian13/etc", True)
+        finally:
+            run("umount", d)
+
+
+def move_marker(directory, restore):
+    normal = directory / "ss7e-ufs-root"
+    backup = directory / "ss7e-ufs-root.suite-fallback"
+    src, dst = (backup, normal) if restore else (normal, backup)
+    require(src.is_file() and not src.is_symlink() and read(src) == "ss7e-ufs-debian13-v1",
+            "Invalid UFS root marker")
+    require(not dst.exists() and not dst.is_symlink(), "Destination marker already exists")
+    src.rename(dst)
+    run("sync", "-f", str(directory))
+    return {"boot_marker_restored": restore}
+
+
+CASES = {
+    "boot.ufs": identity,
+    "ufs.persistence.prepare": persistence_prepare, "ufs.persistence": persistence_check,
+    "boot.sd.prepare": lambda _: fallback_marker(False), "boot.sd.restore": lambda _: fallback_marker(True),
+    "boot.sd": sd_boot,
+    "cpu.info": cpu_state, "oled.console": display, "debug.pstore": pstore,
+    "ufs.write": ufs_write, "ufs.trim": trim_state, "sd.write": sd_write, "wifi.boot": wifi_state,
+    "wifi.single": lambda a: network_transfers(a, 1),
+    "wifi.parallel": lambda a: network_transfers(a, 4), "wifi.ufs": ufs_download,
+    "docker.runtime": docker_ready, "docker.limits": docker_limits, "docker.oom": docker_oom,
+    "docker.nat": lambda a: network_transfers(a, 1, True), "docker.internet": internet, "docker.publish": docker_publish,
+    "docker.volume": docker_volume, "docker.volume.prepare": docker_volume_prepare,
+    "docker.volume.reboot": docker_volume_reboot, "wifi.startup": bus_start, "wifi.pcie-recovery": bus_recovery,
+    "docker.churn.none": lambda _: churn("none"), "docker.churn.bridge": lambda _: churn("bridge"),
+    "docker.pull": image_pull,
+    "swap.zram": zram, "load.combined": stress, "debug.collect": collect,
+    "debug.health": kernel_health,
+}
+
+
+def emit(obj):
+    s = json.dumps(obj, ensure_ascii=True, separators=(",", ":"))
+    for i in range(0, len(s), 900):
+        send_line("@SS7E+ " + s[i:i+900])
+    send_line("@SS7E.")
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit("Run the test agent via the USB root console.")
+    require("hero2lte" in read("/sys/firmware/devicetree/base/compatible"), "Wrong device")
+    require(read("/sys/class/block/sda5/ro") == "1", "BOOT must be read-only")
+    with open("/dev/sda5", "rb") as image:
+        candidate = hashlib.file_digest(image, "sha256").hexdigest()
+    agent = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    send_line("@SS7E READY 1")
+    stop = threading.Event()
+    watcher = threading.Thread(target=follow_kernel, args=(stop,), daemon=True)
+    watcher.start()
+    for line in sys.stdin:
+        notes.clear()
+        start = time.monotonic()
+        boot = read(BOOT)
+        try:
+            q = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(q, dict):
+            continue
+        key = q.get("case")
+        if key == "exit":
+            break
+        result = {"id": q.get("id"), "case": key, "boot_id": boot, "release": os.uname().release,
+                  "candidate": candidate, "agent": agent}
+        try:
+            require(isinstance(key, str) and key in CASES, "Unknown test case")
+            if key != "debug.collect" and Path("/dev/pmsg0").exists():
+                with open("/dev/pmsg0", "w") as f:
+                    f.write(f"SS7E_TEST BEGIN {key} {boot}\n")
+            send_line(f"@SS7E BEGIN {key} {boot}")
+            result.update(status="PASS", metrics=CASES[key](q.get("args", {})))
+        except TestSkip as e:
+            result.update(status="SKIP", message=str(e))
+        except (TestFailure, OSError, ValueError, subprocess.SubprocessError) as e:
+            result.update(status="FAIL", message=str(e))
+        except Exception as e:
+            result.update(status="ERROR", message=f"{type(e).__name__}: {e}")
+        finally:
+            if isinstance(key, str) and key in CASES and key != "debug.collect" and Path("/dev/pmsg0").exists():
+                try:
+                    with open("/dev/pmsg0", "w") as f:
+                        f.write(f"SS7E_TEST END {key} {result.get('status')} {boot}\n")
+                except OSError as e:
+                    result.update(status="FAIL", message=f"pmsg write failed: {e}")
+            result.update(seconds=round(time.monotonic()-start, 2), logs=notes)
+            emit(result)
+    stop.set()
+    watcher.join(timeout=1)
+
+
+if __name__ == "__main__":
+    main()
