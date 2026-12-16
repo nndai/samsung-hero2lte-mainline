@@ -15,10 +15,10 @@ The output contains Image, the hero2lte native DTB and modules under `linux/`. T
 ## Assemble and verify an installer
 
 ```sh
-tools/hero2lte-kernel/package.sh /path/to/output BASELINE-BOOT.img BASELINE-SHA256 INITRAMFS.cpio.gz
+tools/hero2lte-kernel/package.sh /path/to/output BASELINE-BOOT.img BASELINE-SHA256 INITRAMFS.cpio.gz G935FXXU8ETI2
 ```
 
-Supply a full verified BOOT backup from the supported layout and a separately prepared initramfs. The packaging tool checks the DTBH and header, then verifies the BOOT-only installation and rollback using the project TWRP fixture. The installer checks revision 9, the validated G935FXXU8EVG3 bootloader, the expected BOOT hash and the written data. Other bootloader or DTBH combinations require independent validation. The fixture validates the installer, while hardware operation requires a device boot.
+Supply a full verified BOOT backup from the supported layout and a separately prepared initramfs. The packaging tool checks the DTBH and header, then verifies the BOOT-only installation and rollback using the project TWRP fixture. The installer checks revision 9, the explicitly selected ETI2 or EVG3 bootloader and its matching DTBH, the expected BOOT hash and the written data. The default profile remains G935FXXU8EVG3 if the last argument is omitted. The fixture validates the installer, while hardware operation requires a device boot.
 
 ## Wi-Fi recovery test on SM-G935F
 
@@ -55,7 +55,10 @@ automatic recovery from spontaneous endpoint loss remain unverified.
 
 The units in `debian-wifi/` use the native initramfs helper
 `/usr/local/sbin/ss7e-wifi-start`, the predictable interface name `wlp1s0`,
-and the existing Debian wpa_supplicant and systemd-networkd packages.
+and the existing Debian wpa_supplicant and systemd-networkd packages. Install
+`debian-wifi/ss7e-wifi-boot.sh` as `/usr/local/sbin/ss7e-wifi-boot`
+with mode 0755. If the first PCIe probe fails and the controller is still
+unbound, this helper requests a single rebind and waits for the Wi-Fi interface.
 
 Install the three `.service` files in `/etc/systemd/system/`, the `.network`
 file in `/etc/systemd/network/`, and `wifi-link-watch.sh` as
@@ -92,3 +95,36 @@ Wi-Fi. A 2 MiB transfer matched SHA-256. Temporarily renaming the UFS marker
 booted the original microSD with Wi-Fi, and both test files were still readable
 from USERDATA. Restoring the marker selects UFS again. BOOT, RECOVERY and the
 two small boot LUNs retained their hashes during the test.
+
+
+### Matching the ramdisk and module set
+
+Use a verified full BOOT dump for the phone that will receive the ZIP. To reuse
+the Debian UFS and microSD boot behavior, take the gzip ramdisk from the same
+known working image and record its SHA-256. From the kernel checkout:
+
+```sh
+PYTHONPATH=tools/hero2lte-ram/support python3 -B - "$baseline" "$initramfs" <<'PYTHON'
+from pathlib import Path
+from sys import argv
+from boot_format import boot_prefix, parse_boot
+source, output = map(Path, argv[1:])
+with output.open("xb") as stream:
+    stream.write(parse_boot(boot_prefix(source.read_bytes())).ramdisk)
+PYTHON
+release=$(cat "$out/linux/include/config/kernel.release")
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O="$out/linux" \
+  INSTALL_MOD_PATH="$out/module-stage" INSTALL_MOD_STRIP=1 modules_install
+depmod -b "$out/module-stage" "$release"
+tar --exclude="lib/modules/$release/build" -C "$out/module-stage" \
+  -czf "$out/modules.tar.gz" "lib/modules/$release"
+sha256sum "$initramfs" "$out/modules.tar.gz" "$out/"*.zip
+```
+
+Here `baseline` is the verified full BOOT dump, `initramfs` is a new output
+file, and `out` is the build directory passed to `build.sh`. Extract the
+matching module directory onto the Debian root, regenerate its indexes with
+`depmod "$release"`, and verify `modinfo -k "$release" -F vermagic xt_nat`
+before flashing. A Debian microSD fallback can boot using its built-in
+storage and USB drivers. Docker on that root needs its packages and its own
+copy of the matching modules.
