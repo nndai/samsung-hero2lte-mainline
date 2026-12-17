@@ -8,6 +8,7 @@ Chạy từ PowerShell trong thư mục này. Đổi IP theo LAN đang dùng. L�
 python .\ss7e.py list
 python .\ss7e.py test cpu.thermal
 python .\ss7e.py test thermal
+python .\ss7e.py test load.internet cpu.dvfs debug.health
 python .\ss7e.py test wifi.tx-burst debug.health --bind 192.168.1.28 --target 192.168.1.83
 python .\ss7e.py test all --bind 192.168.1.28 --target 192.168.1.83
 python .\ss7e.py qualify
@@ -53,6 +54,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 | stress | `docker.churn.bridge` | 30 vòng tạo và tự xóa container trên bridge |
 | stress | `docker.pull` | Có digest và image mới được tải. Mặc định alpine:3.20. Dùng `--image python:3.12` để kiểm lại loại tải từng gây reset. Image đã cache trả SKIP |
 | stress | `load.combined` | LAN. Một container 8 worker đạt ít nhất 650% CPU ở một lần lấy mẫu, 4 luồng bridge khớp hash, 8 lần ghi và kiểm 8 MiB trên UFS |
+| stress | `load.internet` | Tải HTTPS qua Docker bridge trong lúc 8 worker chạy CPU và ghi UFS. Kiểm tệp 28.636.440 byte theo SHA-256 công bố, xác nhận có lượt ghi UFS chồng thời gian tải, và kiểm tải CPU đạt ít nhất 650% |
 
 ## Ca qua nhiều lượt hoặc cần người quan sát
 
@@ -92,6 +94,10 @@ Ca `cpu.thermal` lấy mẫu khoảng 0,5 giây một lần. Mỗi lõi cần b�
 Nếu pstore có dấu `HERO73_WDT`, kết quả thu log TWRP ghi riêng `boot_decisions`. Giá trị `interrupted-probe` với `bootstatus=0` cho biết initramfs phát hiện dấu probe dang dở và chọn recovery. Trường này không xác định nguyên nhân lần boot trước bị gián đoạn.
 
 Các ca hồi quy phía PC chạy bằng `python -B -m unittest discover` trong thư mục test-suite. Chúng kiểm lỗi COM chưa xuất hiện, timeout khi ghi và cách đọc dấu recovery.
+
+Ca `load.internet` dùng `curlimages/curl:8.12.1` và tải image trước khi bắt đầu đo nếu máy chưa có. Ca kiểm không cần địa chỉ IP của PC. Dữ liệu tải và tệp ghi thử nằm trong vùng tạm trên USERDATA, được dọn khi ca kết thúc bình thường. Log chứa tiến độ byte, mã HTTP, lỗi curl, SHA-256, tải từng lõi và nhiệt độ. Tệp thử là bản ARM64 của Node.js 22.14.0. [SHA-256 công bố bởi Node.js](https://nodejs.org/dist/v22.14.0/SHASUMS256.txt)
+
+Lượt máy thật `20261217-104252-5e6364` tải đủ tệp qua HTTP 200 trong 14,27 giây theo curl và khớp SHA-256. Cả tám lượt ghi và đọc lại trên UFS đều chồng thời gian tải, tổng cộng 64 MiB. Mức tải đỉnh của container CPU là 798,21% và nhiệt độ đỉnh là 67,86°C. `cpu.dvfs` và `debug.health` đều đạt sau bài tải.
 
 Khi đối chiếu lỗi COM12 sau reboot, `usb-startup.json` lưu lần mở cổng hoặc ghi dòng trống thất bại. `usb-phases.json` lưu thời gian ghi thành công, nhận tín hiệu agent sẵn sàng và nhận phản hồi có boot ID. Cổng xuất hiện trên Windows và agent phản hồi là hai mốc riêng.
 

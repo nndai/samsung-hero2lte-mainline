@@ -549,23 +549,102 @@ def core_counters(previous):
     return counters
 
 
-def stress(a):
+INTERNET_ARTIFACT = {
+    "url": "https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-arm64.tar.xz",
+    "bytes": 28636440,
+    "sha256": "08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99e30050",
+}
+CURL_IMAGE = "curlimages/curl:8.12.1"
+
+
+def internet_transfer(directory, started):
+    path = directory / "artifact"
+    size = INTERNET_ARTIFACT["bytes"]
+    name = "ss7e-download-" + uuid.uuid4().hex[:12]
+    args = ["docker", "run", "--rm", "--pull=never", "--name", name, "--network", "bridge",
+            "--user", "0:0", "--cap-drop", "ALL", "--read-only",
+            "--mount", f"type=bind,src={directory},dst=/download",
+            CURL_IMAGE, "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+            "--connect-timeout", "20", "--max-time", "150", "--max-filesize", str(size),
+            "--silent", "--show-error", "--write-out",
+            "HTTP %{http_code} bytes=%{size_download} seconds=%{time_total}\n",
+            "--output", "/download/artifact", INTERNET_ARTIFACT["url"]]
+    begin = time.monotonic()
+    first_byte = None
+    last_report = 0
+    result = {"source": INTERNET_ARTIFACT, "rc": None}
+    try:
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            while process.poll() is None and time.monotonic() - begin < 170:
+                received = path.stat().st_size if path.exists() else 0
+                if received and first_byte is None:
+                    first_byte = time.monotonic()
+                    started.set()
+                if received - last_report >= 4 << 20:
+                    send_line(f"@SS7E PROGRESS load.internet bytes={received}/{size}")
+                    last_report = received
+                time.sleep(.1)
+            finished = time.monotonic()
+            if process.poll() is None:
+                process.kill()
+            stdout, stderr = process.communicate(timeout=10)
+            result.update(rc=process.returncode, stdout=stdout, stderr=stderr,
+                          seconds=round(finished - begin, 3))
+        if path.is_file():
+            with path.open("rb") as stream:
+                os.fsync(stream.fileno())
+                result.update(bytes=path.stat().st_size,
+                              sha256=hashlib.file_digest(stream, "sha256").hexdigest())
+        require(result["rc"] == 0, f"Internet curl exited {result['rc']}: {stderr[-300:]}")
+        require(result.get("bytes") == size and result.get("sha256") == INTERNET_ARTIFACT["sha256"],
+                f"Internet artifact size or SHA-256 mismatch: {result}")
+        require(first_byte is not None, "No download progress was observed")
+        return result, first_byte, finished
+    finally:
+        notes.append({"internet_transfer": result})
+        if result["rc"] != 0:
+            container_rm(name)
+
+
+def stress(a, external=False):
     require_ufs()
+    if external:
+        wifi_state(None)
+        require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
+        if run("docker", "image", "inspect", CURL_IMAGE, check=False).returncode:
+            run("docker", "pull", CURL_IMAGE, timeout=90)
     name = "ss7e-test-" + uuid.uuid4().hex[:12]
     start = time.monotonic()
     samples = []
-    jobs = tempfile.TemporaryDirectory(prefix="ss7e-jobs-", dir="/run")
+    with tempfile.TemporaryDirectory(prefix="ss7e-jobs-", dir="/run") as jobs, \
+            tempfile.TemporaryDirectory(prefix="ss7e-download-", dir="/var/tmp" if external else "/run") as download:
+        (Path(jobs) / "jobs").write_text("/dev/zero\n" * 8)
+        return stress_workers(a, name, start, samples, jobs, Path(download), external)
+
+
+def stress_workers(a, name, start, samples, jobs, download, external):
     try:
-        (Path(jobs.name) / "jobs").write_text("/dev/zero\n" * 8)
         run("docker", "run", "-d", "--network", "none", "--log-driver", "none", "--name", name,
-            "--mount", f"type=bind,src={jobs.name},dst=/test,readonly", IMAGE,
+            "--mount", f"type=bind,src={jobs},dst=/test,readonly", IMAGE,
             "/bin/busybox", "xargs", "-a", "/test/jobs", "-n", "1", "-P", "8",
             "/bin/busybox", "sha256sum", timeout=45)
         previous = core_counters({})
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            net = pool.submit(network_transfers, a, 4, True)
+            download_started = threading.Event()
+            net = (pool.submit(internet_transfer, download, download_started) if external
+                   else pool.submit(network_transfers, a, 4, True))
             def storage():
-                return sum(file_probe("/var/tmp", 8 << 20) for _ in range(8))
+                if external:
+                    while not download_started.wait(.25):
+                        if net.done():
+                            net.result()
+                            raise TestFailure("Internet transfer finished without observed progress")
+                writes = []
+                for _ in range(8):
+                    before = time.monotonic()
+                    size = file_probe("/var/tmp", 8 << 20)
+                    writes.append((before, time.monotonic(), size))
+                return writes
             disk = pool.submit(storage)
             for _ in range(18):
                 temperatures()
@@ -575,19 +654,22 @@ def stress(a):
                 previous = core_counters(previous)
                 samples.append({"cpu": sum(float(s.rstrip("%")) for s in pct.splitlines()),
                                 "temperature_mc": temperatures(), "cores": previous})
-                send_line("@SS7E PROGRESS load.combined " + json.dumps(samples[-1]))
+                case = "load.internet" if external else "load.combined"
+                send_line(f"@SS7E PROGRESS {case} " + json.dumps(samples[-1]))
                 time.sleep(3)
-            disk_bytes = disk.result()
+            writes = disk.result()
             net_result = net.result()
+        if external:
+            transfer, first_byte, finished = net_result
+            overlapping = sum(1 for before, after, _ in writes if before < finished and after > first_byte)
+            require(overlapping > 0, "No UFS write overlapped Internet transfer")
+            net_result = {"internet_transfer": transfer, "overlapping_ufs_writes": overlapping}
         require(max(s["cpu"] for s in samples) >= 650, "Load did not fill eight cores")
         return {"seconds": round(time.monotonic()-start, 2), "samples": samples,
-                "disk_bytes": disk_bytes, **net_result}
+                "disk_bytes": sum(size for _, _, size in writes), **net_result}
     finally:
         notes.append({"stress_samples": samples})
-        try:
-            container_rm(name)
-        finally:
-            jobs.cleanup()
+        container_rm(name)
 
 
 def collect(_):
@@ -890,7 +972,8 @@ CASES = {
     "docker.volume.reboot": docker_volume_reboot, "wifi.startup": bus_start, "wifi.pcie-recovery": bus_recovery,
     "docker.churn.none": lambda _: churn("none"), "docker.churn.bridge": lambda _: churn("bridge"),
     "docker.pull": image_pull,
-    "swap.zram": zram, "load.combined": stress, "debug.collect": collect,
+    "swap.zram": zram, "load.combined": stress, "load.internet": lambda a: stress(a, external=True),
+    "debug.collect": collect,
     "debug.health": kernel_health, "cpu.dvfs": dvfs_health, "cpu.dvfs-cycle": mngs_cycle,
     "usb.gadget": usb_gadget,
 }

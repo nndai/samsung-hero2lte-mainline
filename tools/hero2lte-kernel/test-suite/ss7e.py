@@ -27,13 +27,14 @@ GROUPS = {
              "wifi.single", "wifi.parallel", "wifi.ufs"],
     "docker": ["docker.runtime", "swap.zram", "docker.limits", "docker.oom",
                "docker.volume", "docker.nat", "docker.internet", "docker.publish"],
-    "stress": ["docker.churn.none", "docker.churn.bridge", "docker.pull", "load.combined", "debug.health"],
+    "stress": ["docker.churn.none", "docker.churn.bridge", "docker.pull", "load.combined",
+               "load.internet", "debug.health"],
     "physical": ["oled.visual", "wifi.cold", "wifi.ap-cycle", "wifi.pcie-recovery", "boot.sd", "ufs.persistence", "docker.volume.reboot"],
 }
 NETWORK = {"wifi.single", "wifi.parallel", "wifi.ufs", "wifi.tx-burst", "docker.nat", "load.combined"}
 DOCKER = {"docker.limits", "docker.oom", "docker.volume", "docker.nat",
           "docker.internet", "docker.publish", "load.combined", "docker.churn.none", "docker.churn.bridge",
-          "docker.pull", "docker.volume.prepare", "docker.volume.reboot"}
+          "docker.pull", "docker.volume.prepare", "docker.volume.reboot", "load.internet"}
 PHYSICAL = {"oled.visual", "wifi.cold", "wifi.ap-cycle"}
 OPT_IN = {"boot.sd.prepare", "boot.sd.restore", "ufs.persistence.prepare",
           "docker.volume.prepare", "cpu.dvfs-cycle"}
@@ -443,6 +444,8 @@ def execute(a, directory, wire):
                     result = usb.ask(case, meta, 150 + 2 * streams * (a.mib + 1))
             elif case == "cpu.thermal":
                 result = usb.ask(case, timeout=155)
+            elif case == "load.internet":
+                result = usb.ask(case, timeout=380)
             elif case == "docker.pull":
                 result = usb.ask(case, {"image": a.image}, timeout=190)
             elif case == "docker.publish":
