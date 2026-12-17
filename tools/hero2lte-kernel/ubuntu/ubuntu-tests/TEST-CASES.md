@@ -21,7 +21,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 | Nhóm | Mã ca | Điều kiện đạt và dữ liệu ghi lại |
 | --- | --- | --- |
 | hardware | `usb.ready` | Mở COM12, khởi chạy agent và nhận phản hồi có boot ID. Dùng `--usb-wait 45` khi chạy ngay sau reboot. Các lỗi mở cổng và ghi dòng trống trong lúc chờ nằm trong `usb-startup.json` |
-| hardware | ubuntu.services | ARM64, dịch vụ mạng và Docker tự bật, dữ liệu trên UFS. |
+| ubuntu | ubuntu.services | ARM64, dịch vụ mạng và Docker tự bật, dữ liệu trên UFS. |
 | hardware | `boot.ufs` | Đúng hero2lte, Ubuntu 24.04, systemd PID 1, root USERDATA đúng marker, các thiết bị khối được bảo vệ ở trạng thái chỉ đọc |
 | hardware | `usb.gadget` | Kiểm UDC đã configured và dịch vụ serial đang active. Ghi mốc dịch vụ bắt đầu theo uptime thiết bị để đối chiếu với log PC |
 | hardware | `boot.clkout` | Có journal từ đầu boot và không gặp lỗi ghép driver exynos-clkout với PMU, từng báo -22 |
