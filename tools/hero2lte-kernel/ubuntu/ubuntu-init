@@ -1,0 +1,261 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0
+# PID 1 has mounted proc, sysfs and devtmpfs and routed the USB data lines.
+export PATH=/bin
+/bin/busybox --install -s /bin
+root=/dev/mmcblk0p1
+
+log() {
+    printf '<6>HERO73_DEBIAN %s\n' "$*" > /dev/kmsg
+    if [ -c /dev/pmsg0 ]; then
+        printf 'HERO73_DEBIAN %s\n' "$*" > /dev/pmsg0
+    fi
+}
+
+rescue() {
+    log "$*"
+    if [ -c /dev/ttyGS0 ]; then
+        printf 'HERO73_DEBIAN %s\r\n' "$*" > /dev/ttyGS0 &
+    fi
+    sleep 8
+    exec /request-recovery
+}
+
+ready() {
+    path=$(readlink -f /sys/class/block/mmcblk0p1) || return 1
+    case "$path" in
+        */15740000.mmc/*/mmcblk0/mmcblk0p1) ;;
+        *) return 1 ;;
+    esac
+    [ -b "$root" ] || return 1
+    [ "$(cat /sys/class/block/mmcblk0/device/type)" = SD ] || return 1
+    info=$(/probe/ld-linux-aarch64.so.1 --library-path /probe /probe/blkid -p -o export "$root") || return 1
+    printf '%s\n' "$info" | grep -Fxq 'PART_ENTRY_UUID=ee7e04ff-f5df-56b0-9707-1b3320fc5f00' &&
+        printf '%s\n' "$info" | grep -Fxq 'UUID=b4ab8a38-8cc1-5354-a1ea-1f60c7993bb0' &&
+        printf '%s\n' "$info" | grep -Fxq 'TYPE=ext4'
+}
+
+check_system() {
+    [ "$(cat $1/etc/ss7e-root-id)" = hero2lte-debian13-20261212 ] &&
+        grep -Fxq 'ID=debian' $1/usr/lib/os-release &&
+        grep -Fxq 'VERSION_CODENAME=trixie' $1/usr/lib/os-release &&
+        [ -x $1/usr/lib/systemd/systemd ] &&
+        [ "$(readlink "$1/sbin")" = usr/sbin ] &&
+        [ "$(od -An -tx1 -j18 -N2 $1/usr/lib/systemd/systemd | tr -d ' \n')" = b700 ]
+}
+
+install_console_shutdown() {
+    unit=/newroot/etc/systemd/system/ss7e-usb-console.service.d
+    mkdir -p "$unit" || return 1
+    if cmp -s /console-shutdown.conf "$unit/20-shutdown.conf"; then
+        return 0
+    fi
+    temp=$(mktemp "$unit/.20-shutdown.XXXXXX") || return 1
+    if cat /console-shutdown.conf >"$temp" && chmod 0644 "$temp" &&
+        mv -f "$temp" "$unit/20-shutdown.conf"; then
+        return 0
+    fi
+    rm -f "$temp"
+    return 1
+}
+
+start_dvfs() {
+    cpu=/sys/devices/system/cpu
+    [ "$(cat "$cpu/online")" = 0-7 ] || return 1
+    start=/sys/bus/platform/devices/cpu-dvfs/start
+    # The touchscreen bus changes the relative timing of deferred PMIC probing.
+    for attempt in 1 2 3 4 5; do
+        [ -w "$start" ] && break
+        sleep 1
+    done
+    [ -w "$start" ] || return 1
+    printf '1\n' > "$start" || return 1
+    for policy in "$cpu/cpufreq/policy0" "$cpu/cpufreq/policy4"; do
+        [ "$(cat "$policy/scaling_driver")" = hero8890 ] || return 1
+        printf 'schedutil\n' > "$policy/scaling_governor" || return 1
+        [ "$(cat "$policy/scaling_governor")" = schedutil ] || return 1
+    done
+    log 'eight CPUs online and both DVFS policies using schedutil'
+}
+
+install_wifi_firmware() {
+    bin=/newroot/usr/local/sbin
+    mkdir -p "$bin" || return 1
+    if ! cmp -s /debian-wifi-start "$bin/ss7e-wifi-start"; then
+        tmp=$(mktemp "$bin/.ss7e-wifi.XXXXXX") || return 1
+        if ! cat /debian-wifi-start > "$tmp" || ! chmod 0755 "$tmp" ||
+            ! mv -f "$tmp" "$bin/ss7e-wifi-start"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    fi
+    dest=/newroot/usr/lib/firmware
+    mkdir -p "$dest/brcm" || return 1
+    for file in regulatory.db regulatory.db.p7s brcm/brcmfmac4359c-pcie.bin \
+                brcm/brcmfmac4359c-pcie.txt brcm/brcmfmac4359c-pcie.clm_blob; do
+        if cmp -s "/lib/firmware/$file" "$dest/$file"; then
+            continue
+        fi
+        tmp=$(mktemp "$dest/.ss7e-firmware.XXXXXX") || return 1
+        if ! cat "/lib/firmware/$file" > "$tmp" || ! chmod 0644 "$tmp" ||
+            ! mv -f "$tmp" "$dest/$file"; then
+            rm -f "$tmp"
+            return 1
+        fi
+    done
+}
+
+prepare_display() {
+    panel=/sys/bus/platform/devices/13960000.panel-handoff
+    if printf '1\n' > "$panel/refresh"; then
+        log "panel handoff $(cat "$panel/scanout")"
+    else
+        log 'panel handoff unavailable'
+    fi
+
+    bin=/newroot/usr/local/sbin
+    mkdir -p "$bin" || return 1
+    if cmp -s /display-probe "$bin/ss7e-display-test"; then
+        return 0
+    fi
+    tmp=$(mktemp "$bin/.ss7e-display.XXXXXX") || return 1
+    if cat /display-probe > "$tmp" && chmod 0755 "$tmp" &&
+        mv -f "$tmp" "$bin/ss7e-display-test"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+start_zram_swap() {
+    [ -b /dev/zram0 ] && [ "$(cat /sys/block/zram0/disksize)" = 0 ] || return 1
+    # Use at most 512 MiB of logical swap, proportional to smaller RAM profiles.
+    size=$(awk '/^MemTotal:/ { n=int($2/4); if(n>524288)n=524288; print n*1024 }' /proc/meminfo)
+    [ -n "$size" ] && [ "$size" -ge 16777216 ] || return 1
+    budget=$((size / 2))
+    if printf '%s\n' "$size" > /sys/block/zram0/disksize &&
+        printf '%s\n' "$budget" > /sys/block/zram0/mem_limit &&
+        /bin/busybox mkswap /dev/zram0 >/dev/null &&
+        /bin/busybox swapon -p 100 /dev/zram0; then
+        log "zram swap active size=$size compressed-memory-limit=$budget"
+        return 0
+    fi
+    printf '1\n' > /sys/block/zram0/reset
+    return 1
+}
+
+switch_to_debian() {
+    if [ -e /sys/block/zram0/disksize ]; then
+        start_zram_swap || log 'zram swap activation failed'
+    fi
+    if [ -x /display-probe ]; then
+        prepare_display || log 'display probe staging failed'
+    fi
+    if [ -f /enable-dvfs-wifi ]; then
+        install_wifi_firmware || log 'Wi-Fi firmware staging failed'
+    fi
+    for fs in dev proc sys; do
+        mount -o move "/$fs" "/newroot/$fs" || exec /request-recovery
+    done
+    exec switch_root /newroot /usr/lib/systemd/systemd
+}
+
+ufs_ready() {
+    path=$(readlink -f /sys/class/block/sda18) || return 1
+    case "$path" in
+        */155a0000.ufs/*/block/sda/sda18) ;;
+        *) return 1 ;;
+    esac
+    [ -b /dev/sda18 ] &&
+        [ "$(cat /sys/class/block/sda18/start)" = 9703424 ] &&
+        [ "$(cat /sys/class/block/sda18/size)" = 52748288 ] &&
+        [ "$(cat /sys/class/block/sda18/ro)" = 0 ] || return 1
+    info=$(/probe/ld-linux-aarch64.so.1 --library-path /probe /probe/blkid -p -o export /dev/sda18) ||
+        return 1
+    printf '%s\n' "$info" | grep -Fxq 'PART_ENTRY_NAME=USERDATA' &&
+        printf '%s\n' "$info" | grep -Fxq 'UUID=f2f54b79-94ff-41a3-930e-f7705fec25b8' &&
+        printf '%s\n' "$info" | grep -Fxq 'TYPE=ext4'
+}
+
+check_ubuntu() {
+    [ -d "$1" ] && [ ! -L "$1" ] &&
+        [ "$(cat "$1/etc/ss7e-root-id" 2>/dev/null)" = ss7e-ubuntu2404-v1 ] &&
+        grep -Fxq 'ID=ubuntu' "$1/usr/lib/os-release" &&
+        grep -Fxq 'VERSION_CODENAME=noble' "$1/usr/lib/os-release" &&
+        [ -x "$1/usr/lib/systemd/systemd" ] &&
+        [ "$(od -An -tx1 -j18 -N2 "$1/usr/lib/systemd/systemd" | tr -d ' \n')" = b700 ]
+}
+
+ufs_system() {
+    dir=/ufs-root/ss7e-ubuntu2404
+    if check_ubuntu "$dir"; then
+        return 0
+    fi
+    dir=/ufs-root/ss7e-debian13
+    [ -d "$dir" ] && [ ! -L "$dir" ] &&
+        [ "$(cat "$dir/etc/ss7e-ufs-root" 2>/dev/null)" = ss7e-ufs-debian13-v1 ] &&
+        check_system "$dir"
+}
+
+try_ufs() {
+    mkdir /ufs-root || return 1
+    for i in $(seq 1 5); do
+        ufs_ready && break
+        sleep 1
+    done
+    ufs_ready || return 1
+    mount -t ext4 -o ro,noload /dev/sda18 /ufs-root || return 1
+    if ! ufs_system; then
+        umount /ufs-root
+        return 1
+    fi
+    umount /ufs-root || return 1
+    mount -t ext4 -o rw,nodiscard /dev/sda18 /ufs-root || return 1
+    if ! ufs_system || ! mount -o bind "$dir" /newroot; then
+        umount /ufs-root
+        return 1
+    fi
+    if ! umount /ufs-root; then
+        umount /newroot || exec /request-recovery
+        return 1
+    fi
+    if ! install_console_shutdown; then
+        umount /newroot || exec /request-recovery
+        return 1
+    fi
+    log "switch_root to ${dir##*/} on UFS USERDATA"
+    if [ "${dir##*/}" = ss7e-ubuntu2404 ]; then
+        printf '\033[2J\033[HUBUNTU 24.04 LTS - GALAXY S7 EDGE\n' > /dev/tty1
+    fi
+    switch_to_debian
+}
+
+if [ -f /enable-dvfs-wifi ]; then
+    start_dvfs || log 'DVFS initialization incomplete'
+fi
+
+if [ -f /prefer-ufs ]; then
+    try_ufs
+    log 'UFS root unavailable, trying microSD'
+fi
+
+mkdir /sd-root /writable
+log waiting-for-verified-card
+for i in $(seq 1 30); do
+    ready && break
+    sleep 1
+done
+ready || rescue missing-or-unrecognized-microSD
+log verified-card
+mount -t ext4 -o ro,noload "$root" /sd-root || rescue read-only-mount-failed
+log mounted-ext4-read-only
+check_system /sd-root || rescue root-identity-mismatch
+mount -t tmpfs -o mode=0755,size=384m tmpfs /writable || rescue tmpfs-failed
+mkdir /writable/upper /writable/work
+mount -t overlay -o lowerdir=/sd-root,upperdir=/writable/upper,workdir=/writable/work overlay /newroot ||
+    rescue overlay-mount-failed
+# The disk is already mounted as the lower layer. Never remount it from systemd.
+sed -i '\|^PARTUUID=.*[[:space:]]/[[:space:]]|d' /newroot/etc/fstab || rescue overlay-fstab-failed
+install_console_shutdown || rescue console-shutdown-setup-failed
+log 'switch_root to Debian 13 on MMC2 with RAM overlay'
+switch_to_debian

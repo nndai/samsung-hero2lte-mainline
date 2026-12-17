@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+test ! -e rootfs
+printf '%s  %s\n' a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2 ubuntu-base.tar.gz | sha256sum -c
+if [ ! -d rootfs ]; then
+    mkdir rootfs
+    tar -xpf ubuntu-base.tar.gz -C rootfs
+fi
+mount --bind /dev rootfs/dev
+mount -t proc proc rootfs/proc
+trap 'umount rootfs/proc; umount rootfs/dev' EXIT
+cp --dereference /etc/resolv.conf rootfs/etc/resolv.conf
+install /usr/bin/qemu-aarch64-static rootfs/usr/bin/
+printf '#!/bin/sh\nexit 101\n' > rootfs/usr/sbin/policy-rc.d
+chmod 755 rootfs/usr/sbin/policy-rc.d
+chroot rootfs /usr/bin/qemu-aarch64-static /usr/bin/apt-get update
+chroot rootfs /usr/bin/qemu-aarch64-static /usr/bin/env DEBIAN_FRONTEND=noninteractive \
+    apt-get install -y --no-install-recommends systemd-sysv systemd-resolved ca-certificates wpasupplicant iproute2 iw kmod
+chroot rootfs /usr/bin/qemu-aarch64-static /usr/bin/apt-get clean
+unlink rootfs/usr/sbin/policy-rc.d
+unlink rootfs/usr/bin/qemu-aarch64-static
+install -d rootfs/etc/systemd/system/multi-user.target.wants rootfs/etc/systemd/network rootfs/etc/ss7e
+printf 'ss7e-ubuntu\n' > rootfs/etc/hostname
+printf 'ss7e-ubuntu2404-v1\n' > rootfs/etc/ss7e-root-id
+: > rootfs/etc/machine-id
+install -m 0644 ss7e-usb-console.service rootfs/etc/systemd/system/
+ln -s ../ss7e-usb-console.service rootfs/etc/systemd/system/multi-user.target.wants/
+ln -s /dev/null rootfs/etc/systemd/system/serial-getty@ttyGS0.service
+ln -s /dev/null rootfs/etc/systemd/system/systemd-networkd-wait-online.service
+install -d rootfs/usr/lib/modules
+cp -a ../thermal70-phy-73/modules/lib/modules/7.3.0-hero2lte-native-docker+ rootfs/usr/lib/modules/
+ln -s /run/systemd/resolve/resolv.conf rootfs/etc/resolv.conf.tmp
+mv -T rootfs/etc/resolv.conf.tmp rootfs/etc/resolv.conf
+systemctl --root="$PWD/rootfs" enable systemd-networkd systemd-resolved
+umount rootfs/proc
+umount rootfs/dev
+trap - EXIT
+rm -f rootfs/dev/null
+find rootfs/var/lib/apt/lists -maxdepth 1 -type f -delete
+tar --numeric-owner --xattrs -zcpf ubuntu-rootfs.tar.gz -C rootfs .
+sha256sum ubuntu-rootfs.tar.gz

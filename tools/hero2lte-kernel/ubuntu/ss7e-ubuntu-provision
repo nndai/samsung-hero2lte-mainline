@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+grep -Fxq ID=ubuntu /usr/lib/os-release
+test "$(findmnt -no SOURCE /)" = '/dev/sda18[/ss7e-ubuntu2404]'
+export DEBIAN_FRONTEND=noninteractive
+if ! command -v udevadm >/dev/null; then
+    dpkg -i "$(dirname "$0")/udev.deb"
+    systemctl start systemd-udevd.service
+    udevadm trigger --subsystem-match=net --action=add
+    udevadm settle
+fi
+systemctl restart ss7e-wifi-pcie.service
+systemctl start ss7e-wifi.service
+for _ in $(seq 1 25); do
+    if ip -4 route show default | grep -q '^default'; then break; fi
+    sleep 2
+done
+ip -4 route show default | grep '^default'
+apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+apt-get install -y --no-install-recommends python3 busybox-static docker.io curl procps iptables
+systemctl enable --now docker.service
+test -x /usr/local/lib/ss7e-test/device.py
+docker info --format '{{.ServerVersion}} {{.Driver}} {{.CgroupVersion}} {{.CgroupDriver}}'
