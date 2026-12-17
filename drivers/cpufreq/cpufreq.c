@@ -14,8 +14,6 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include <linux/ratelimit.h>
-
 #include <linux/cpu.h>
 #include <linux/cpufreq.h>
 #include <linux/cpu_cooling.h>
@@ -2294,7 +2292,6 @@ static int __target_intermediate(struct cpufreq_policy *policy,
 
 static int __target_index(struct cpufreq_policy *policy, int index)
 {
-	static DEFINE_RATELIMIT_STATE(target_errors, 5 * HZ, 1);
 	struct cpufreq_freqs freqs = {.old = policy->cur, .flags = 0};
 	unsigned int restore_freq, intermediate_freq = 0;
 	unsigned int newfreq = policy->freq_table[index].frequency;
@@ -2329,7 +2326,7 @@ static int __target_index(struct cpufreq_policy *policy, int index)
 	}
 
 	retval = cpufreq_driver->target_index(policy, index);
-	if (retval && __ratelimit(&target_errors))
+	if (retval)
 		pr_err("%s: Failed to change cpu frequency: %d (CPU%u %u kHz)\n",
 		       __func__, retval, policy->cpu, newfreq);
 

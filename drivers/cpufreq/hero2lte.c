@@ -377,8 +377,7 @@ fault:
 	    supply_uv(c) >= (c->id ? 693750 : 818750) &&
 	    clk_get_rate(c->core) > clk_get_rate(c->user) &&
 	    !select_source(c, true))
-		pr_warn_ratelimited("CPU DVFS cl%u on alternate clock after failure\n",
-				    c->id);
+		pr_warn("CPU DVFS cl%u on alternate clock after failure\n", c->id);
 	if (first_fault) {
 		pr_err("CPU DVFS fault cl%u target=%u stage=%s alternate=%lu Hz\n",
 		       c->id, table[idx].frequency, stage, clk_get_rate(c->user));
