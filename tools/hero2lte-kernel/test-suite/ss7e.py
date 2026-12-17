@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 
 GROUPS = {
-    "hardware": ["usb.ready", "boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
+    "hardware": ["usb.ready", "usb.gadget", "boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
                  "debug.pstore", "debug.health"],
     "thermal": ["cpu.policy", "cpu.thermal", "cpu.dvfs", "debug.health"],
     "storage": ["ufs.write", "sd.write", "ufs.trim"],
@@ -453,6 +453,8 @@ def execute(a, directory, wire):
             else:
                 result = usb.ask(case, timeout=210 if case.startswith("docker.churn.") else 100)
             result = {**candidate, "boot_id": initial, **result}
+            if case == "usb.gadget":
+                result["host_elapsed_s"] = round(time.monotonic() - usb_start, 2)
             if result["boot_id"] != initial:
                 result.update(status="FAIL", message="Boot ID changed during test")
             archive(directory, f"{i:02d}-{case}.json", result)

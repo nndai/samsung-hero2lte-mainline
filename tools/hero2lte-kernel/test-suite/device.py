@@ -614,6 +614,19 @@ def dvfs_health(_):
     return {"dvfs_error_count": 0}
 
 
+def usb_gadget(_):
+    service = "ss7e-usb-console.service"
+    info = out("systemctl", "show", service, "-p", "MainPID", "-p", "ActiveState",
+               "-p", "ExecMainStartTimestampMonotonic")
+    fields = dict(line.split("=", 1) for line in info.splitlines())
+    udcs = {udc.name: read(udc / "state") for udc in Path("/sys/class/udc").iterdir()}
+    uptime = float(read("/proc/uptime").split()[0])
+    require(fields.get("ActiveState") == "active" and "configured" in udcs.values(),
+            f"Expected active USB console and configured UDC: {fields}, {udcs}")
+    return {"uptime_s": uptime, "service_start_s": int(fields["ExecMainStartTimestampMonotonic"]) / 1e6,
+            "service_pid": int(fields["MainPID"]), "udc_states": udcs}
+
+
 def mngs_cycle(_):
     require_ufs()
     dvfs_health(None)
@@ -879,6 +892,7 @@ CASES = {
     "docker.pull": image_pull,
     "swap.zram": zram, "load.combined": stress, "debug.collect": collect,
     "debug.health": kernel_health, "cpu.dvfs": dvfs_health, "cpu.dvfs-cycle": mngs_cycle,
+    "usb.gadget": usb_gadget,
 }
 
 
