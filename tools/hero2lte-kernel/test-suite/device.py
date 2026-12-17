@@ -614,6 +614,19 @@ def dvfs_health(_):
     return {"dvfs_error_count": 0}
 
 
+def dvfs_log_rate(_):
+    log = out("dmesg", "--color=never")
+    pattern = r"\[\s*(\d+\.\d+)\]\s+cpufreq: __target_index: Failed to change cpu frequency:"
+    stamps = [float(match[1]) for match in re.finditer(pattern, log)]
+    metrics = {"messages": len(stamps), "minimum_gap_s": None}
+    if len(stamps) < 2:
+        raise TestSkip(f"{len(stamps)} cpufreq error messages. Need two to measure the log rate.")
+    metrics["minimum_gap_s"] = min(b - a for a, b in zip(stamps, stamps[1:]))
+    notes.append(metrics)
+    require(metrics["minimum_gap_s"] >= 4.8, f"Repeated cpufreq messages: {metrics}")
+    return metrics
+
+
 def kernel_health(_):
     log = out("dmesg", "--color=never")
     serious = [l for l in log.splitlines() if re.search(
@@ -835,7 +848,7 @@ CASES = {
     "docker.churn.none": lambda _: churn("none"), "docker.churn.bridge": lambda _: churn("bridge"),
     "docker.pull": image_pull,
     "swap.zram": zram, "load.combined": stress, "debug.collect": collect,
-    "debug.health": kernel_health, "cpu.dvfs": dvfs_health,
+    "debug.health": kernel_health, "cpu.dvfs": dvfs_health, "cpu.dvfs-log-rate": dvfs_log_rate,
 }
 
 

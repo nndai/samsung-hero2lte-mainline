@@ -29,6 +29,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 | hardware, thermal, stress | `debug.health` | Kiểm toàn bộ dmesg còn lưu từ khi boot, bắt panic, Oops, lockup, lỗi I/O, DVFS, RCU và chỉ số Wi-Fi TCM/DMA |
 | thermal | `cpu.thermal` | 8 worker trong 90 giây, kiểm tải, nhiệt, giảm xung và hồi xung theo quy tắc bên dưới |
 | thermal | `cpu.dvfs` | Báo FAIL nếu dmesg còn lưu có lỗi DVFS hoặc cpufreq từ đầu boot. Ghi số lỗi và các dòng đầu để đối chiếu cụm CPU và xung đích |
+| Chạy riêng | `cpu.dvfs-log-rate` | Khi có ít nhất hai thông báo lỗi cpufreq, đo khoảng cách ngắn nhất giữa các dòng. Báo FAIL nếu dưới 4,8 giây, với giới hạn kernel đặt ở 5 giây |
 | storage | `ufs.write` | Ghi tệp tạm 4 MiB, fsync, yêu cầu bỏ cache, đọc và so SHA-256 trên UFS đúng UUID |
 | storage | `sd.write` | Chỉ mount SS7E_DATA đúng UUID và nhãn khi đang rảnh, kiểm tệp 4 MiB và unmount |
 | storage | `ufs.trim` | Đọc khả năng discard. Khi thiết bị có hỗ trợ, yêu cầu fstrim.timer được bật. Ca này không gửi UNMAP |
