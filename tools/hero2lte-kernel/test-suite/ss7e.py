@@ -21,7 +21,7 @@ from pathlib import Path
 GROUPS = {
     "hardware": ["usb.ready", "boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
                  "debug.pstore", "debug.health"],
-    "thermal": ["cpu.policy", "cpu.thermal", "debug.health"],
+    "thermal": ["cpu.policy", "cpu.thermal", "cpu.dvfs", "debug.health"],
     "storage": ["ufs.write", "sd.write", "ufs.trim"],
     "wifi": ["wifi.boot", "wifi.startup", "wifi.first-link", "wifi.tx-burst",
              "wifi.single", "wifi.parallel", "wifi.ufs"],
@@ -70,7 +70,6 @@ class Usb:
         raise TimeoutError(f"No matching response from {self.port_name}")
 
     def start(self):
-        self.send("")
         self.send(f"stty -echo; python3 {AGENT}; stty echo")
         self.wait(lambda l: True if l.removeprefix("# ") == "@SS7E READY 1" else None, 12)
 
@@ -186,6 +185,40 @@ def local_result(case, status, reason, **meta):
     return dict(case=case, status=status, message=reason, **meta)
 
 
+def open_ready_usb(port, wire, wait_seconds, notes):
+    start = time.monotonic()
+    while True:
+        usb = None
+        phase = "open"
+        try:
+            usb = Usb(port, wire)
+            phase = "blank_write"
+            usb.send("")
+            return usb
+        except OSError as error:
+            if usb is not None:
+                usb.ser.close()
+            notes.append({"phase": phase, "seconds": round(time.monotonic() - start, 2),
+                          "error": str(error)})
+            remaining = wait_seconds - (time.monotonic() - start)
+            if remaining <= 0:
+                raise
+            time.sleep(min(1, remaining))
+
+
+def recovery_decisions(pstore):
+    pattern = re.compile(
+        r"HERO73_WDT rst_stat=(\S+) bootstatus=(-?\d+) previous-probe=([01]) "
+        r"decision=(continue|interrupted-probe\+cardreset|interrupted-probe|cardreset)\b"
+    )
+    return [
+        {"file": path.name, "rst_stat": match[1], "bootstatus": int(match[2]),
+         "previous_probe": match[3] == "1", "decision": match[4]}
+        for path in sorted(pstore.glob("pmsg-ramoops-*")) if path.is_file()
+        for match in pattern.finditer(path.read_text(encoding="utf-8", errors="replace"))
+    ]
+
+
 def wifi_ready(usb, case):
     # The kernel exposes USB while PCIe retry and DHCP are still in flight.
     start = time.monotonic()
@@ -233,8 +266,9 @@ def collect_recovery(a, directory):
             p = subprocess.run(cmd, text=True, capture_output=True, timeout=20)
             rows.append(dict(argv=cmd, rc=p.returncode, stdout=p.stdout, stderr=p.stderr))
         archive(out, "adb.json", rows)
+        decisions = recovery_decisions(out / "pstore")
         return local_result("debug.recovery", "PASS" if rows[0]["rc"] == 0 else "FAIL",
-                            "TWRP collection attempted")
+                            "TWRP collection attempted", boot_decisions=decisions)
     except (OSError, subprocess.SubprocessError) as e:
         return local_result("debug.recovery", "ERROR", str(e))
 
@@ -278,6 +312,7 @@ def install(a, directory, wire):
 
 def request_recovery(a, directory, wire):
     with UsbInstall(a.port, wire) as usb:
+        usb.send("")
         usb.start()
         probe = usb.ask("boot.ufs")
         archive(directory, "before-recovery.json", probe)
@@ -351,8 +386,9 @@ def execute(a, directory, wire):
     active = "usb.ready"
     candidate = {}
     usb_start = time.monotonic()
+    usb_attempts = []
     try:
-        usb = Usb(a.port, wire)
+        usb = open_ready_usb(a.port, wire, a.usb_wait, usb_attempts)
         usb.start()
         probe = usb.ask("debug.pstore")
         initial = probe["boot_id"]
@@ -369,7 +405,8 @@ def execute(a, directory, wire):
                 docker = usb.ask("docker.runtime", timeout=100)
                 archive(directory, "docker-prerequisite.json", docker)
             if case == "usb.ready":
-                result = local_result(case, "PASS", "Agent round trip completed", seconds=usb_seconds)
+                result = local_result(case, "PASS", "Agent round trip completed", seconds=usb_seconds,
+                                      usb_attempts=usb_attempts)
             elif case in DOCKER and not passed(docker):
                 result = local_result(case, "SKIP", "Docker prerequisite failed")
             elif "all" in a.cases and case == "boot.sd" and root != "overlay":
@@ -431,6 +468,7 @@ def execute(a, directory, wire):
                 archive(directory, "serial-close.json", {"error": str(e)})
         if fixture:
             fixture.close()
+        archive(directory, "usb-startup.json", usb_attempts)
         exit_code = 0 if results and all(map(passed, results)) else 1
         archive(directory, "summary.json", {"exit": exit_code,
                 "results": [{k:v for k,v in r.items() if k != "logs"} for r in results]})
@@ -472,6 +510,8 @@ def main():
     p.add_argument("action", choices=("list", "install", "test", "collect", "qualify", "recovery"))
     p.add_argument("cases", nargs="*")
     p.add_argument("--port", default="COM12")
+    p.add_argument("--usb-wait", type=int, choices=range(61), metavar="SECONDS", default=0,
+                   help="Retry opening USB and writing an empty line for up to 60 seconds")
     p.add_argument("--bind", type=str, help="PC IPv4 on the same LAN")
     p.add_argument("--target", type=str, help="S7 edge IPv4")
     p.add_argument("--mib", type=int, default=16, choices=(1, 4, 8, 16, 32))

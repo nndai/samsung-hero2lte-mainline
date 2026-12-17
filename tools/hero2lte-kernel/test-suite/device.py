@@ -605,11 +605,21 @@ def collect(_):
             "watchdog_bootstatus": read(watchdog) if watchdog.exists() else None}
 
 
+def dvfs_health(_):
+    log = out("dmesg", "--color=never")
+    events = [line for line in log.splitlines() if
+              "CPU DVFS fault" in line or "Failed to change cpu frequency:" in line]
+    notes.append({"dvfs_error_count": len(events), "first_errors": events[:6]})
+    require(not events, f"{len(events)} DVFS errors since boot. First: {events[:2]}")
+    return {"dvfs_error_count": 0}
+
+
 def kernel_health(_):
     log = out("dmesg", "--color=never")
     serious = [l for l in log.splitlines() if re.search(
         r"Kernel panic|Internal error: Oops|soft lockup|hard LOCKUP|I/O error|invalid (?:TCM|DMA) index|"
-        r"CPU DVFS fault|Flowring creation failed|timed out waiting for txstatus|rcu: .*detected stalls", l, re.I)]
+        r"CPU DVFS fault|Failed to change cpu frequency:|Flowring creation failed|"
+        r"timed out waiting for txstatus|rcu: .*detected stalls", l, re.I)]
     boot = read(BOOT)
     notes.append({"boot_id": boot, "kernel_errors": serious})
     require(not serious, f"Kernel error detected: {serious[-3:]}")
@@ -825,7 +835,7 @@ CASES = {
     "docker.churn.none": lambda _: churn("none"), "docker.churn.bridge": lambda _: churn("bridge"),
     "docker.pull": image_pull,
     "swap.zram": zram, "load.combined": stress, "debug.collect": collect,
-    "debug.health": kernel_health,
+    "debug.health": kernel_health, "cpu.dvfs": dvfs_health,
 }
 
 

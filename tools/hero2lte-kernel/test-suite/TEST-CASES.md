@@ -19,7 +19,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 
 | Nhóm | Mã ca | Điều kiện đạt và dữ liệu ghi lại |
 | --- | --- | --- |
-| hardware | `usb.ready` | Sau khi COM12 xuất hiện, mở cổng, khởi chạy agent và nhận phản hồi có boot ID. Ghi thời gian bắt tay và giữ lỗi ghi/đọc USB nếu thất bại |
+| hardware | `usb.ready` | Mở COM12, khởi chạy agent và nhận phản hồi có boot ID. Dùng `--usb-wait 45` khi chạy ngay sau reboot. Các lỗi mở cổng và ghi dòng trống trong lúc chờ nằm trong `usb-startup.json` |
 | hardware | `boot.ufs` | Đúng hero2lte, Debian 13, systemd PID 1, root USERDATA đúng marker, các thiết bị khối được bảo vệ ở trạng thái chỉ đọc |
 | hardware | `boot.clkout` | Có journal từ đầu boot và không gặp lỗi ghép driver exynos-clkout với PMU, từng báo -22 |
 | hardware | `cpu.info` | CPU0–7 online, MemTotal nằm trong dải 3–4 triệu KiB, hai cụm dùng schedutil và đọc được cả hai cảm biến nhiệt |
@@ -28,6 +28,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 | hardware | `debug.pstore` | pmsg, ramoops tối thiểu 16 KiB, pstore đã mount và không có bản ghi panic đang chờ đọc |
 | hardware, thermal, stress | `debug.health` | Kiểm toàn bộ dmesg còn lưu từ khi boot, bắt panic, Oops, lockup, lỗi I/O, DVFS, RCU và chỉ số Wi-Fi TCM/DMA |
 | thermal | `cpu.thermal` | 8 worker trong 90 giây, kiểm tải, nhiệt, giảm xung và hồi xung theo quy tắc bên dưới |
+| thermal | `cpu.dvfs` | Báo FAIL nếu dmesg còn lưu có lỗi DVFS hoặc cpufreq từ đầu boot. Ghi số lỗi và các dòng đầu để đối chiếu cụm CPU và xung đích |
 | storage | `ufs.write` | Ghi tệp tạm 4 MiB, fsync, yêu cầu bỏ cache, đọc và so SHA-256 trên UFS đúng UUID |
 | storage | `sd.write` | Chỉ mount SS7E_DATA đúng UUID và nhãn khi đang rảnh, kiểm tệp 4 MiB và unmount |
 | storage | `ufs.trim` | Đọc khả năng discard. Khi thiết bị có hỗ trợ, yêu cầu fstrim.timer được bật. Ca này không gửi UNMAP |
@@ -86,9 +87,14 @@ Ca `cpu.thermal` lấy mẫu khoảng 0,5 giây một lần. Mỗi lõi cần b�
 
 `collect` gọi `debug.collect` để lấy dmesg, journal, pstore và bootstatus trên Debian. Khi đang ở TWRP, dùng `collect --recovery-serial SERIAL` để thu bằng ADB. Log từng lượt được ghi vào PC. Giữ thư mục đó khi máy reset. `qualify` ghép các kết quả cùng SHA-256 BOOT và agent, lấy kết quả gần nhất đã thực thi cho mỗi ca. FAIL, ERROR hoặc thiếu ca đều chặn kết luận đạt.
 
+Nếu pstore có dấu `HERO73_WDT`, kết quả thu log TWRP ghi riêng `boot_decisions`. Giá trị `interrupted-probe` với `bootstatus=0` cho biết initramfs phát hiện dấu probe dang dở và chọn recovery. Trường này không xác định nguyên nhân lần boot trước bị gián đoạn.
+
+Các ca hồi quy phía PC chạy bằng `python -B -m unittest discover` trong thư mục test-suite. Chúng kiểm lỗi COM chưa xuất hiện, timeout khi ghi và cách đọc dấu recovery.
+
 ## Kết quả đối chiếu ngày 17/12/2026
 
 - Trước bản sửa TX, `wifi.tx-burst` tái hiện `invalid TCM index 0x0 (depth 0)`. Sau khi sửa, máy hoàn thành 16 lượt TX và `debug.health` đạt.
 - Trước bản sửa PHY, PCIe lần đầu báo `LTSSM 0x2`, sau đó dịch vụ thử lại và nhận DHCP. Với BOOT từ commit `f0e38fcf6`, ca `wifi.first-link` đạt ở 8,24 giây và ca `boot.clkout` hết lỗi -22. Kết quả này đến từ một lượt reboot qua TWRP.
 - Ca `cpu.thermal` trên cùng BOOT đạt 68,93°C, cả tám lõi bận 100% trong phút cuối. Sau tải, giới hạn xung đã tăng lại ở cả hai cụm. Ca đọc lại tệp UFS và volume Docker qua reboot cũng đạt.
 - Lượt đầy đủ nằm trong thư mục log `20261217-000616-ac9e1e`. Một lượt mở COM12 ngay sau reboot trước đó bị timeout ghi trong `20261217-000600-5e217d`.
+- Lượt `20261217-100539-59b636` trên cùng BOOT phát hiện lỗi chuyển xung Mongoose lúc 20,727 giây. Đích là 1.040 MHz, ảnh trạng thái sau lỗi còn báo 1.456 MHz. `cpu.dvfs` đánh dấu FAIL và ghi số lần báo lỗi. Số lần báo lỗi bao gồm các yêu cầu bị từ chối sau khi driver đã đánh dấu cụm gặp lỗi.
