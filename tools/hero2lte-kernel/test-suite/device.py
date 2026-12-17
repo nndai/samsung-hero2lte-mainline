@@ -614,6 +614,49 @@ def dvfs_health(_):
     return {"dvfs_error_count": 0}
 
 
+def mngs_cycle(_):
+    require_ufs()
+    dvfs_health(None)
+    policy = Path("/sys/devices/system/cpu/cpufreq/policy4")
+    governor = policy / "scaling_governor"
+    requested = policy / "scaling_setspeed"
+    current = policy / "scaling_cur_freq"
+    rate_high, rate_low = 1456000, 1040000
+    original = read(governor)
+    allowed = read(policy / "scaling_available_frequencies").split()
+    if "userspace" not in read(policy / "scaling_available_governors").split():
+        raise TestSkip("The userspace governor is unavailable")
+    require(all(str(rate) in allowed for rate in (rate_high, rate_low)),
+            "Expected Mongoose frequencies are unavailable")
+    if int(read(policy / "scaling_max_freq")) < rate_high:
+        raise TestSkip("The current cap is below the higher test frequency")
+    samples = []
+    try:
+        governor.write_text("userspace\n")
+        for cycle in range(24):
+            for target in (rate_high, rate_low):
+                cap = int(read(policy / "scaling_max_freq"))
+                if cap < target:
+                    raise TestSkip(f"Mongoose cap fell to {cap} kHz")
+                sample = {"cycle": cycle + 1, "from_khz": int(read(current)),
+                          "target_khz": target, "temperature_mc": temperatures()}
+                samples.append(sample)
+                try:
+                    requested.write_text(f"{target}\n")
+                finally:
+                    sample["reported_khz"] = int(read(current))
+                    send_line("@SS7E PROGRESS cpu.dvfs-cycle " + json.dumps(sample))
+                if sample["reported_khz"] != target and int(read(policy / "scaling_max_freq")) < target:
+                    raise TestSkip("Thermal cap changed during the request")
+                require(sample["reported_khz"] == target, f"Mongoose did not reach {target} kHz")
+                time.sleep(.1)
+    finally:
+        notes.append({"mngs_cycles": samples})
+        governor.write_text(original + "\n")
+    dvfs_health(None)
+    return {"cycles": 24, "samples": samples}
+
+
 def kernel_health(_):
     log = out("dmesg", "--color=never")
     serious = [l for l in log.splitlines() if re.search(
@@ -835,7 +878,7 @@ CASES = {
     "docker.churn.none": lambda _: churn("none"), "docker.churn.bridge": lambda _: churn("bridge"),
     "docker.pull": image_pull,
     "swap.zram": zram, "load.combined": stress, "debug.collect": collect,
-    "debug.health": kernel_health, "cpu.dvfs": dvfs_health,
+    "debug.health": kernel_health, "cpu.dvfs": dvfs_health, "cpu.dvfs-cycle": mngs_cycle,
 }
 
 

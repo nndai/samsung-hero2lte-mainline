@@ -29,6 +29,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 | hardware, thermal, stress | `debug.health` | Kiểm toàn bộ dmesg còn lưu từ khi boot, bắt panic, Oops, lockup, lỗi I/O, DVFS, RCU và chỉ số Wi-Fi TCM/DMA |
 | thermal | `cpu.thermal` | 8 worker trong 90 giây, kiểm tải, nhiệt, giảm xung và hồi xung theo quy tắc bên dưới |
 | thermal | `cpu.dvfs` | Báo FAIL nếu dmesg còn lưu có lỗi DVFS hoặc cpufreq từ đầu boot. Ghi số lỗi và các dòng đầu để đối chiếu cụm CPU và xung đích |
+| Chạy riêng | `cpu.dvfs-cycle` | Dùng `--disruptive`. Thử đúng cặp OPP Mongoose 1.456 ↔ 1.040 MHz qua CPUFreq, tối đa 24 vòng. Dừng khi giới hạn nhiệt thấp hơn xung đích. Khôi phục governor sau ca kiểm |
 | storage | `ufs.write` | Ghi tệp tạm 4 MiB, fsync, yêu cầu bỏ cache, đọc và so SHA-256 trên UFS đúng UUID |
 | storage | `sd.write` | Chỉ mount SS7E_DATA đúng UUID và nhãn khi đang rảnh, kiểm tệp 4 MiB và unmount |
 | storage | `ufs.trim` | Đọc khả năng discard. Khi thiết bị có hỗ trợ, yêu cầu fstrim.timer được bật. Ca này không gửi UNMAP |
@@ -91,6 +92,8 @@ Nếu pstore có dấu `HERO73_WDT`, kết quả thu log TWRP ghi riêng `boot_d
 
 Các ca hồi quy phía PC chạy bằng `python -B -m unittest discover` trong thư mục test-suite. Chúng kiểm lỗi COM chưa xuất hiện, timeout khi ghi và cách đọc dấu recovery.
 
+Khi đối chiếu lỗi COM12 sau reboot, `usb-startup.json` lưu lần mở cổng hoặc ghi dòng trống thất bại. `usb-phases.json` lưu thời gian ghi thành công, nhận tín hiệu agent sẵn sàng và nhận phản hồi có boot ID. Cổng xuất hiện trên Windows và agent phản hồi là hai mốc riêng.
+
 ## Kết quả đối chiếu ngày 17/12/2026
 
 - Trước bản sửa TX, `wifi.tx-burst` tái hiện `invalid TCM index 0x0 (depth 0)`. Sau khi sửa, máy hoàn thành 16 lượt TX và `debug.health` đạt.
@@ -98,3 +101,8 @@ Các ca hồi quy phía PC chạy bằng `python -B -m unittest discover` trong 
 - Ca `cpu.thermal` trên cùng BOOT đạt 68,93°C, cả tám lõi bận 100% trong phút cuối. Sau tải, giới hạn xung đã tăng lại ở cả hai cụm. Ca đọc lại tệp UFS và volume Docker qua reboot cũng đạt.
 - Lượt đầy đủ nằm trong thư mục log `20261217-000616-ac9e1e`. Một lượt mở COM12 ngay sau reboot trước đó bị timeout ghi trong `20261217-000600-5e217d`.
 - Lượt `20261217-100539-59b636` trên cùng BOOT phát hiện lỗi chuyển xung Mongoose lúc 20,727 giây. Đích là 1.040 MHz, ảnh trạng thái sau lỗi còn báo 1.456 MHz. `cpu.dvfs` đánh dấu FAIL và ghi số lần báo lỗi. Số lần báo lỗi bao gồm các yêu cầu bị từ chối sau khi driver đã đánh dấu cụm gặp lỗi.
+
+## Đối chiếu lỗi DVFS và COM12
+
+- Samsung 4.4 dùng `dfs_set_rate_switch()` trong `pwrcal-dfs.c` để lấy mức chuyển phù hợp với giá trị lớn hơn giữa xung cũ và xung đích. `dfsbig_switches` trong `S5E8890-dfs.c` chọn 1.056 MHz cho cặp 1.456 → 1.040 MHz. Samsung đặt mux và bộ chia của nguồn tạm, bật đường clock, chỉnh các bộ chia cần thiết trước khi chuyển nguồn, đổi PLL, rồi chuyển về PLL và hạ bộ chia. Bản port dùng mức tạm cố định 528 MHz cho Mongoose. Lượt `20261217-102049-d9001f` chạy đủ 24 vòng của cặp xung này qua governor userspace mà không lỗi. Khác biệt thuật toán chọn clock tạm chưa giải thích được lần lỗi dưới schedutil.
+- Lượt `20261217-102131-d7e323` ghi năm lần COM12 chưa mở được và hai lần mở được nhưng ghi dòng trống timeout. Lệnh khởi động agent chỉ được gửi sau lần ghi thành công ở giây 15,03. Agent trả lời ở giây 17,14 tính từ lúc PC bắt đầu thử. Kernel xếp hàng nhận ACM khi đường USB đã kết nối và tty phía gadget đã mở. Kết quả khoanh lỗi vào giai đoạn vận chuyển USB, trước agent. Cần dấu thời gian từ tty phía thiết bị để phân biệt thời điểm mở tty với lỗi đường USB phía Windows.

@@ -35,7 +35,8 @@ DOCKER = {"docker.limits", "docker.oom", "docker.volume", "docker.nat",
           "docker.internet", "docker.publish", "load.combined", "docker.churn.none", "docker.churn.bridge",
           "docker.pull", "docker.volume.prepare", "docker.volume.reboot"}
 PHYSICAL = {"oled.visual", "wifi.cold", "wifi.ap-cycle"}
-OPT_IN = {"boot.sd.prepare", "boot.sd.restore", "ufs.persistence.prepare", "docker.volume.prepare"}
+OPT_IN = {"boot.sd.prepare", "boot.sd.restore", "ufs.persistence.prepare",
+          "docker.volume.prepare", "cpu.dvfs-cycle"}
 AGENT = "/usr/local/lib/ss7e-test/device.py"
 
 
@@ -387,12 +388,20 @@ def execute(a, directory, wire):
     candidate = {}
     usb_start = time.monotonic()
     usb_attempts = []
+    usb_phases = {}
+    usb_phase = "open_or_blank_write"
     try:
         usb = open_ready_usb(a.port, wire, a.usb_wait, usb_attempts)
+        usb_phases["blank_written_s"] = round(time.monotonic() - usb_start, 2)
+        usb_phase = "agent_ready"
         usb.start()
+        usb_phases["agent_ready_s"] = round(time.monotonic() - usb_start, 2)
+        usb_phase = "agent_probe"
         probe = usb.ask("debug.pstore")
         initial = probe["boot_id"]
         usb_seconds = round(time.monotonic() - usb_start, 2)
+        usb_phases["agent_probe_s"] = usb_seconds
+        usb_phase = None
         candidate = {k: probe[k] for k in ("candidate", "agent", "release")}
         archive(directory, "device-start.json", probe)
         if NETWORK.intersection(cases) and a.bind and a.target:
@@ -455,6 +464,8 @@ def execute(a, directory, wire):
             archive(directory, "device-logs.json", usb.ask("debug.collect", timeout=75))
     except (OSError, TimeoutError, ValueError, KeyError, ImportError, KeyboardInterrupt) as e:
         result = local_result(active or "usb", "ERROR", str(e) or "Interrupted", **candidate)
+        if usb_phase is not None:
+            result["usb_phase"] = usb_phase
         archive(directory, "failure.json", result)
         results.append(result)
         print(f"ERROR {active or 'usb'}: {e}", flush=True)
@@ -469,6 +480,7 @@ def execute(a, directory, wire):
         if fixture:
             fixture.close()
         archive(directory, "usb-startup.json", usb_attempts)
+        archive(directory, "usb-phases.json", usb_phases)
         exit_code = 0 if results and all(map(passed, results)) else 1
         archive(directory, "summary.json", {"exit": exit_code,
                 "results": [{k:v for k,v in r.items() if k != "logs"} for r in results]})
