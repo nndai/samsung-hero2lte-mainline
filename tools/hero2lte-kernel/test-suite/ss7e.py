@@ -375,7 +375,7 @@ def local_observation(usb, case, a):
 
 def execute(a, directory, wire):
     cases = selected(a.cases)
-    known = set(selected(["all"])) | {"cpu.dvfs-log-rate", "debug.collect", "debug.recovery"} | OPT_IN
+    known = set(selected(["all"])) | {"debug.collect", "debug.recovery"} | OPT_IN
     if not set(cases) <= known:
         raise ValueError(f"Unknown cases: {sorted(set(cases)-known)}")
     results = []
@@ -530,7 +530,7 @@ def main():
     if a.action == "list":
         for group, cases in GROUPS.items():
             print(group, ", ".join(cases))
-        print("all, quick, cpu.dvfs-log-rate, debug.collect, " + ", ".join(sorted(OPT_IN)))
+        print("all, quick, debug.collect, " + ", ".join(sorted(OPT_IN)))
         return 0
     if a.action == "qualify":
         return qualify(a.out, a.cases)
