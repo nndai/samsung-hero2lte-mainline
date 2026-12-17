@@ -4,6 +4,18 @@ This profile targets the SM-G935F revision 9. It combines the tested RAM map, MM
 
 See the [hardware test suite](test-suite/README.md) for reusable verification and local logs.
 
+## Samsung 4.4 source and credits
+
+The hero2lte hardware port adapts code and board data from the Samsung 4.4
+kernel maintained by the [8890q project](https://github.com/8890q/android_kernel_samsung_universal8890),
+using [commit `57af758d`](https://github.com/8890q/android_kernel_samsung_universal8890/commit/57af758d2bf2298690bfba532d461ca79d55afc9)
+as the reference revision. The thermal cooling levels come from
+`exynos8890-herolte_common.dtsi`. The PCIe PHY initialization follows
+`pci-exynos.c` and `pci-exynos8890_cal.c`. The Wi-Fi TX flow ordering
+follows the firmware acknowledgment sequence in `bcmdhd4361/dhd_pcie.c`.
+See the [source notes and tests](test-suite/TEST-CASES.md#nguồn-phần-cứng-của-bản-thử-70c)
+for the port adaptations.
+
 ## Build
 
 From this checkout, with the AArch64 cross-toolchain available:
