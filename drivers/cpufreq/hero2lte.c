@@ -272,14 +272,17 @@ static bool clock_ok(struct hero_cluster *c, unsigned int idx)
  * The alternate clock is slower than the higher point and is selected
  * only while the higher voltage is verified. Never lower V on a fault.
  */
-static int change_clock(struct hero_cluster *c, unsigned int idx)
+static int change_clock(struct hero_cluster *c, unsigned int idx,
+			const char **stage)
 {
 	unsigned long hz = points[c->id][idx].frequency * 1000UL;
 	u32 status;
 
+	*stage = "alternate-precheck";
 	if (clk_get_rate(c->user) != (c->id ? 528000000 : 1056000000) ||
 	    (readl(c->cmu + 0x604) & 0x3000) != 0x2000)
 		return -EIO;
+	*stage = "dividers-before-switch";
 	if (c->id && !c->mngs_promise &&
 	    (set_child_div(c, c->cnt, 0x428, 7) ||
 	     set_child_div(c, c->pclk, 0x424, 7)))
@@ -289,14 +292,20 @@ static int change_clock(struct hero_cluster *c, unsigned int idx)
 	/* Slow the children before raising the parent, speed them up last. */
 	if (c->promise && idx > c->idx && apollo_dividers(c, idx))
 		return -EIO;
-	if (select_source(c, true) ||
-	    clk_get_rate(c->core) != clk_get_rate(c->user))
+	*stage = "select-alternate";
+	if (select_source(c, true))
 		return -EIO;
+	*stage = "verify-alternate-rate";
+	if (clk_get_rate(c->core) != clk_get_rate(c->user))
+		return -EIO;
+	*stage = "program-pll";
 	if (clk_set_rate(c->pll, hz) || clk_get_rate(c->pll) != hz ||
 	    readl_poll_timeout(c->cmu + 0x100, status, status & BIT(29), 1, 1000))
 		return -EIO;
+	*stage = "select-pll";
 	if (select_source(c, false))
 		return -EIO;
+	*stage = "dividers-after-switch";
 	if (c->id && !c->mngs_promise &&
 	    ((!idx && set_child_div(c, c->cnt, 0x428, 6)) ||
 	     (idx != 2 && set_child_div(c, c->pclk, 0x424, 6))))
@@ -305,6 +314,7 @@ static int change_clock(struct hero_cluster *c, unsigned int idx)
 		return -EIO;
 	if (c->promise && idx < c->idx && apollo_dividers(c, idx))
 		return -EIO;
+	*stage = "verify-final-clock";
 	return clock_ok(c, idx) ? 0 : -EIO;
 }
 
@@ -313,6 +323,8 @@ static int hero_target(struct cpufreq_policy *policy, unsigned int idx)
 	struct hero_cluster *c = policy->driver_data;
 	struct cpufreq_frequency_table *table = points[c->id];
 	unsigned int old_uv, new_uv, switch_uv;
+	const char *stage = "precheck";
+	bool first_fault;
 	int actual_uv;
 
 	guard(mutex)(&transition_lock);
@@ -340,17 +352,20 @@ static int hero_target(struct cpufreq_policy *policy, unsigned int idx)
 		goto fault;
 	if (c->fault)
 		switch_uv = max(switch_uv, (unsigned int)actual_uv);
+	stage = "raise-supply";
 	if (switch_uv > (unsigned int)actual_uv && set_uv(c, switch_uv))
 		goto fault;
-	if (change_clock(c, idx))
+	if (change_clock(c, idx, &stage))
 		goto fault;
 	/* The PLL already changed even if reducing the voltage then fails. */
 	c->idx = idx;
+	stage = "lower-supply";
 	if (switch_uv > new_uv && set_uv(c, new_uv))
 		goto fault;
 	c->transitions++;
 	return 0;
 fault:
+	first_fault = !c->fault;
 	c->fault = true;
 	/*
 	 * If the PLL or a divider failed mid-transition, the known OPP may
@@ -362,9 +377,13 @@ fault:
 	    supply_uv(c) >= (c->id ? 693750 : 818750) &&
 	    clk_get_rate(c->core) > clk_get_rate(c->user) &&
 	    !select_source(c, true))
-		pr_warn("CPU DVFS cl%u on alternate clock after failure\n", c->id);
-	pr_err("CPU DVFS fault cl%u target=%u\n", c->id, table[idx].frequency);
-	report_clocks(active, c->id);
+		pr_warn_ratelimited("CPU DVFS cl%u on alternate clock after failure\n",
+				    c->id);
+	if (first_fault) {
+		pr_err("CPU DVFS fault cl%u target=%u stage=%s alternate=%lu Hz\n",
+		       c->id, table[idx].frequency, stage, clk_get_rate(c->user));
+		report_clocks(active, c->id);
+	}
 	return -EIO;
 }
 
