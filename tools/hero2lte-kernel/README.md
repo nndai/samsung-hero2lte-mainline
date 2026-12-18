@@ -1,6 +1,6 @@
 # Galaxy S7 edge native kernel
 
-This profile targets the SM-G935F revision 9. It includes the tested RAM map, MMC2, guarded UFS USERDATA access, Mongoose/A53 DVFS, BCM4359 and Samsung wired charging. The S-Boot wrapper accepts a separate gzip initramfs. C2 is available on all eight cores and starts disabled.
+This profile targets the SM-G935F revision 9. It includes the tested RAM map, MMC2, guarded UFS USERDATA access, Mongoose/A53 DVFS, BCM4359 and Samsung wired charging. The S-Boot wrapper accepts a separate gzip initramfs. The native idle driver enables local C2 on all eight cores at boot.
 
 [Ubuntu 24.04 on UFS](ubuntu/README.md) is the default in the Ubuntu BOOT profile. Debian remains available separately.
 

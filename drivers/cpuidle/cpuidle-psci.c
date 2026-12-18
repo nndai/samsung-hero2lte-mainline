@@ -471,11 +471,8 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 			pr_err("CPU %d failed to PSCI idle\n", cpu);
 			return ret;
 		}
-		if (hero2lte_idle_pmu) {
+		if (hero2lte_idle_pmu)
 			drv->states[1].enter = hero2lte_enter_c2;
-			/* Keep C2 opt-in on both clusters during validation. */
-			drv->states[1].flags |= CPUIDLE_FLAG_OFF;
-		}
 	} else if (!hero2lte_idle_pmu) {
 		return -ENODEV;
 	}
