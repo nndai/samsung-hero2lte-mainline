@@ -123,6 +123,7 @@ struct exynos_adc {
 };
 
 struct exynos_adc_data {
+	u32 conversion_time;
 	int num_channels;
 	bool needs_sclk;
 	bool needs_adc_phy;
@@ -308,7 +309,7 @@ static void exynos_adc_v2_init_hw(struct exynos_adc *info)
 	writel(con1, ADC_V2_CON1(info->regs));
 
 	con2 = ADC_V2_CON2_OSEL | ADC_V2_CON2_ESEL |
-		ADC_V2_CON2_HIGHF | ADC_V2_CON2_C_TIME(0);
+		ADC_V2_CON2_HIGHF | ADC_V2_CON2_C_TIME(info->data->conversion_time);
 	writel(con2, ADC_V2_CON2(info->regs));
 
 	/* Enable interrupts */
@@ -345,6 +346,17 @@ static void exynos_adc_v2_start_conv(struct exynos_adc *info,
 	con1 = readl(ADC_V2_CON1(info->regs));
 	writel(con1 | ADC_CON_EN_START, ADC_V2_CON1(info->regs));
 }
+
+/* Exynos8890 uses the v2 sequencer without a PMU PHY switch. */
+static const struct exynos_adc_data exynos8890_adc_data = {
+	.conversion_time = 6,
+	.num_channels = MAX_ADC_V2_CHANNELS,
+	.mask = ADC_DATX_MASK,
+	.init_hw = exynos_adc_v2_init_hw,
+	.exit_hw = exynos_adc_v2_exit_hw,
+	.clear_irq = exynos_adc_v2_clear_irq,
+	.start_conv = exynos_adc_v2_start_conv,
+};
 
 static const struct exynos_adc_data exynos_adc_v2_data = {
 	.num_channels	= MAX_ADC_V2_CHANNELS,
@@ -410,6 +422,9 @@ static const struct of_device_id exynos_adc_match[] = {
 	}, {
 		.compatible = "samsung,exynos-adc-v1",
 		.data = &exynos_adc_v1_data,
+	}, {
+		.compatible = "samsung,exynos8890-adc",
+		.data = &exynos8890_adc_data,
 	}, {
 		.compatible = "samsung,exynos-adc-v2",
 		.data = &exynos_adc_v2_data,

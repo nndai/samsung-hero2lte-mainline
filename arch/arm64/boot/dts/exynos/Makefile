@@ -27,3 +27,4 @@ dtb-$(CONFIG_ARCH_EXYNOS) += \
 	exynosautov920-sadk.dtb
 
 dtb-$(CONFIG_ARCH_EXYNOS) += exynos8890-hero2lte-native.dtb
+dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-power.dtb
