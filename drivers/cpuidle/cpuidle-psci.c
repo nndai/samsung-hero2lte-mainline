@@ -13,18 +13,22 @@
 #include <linux/cpuidle.h>
 #include <linux/cpumask.h>
 #include <linux/cpu_pm.h>
+#include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/psci.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
+#include <linux/soc/samsung/exynos-regs-pmu.h>
 #include <linux/string.h>
 #include <linux/syscore_ops.h>
 
 #include <asm/cpuidle.h>
+#include <asm/smp_plat.h>
 #include <trace/events/power.h>
 
 #include "cpuidle-psci.h"
@@ -215,6 +219,63 @@ static void psci_idle_init_cpuhp(void)
 		pr_warn("Failed %d while setup cpuhp state\n", err);
 }
 
+/* Samsung Exynos8890 pmu_cpu_ctrl() in the vendor 4.4 kernel. */
+#define HERO2LTE_CPU_LOCAL_PWR_CFG GENMASK(3, 0)
+
+static void __iomem *hero2lte_idle_pmu;
+
+static int hero2lte_apollo_suspend(u32 state)
+{
+	u64 mpidr = cpu_logical_map(raw_smp_processor_id());
+	unsigned int core = MPIDR_AFFINITY_LEVEL(mpidr, 0);
+	void __iomem *config;
+	u32 value;
+	int ret;
+
+	if (MPIDR_AFFINITY_LEVEL(mpidr, 1) != 1 || core >= 4)
+		return -EINVAL;
+
+	config = hero2lte_idle_pmu + EXYNOS_ARM_CORE_CONFIGURATION(4 + core);
+	value = readl(config);
+	writel(value & ~HERO2LTE_CPU_LOCAL_PWR_CFG, config);
+	ret = psci_cpu_suspend_enter(state);
+	if (ret)
+		writel(value, config);
+
+	return ret;
+}
+
+static __cpuidle int hero2lte_enter_apollo_idle_state(struct cpuidle_device *dev,
+						     struct cpuidle_driver *drv,
+						     int idx)
+{
+	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
+
+	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(hero2lte_apollo_suspend, idx,
+					       state[idx]);
+}
+
+static int hero2lte_apollo_idle_init(struct device *dev)
+{
+	struct device_node *node __free(device_node) = NULL;
+	struct resource res;
+
+	if (!of_machine_is_compatible("samsung,hero2lte"))
+		return 0;
+
+	node = of_find_node_by_path("/cpus/idle-states/apollo-c2");
+	if (!node || !of_device_is_available(node))
+		return 0;
+
+	of_node_put(node);
+	node = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-pmu");
+	if (!node || of_address_to_resource(node, 0, &res))
+		return -ENODEV;
+
+	hero2lte_idle_pmu = devm_ioremap(dev, res.start, resource_size(&res));
+	return hero2lte_idle_pmu ? 0 : -ENOMEM;
+}
+
 static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 					   struct cpuidle_driver *drv, int idx)
 {
@@ -397,16 +458,27 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 	 * on idle entry.
 	 */
 	ret = dt_init_idle_driver(drv, psci_idle_state_match, 1);
-	if (ret <= 0)
-		return ret ? : -ENODEV;
-
-	/*
-	 * Initialize PSCI idle states.
-	 */
-	ret = psci_cpu_init_idle(dev, drv, cpu, ret);
-	if (ret) {
-		pr_err("CPU %d failed to PSCI idle\n", cpu);
+	if (ret < 0)
 		return ret;
+
+	if (ret) {
+		if (hero2lte_idle_pmu &&
+		    (ret != 1 ||
+		     MPIDR_AFFINITY_LEVEL(cpu_logical_map(cpu), 1) != 1))
+			return -EINVAL;
+
+		ret = psci_cpu_init_idle(dev, drv, cpu, ret);
+		if (ret) {
+			pr_err("CPU %d failed to PSCI idle\n", cpu);
+			return ret;
+		}
+		if (hero2lte_idle_pmu) {
+			drv->states[1].enter = hero2lte_enter_apollo_idle_state;
+			/* Enable one A53 at a time from sysfs during validation. */
+			drv->states[1].flags |= CPUIDLE_FLAG_OFF;
+		}
+	} else if (!hero2lte_idle_pmu) {
+		return -ENODEV;
 	}
 
 	ret = cpuidle_register(drv, NULL);
@@ -434,6 +506,10 @@ static int psci_cpuidle_probe(struct platform_device *pdev)
 	struct cpuidle_driver *drv;
 	struct cpuidle_device *dev;
 
+	ret = hero2lte_apollo_idle_init(&pdev->dev);
+	if (ret)
+		return ret;
+
 	for_each_present_cpu(cpu) {
 		ret = psci_idle_init_cpu(&pdev->dev, cpu);
 		if (ret)
@@ -452,6 +528,7 @@ out_fail:
 		psci_cpu_deinit_idle(cpu);
 	}
 
+	hero2lte_idle_pmu = NULL;
 	return ret;
 }
 

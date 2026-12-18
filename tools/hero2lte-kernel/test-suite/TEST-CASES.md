@@ -118,3 +118,23 @@ Khi đối chiếu lỗi COM12 sau reboot, `usb-startup.json` lưu lần mở c�
 ## Samsung 4.4 wired power (offline)
 
 `power44.py DTB --donor PATH_TO_44` checks the compiled power DTB and 12 donor functions. See [SAMSUNG44-POWER.md](../SAMSUNG44-POWER.md). This standalone test does not access the phone.
+
+### A53 C2 idle trial
+
+The trial DTB is exynos8890-hero2lte-native-power-a53-idle.dtb. Build it
+with CPU_IDLE and ARM_PSCI_CPUIDLE enabled on top of the Samsung wired
+power profile. The regular wired power DTB is unchanged.
+
+Run a53_idle.py with the compiled trial DTB and the build .config.
+It checks the Samsung 4.4 A53 C2 timing, all eight CPU DT nodes, timer
+broadcast and the existing wired power DT properties. The donor is
+Samsung 57af758d, exynos8890.dtsi and exynos-pmu.c. The port only uses
+the local CPU PMU path. It leaves cluster and system idle out of the trial.
+
+On the device, verify eight WFI states and C2 disabled on all A53s first.
+Enable C2 on one A53 at a time using its cpuidle state disable attribute.
+Check C2 time, usage and rejected entries, verify the core can run load
+again, and capture boot ID and the journal before testing the next CPU.
+Verify USB, Wi-Fi and UFS still respond. If stable, repeat with all four
+A53s and check temperatures under matching charger, charge state, OLED,
+network and ambient conditions. Keep C2 volatile until qualified.

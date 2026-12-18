@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "exynos8890-hero2lte-native-power.dts"
+
+&{/cpus} {
+	idle-states {
+		entry-method = "psci";
+
+		apollo_c2: apollo-c2 {
+			compatible = "arm,idle-state";
+			arm,psci-suspend-param = <0x10000>;
+			entry-latency-us = <35>;
+			exit-latency-us = <90>;
+			min-residency-us = <750>;
+			local-timer-stop;
+		};
+	};
+};
+
+&cpu0 {
+	cpu-idle-states = <&apollo_c2>;
+};
+
+&cpu1 {
+	cpu-idle-states = <&apollo_c2>;
+};
+
+&cpu2 {
+	cpu-idle-states = <&apollo_c2>;
+};
+
+&cpu3 {
+	cpu-idle-states = <&apollo_c2>;
+};
