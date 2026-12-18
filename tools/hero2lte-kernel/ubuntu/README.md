@@ -5,7 +5,7 @@
 Chỉ dùng cho SM-G935F rev 9, G935FXXU8ETI2 có Debian UFS và microSD ext4 như máy thử. Đây là quy trình chuyển từ bản Debian đã có sẵn. Nếu đang chạy Ubuntu thì bỏ qua cài đặt. Sao lưu dữ liệu và BOOT trước. Dừng nếu khác UUID, sơ đồ phân vùng hoặc hash. Không format, không ghi bootloader hay recovery. Console USB cấp shell root trực tiếp, chỉ nối PC tin cậy.
 
 1. Trong WSL dùng bố cục dự án `src/samsung-hero2lte-mainline`, `assets/rom/TWRP_hero2lte-origin-for-kernel4.4.img` và `build/thermal70-phy-73/` chứa bundle, modules, initramfs.cpio.gz, expected-full.img của bản Debian f0e38fcf6. Sao chép thư mục này vào `build/ubuntu-native-trial` mới. Các ảnh, firmware, khóa Wi-Fi và bản sao phân vùng phải cung cấp cục bộ.
-2. Tải [Ubuntu Base Noble arm64](https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/) thành `ubuntu-base.tar.gz`. Cài qemu-user-static và bật binfmt ARM64. Chạy `sudo bash prepare-rootfs.sh /path/to/output/modules/lib/modules/7.3.0-hero2lte` trong bản sao. Script kiểm SHA-256, cài systemd, mạng, console và module từ bản build. Dùng gói udev ARM64 từ kho Noble cùng phiên bản libudev1 của rootfs, đặt tên `udev.deb`.
+2. Tải [Ubuntu Base Noble arm64](https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/) thành `ubuntu-base.tar.gz`. Cài qemu-user-static và bật binfmt ARM64. Đặt bản sao `ss7e-oled-idle.py` từ thư mục `idle-power` vào `../idle-power/` cạnh thư mục đang chuẩn bị rootfs. Chạy `sudo bash prepare-rootfs.sh /path/to/output/modules/lib/modules/7.3.0-hero2lte` trong bản sao. Script kiểm SHA-256, cài systemd, mạng, console và module từ bản build. Dùng gói udev ARM64 từ kho Noble cùng phiên bản libudev1 của rootfs, đặt tên `udev.deb`.
 3. Chạy lần lượt `python3 package-trial.py` và `python3 package-ufs.py` với Python có bật assert. Chỉ tiếp tục khi kiểm cả ZIP cài và rollback thành công. Giữ cả hai ZIP rollback trên PC. BOOT Debian ban đầu có SHA-256 `48c703b9db063e183c5a746b3a42951e55febb84d47dea71ae815c219e94f096`.
 4. Trong TWRP mount microSD tại `/external_sd` rw. Dùng adb với đúng serial S7 để chép ubuntu-rootfs.tar.gz và stage-twrp.sh vào /tmp, BusyBox ARM64 có tar vào /tmp/ss7e-tools/busybox và cấp quyền thực thi. Chạy `sh /tmp/stage-twrp.sh`. Tạo `/external_sd/ss7e-ubuntu-assets`, chép vào đó các file trực tiếp từ `../debian-wifi/`, `../wifi-link-watch.sh`, `ubuntu-tests/device.py`, `ss7e-ubuntu-provision` và `udev.deb`. Chép thêm stage-ufs.sh vào thư mục này.
 5. Cài `ubuntu-sd-BOOT-only.zip` qua TWRP rồi boot System. Trong console USB Ubuntu tạm, mount microSD chỉ đọc bằng `mount -o ro,noload /dev/mmcblk0p1 /mnt`, chạy `bash /mnt/ss7e-ubuntu-assets/stage-ufs.sh`. Chờ UBUNTU_UFS_STAGED. Script lấy wifi.conf từ Debian ngay trên máy. Nếu lỗi, dừng và dùng rollback-sd-BOOT-only.zip ở TWRP. Không dùng kernel TWRP 4.4 để ghi ext4 UFS này.
@@ -15,6 +15,22 @@ Chỉ dùng cho SM-G935F rev 9, G935FXXU8ETI2 có Debian UFS và microSD ext4 nh
 
 
 Ubuntu ARM64 nằm ở thư mục `ss7e-ubuntu2404` trong ext4 USERDATA. BOOT dùng kernel 7.3 và device tree đã kiểm của dự án. Initramfs ưu tiên Ubuntu khi marker và kiến trúc hợp lệ, rồi thử Debian UFS và microSD Debian theo đường cũ. Bản Debian gốc vẫn có thư mục và dữ liệu riêng.
+
+### Headless và Wi-Fi
+
+Rootfs dựng bằng `prepare-rootfs.sh` bật sẵn `ss7e-oled-idle.service`.
+Console OLED hiện log lúc boot. Sau khi dịch vụ lên, OLED giữ khung đen,
+DECON dừng quét và DSIM vào ULPS. Màn hình vẫn giữ nguồn cho đường khôi phục.
+Dịch vụ dùng module `hero2lte-idle` từ cùng bản build. Nút nguồn được giữ
+trong chế độ headless để tránh vô tình tắt máy. Dùng SSH hoặc console USB để
+đọc `journalctl -k` hoặc chạy `sudo systemctl disable --now ss7e-oled-idle`
+và khôi phục console. Dùng `sudo systemctl enable --now ss7e-oled-idle`
+để bật lại. Chạy ca `oled.headless` để kiểm trạng thái phần cứng.
+
+Wi-Fi tiếp tục dùng `wpa_supplicant` và `ss7e-wifi-recovery`. ASPM L1
+giữ bật và CLKREQ giữ tắt. `wifi-event-watch.py` là phương án theo dõi
+sự kiện từ kernel với phép dò dự phòng, dành cho thử riêng với các ca
+`wifi.pcie-recovery` và `wifi.ap-cycle`.
 
 Gói `docker.io` từ Ubuntu cài Docker 29.1.3 với cgroup v2 và snapshotter `overlayfs`. Bộ test Ubuntu chấp nhận `overlayfs` và kiểm cả `/var/lib/docker` lẫn `/var/lib/containerd` nằm trên rootfs UFS. [Tài liệu image store của Docker](https://docs.docker.com/engine/storage/containerd/)
 

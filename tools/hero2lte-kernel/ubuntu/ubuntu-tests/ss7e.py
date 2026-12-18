@@ -20,7 +20,7 @@ from pathlib import Path
 
 GROUPS = {
     "hardware": ["usb.ready", "usb.gadget", "boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
-                 "debug.pstore", "debug.health"],
+                 "oled.headless", "debug.pstore", "debug.health"],
     "thermal": ["cpu.policy", "cpu.thermal", "cpu.dvfs", "debug.health"],
     "ubuntu": ["boot.ufs", "wifi.startup", "docker.runtime", "ubuntu.services"],
     "storage": ["ufs.write", "sd.write", "ufs.trim"],

@@ -396,6 +396,19 @@ def display(_):
     return {"framebuffer": "1440x2560", "font": "16x32", "visual_confirmation": "manual"}
 
 
+def headless_display(_):
+    panel = Path("/sys/bus/platform/drivers/hero2lte-panel/13960000.panel-handoff")
+    require(out("systemctl", "is-active", "ss7e-oled-idle.service") == "active",
+            "Headless service inactive")
+    frame = read(panel / "frame_id")
+    for _ in range(2):
+        time.sleep(1)
+        require(read(panel / "pipeline_idle") == "1 0", "DECON is still running")
+        require(read(panel / "dsim_ulps") == "1 15", "DSIM is not in ULPS")
+        require(read(panel / "frame_id") == frame, "Frame counter advanced")
+    return {"decon_run": 0, "dsim_ulps": "1 15", "frame": int(frame)}
+
+
 def pstore(_):
     require(Path("/dev/pmsg0").is_char_device(), "Missing pmsg device")
     require(int(read("/sys/module/ramoops/parameters/record_size")) >= 16384, "Panic record too small")
@@ -1129,7 +1142,7 @@ CASES = {
     "ufs.persistence.prepare": persistence_prepare, "ufs.persistence": persistence_check,
     "boot.sd.prepare": lambda _: fallback_marker(False), "boot.sd.restore": lambda _: fallback_marker(True),
     "boot.sd": sd_boot,
-    "cpu.info": cpu_state, "oled.console": display, "debug.pstore": pstore,
+    "cpu.info": cpu_state, "oled.console": display, "oled.headless": headless_display, "debug.pstore": pstore,
     "cpu.c2-status": c2_status, "cpu.c2-disable": c2_disable,
     "cpu.c2-residency": c2_residency,
     "cpu.c2-single": lambda _: c2_test("single"),
