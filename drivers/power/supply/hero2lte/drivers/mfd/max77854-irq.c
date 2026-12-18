@@ -346,6 +346,8 @@ int max77854_irq_init(struct max77854_dev *max77854)
 	mutex_init(&max77854->irqlock);
 
 	max77854->irq = gpio_to_irq(max77854->irq_gpio);
+	if (max77854->irq <= 0)
+		return max77854->irq ?: -EINVAL;
 	pr_info("%s:%s irq=%d, irq->gpio=%d\n", MFD_DEV_NAME, __func__,
 			max77854->irq, max77854->irq_gpio);
 
@@ -355,8 +357,10 @@ int max77854_irq_init(struct max77854_dev *max77854)
 			__func__, max77854->irq_gpio);
 		return ret;
 	}
-	gpio_direction_input(max77854->irq_gpio);
+	ret = gpio_direction_input(max77854->irq_gpio);
 	gpio_free(max77854->irq_gpio);
+	if (ret)
+		return ret;
 
 	/* Mask individual interrupt sources */
 	for (i = 0; i < MAX77854_IRQ_GROUP_NR; i++) {

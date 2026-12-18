@@ -42,7 +42,7 @@
 
 #if defined (CONFIG_OF)
 #include <linux/of_device.h>
-#include <linux/of_gpio.h>
+
 #endif /* CONFIG_OF */
 
 #include "muic-internal.h"
@@ -603,7 +603,7 @@ err_return:
 	return ret;
 }
 
-static int muic_remove(struct platform_device *pdev)
+static void muic_remove(struct platform_device *pdev)
 {
 	muic_data_t *pmuic = platform_get_drvdata(pdev);
 	sysfs_remove_group(&switch_device->kobj, &muic_sysfs_group);
@@ -630,7 +630,7 @@ static int muic_remove(struct platform_device *pdev)
 		kfree(pmuic);
 	}
 	muic_online = false;
-	return 0;
+	return;
 }
 
 #if defined(CONFIG_OF)

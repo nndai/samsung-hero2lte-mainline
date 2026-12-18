@@ -29,8 +29,8 @@
 #include <linux/delay.h>
 #include <linux/host_notify.h>
 #include <linux/string.h>
-#include <linux/sec_debug.h>
-#include <linux/sec_ext.h>
+
+
 
 #include <linux/muic/muic.h>
 
@@ -40,7 +40,7 @@
 
 #if defined (CONFIG_OF)
 #include <linux/of_device.h>
-#include <linux/of_gpio.h>
+
 #endif /* CONFIG_OF */
 
 #include "muic-internal.h"
@@ -56,7 +56,7 @@
 #endif
 
 #if defined(CONFIG_MUIC_HV) || defined(CONFIG_SUPPORT_QC30)
-#include "../../battery_v2/include/sec_charging_common.h"
+#include <linux/battery/sec_charging_common.h>
 #endif
 
 static int muic_resolve_attached_dev(muic_data_t *pmuic)
@@ -581,30 +581,30 @@ static ssize_t muic_store_afc_set_voltage(struct device *dev,
 #endif
 #endif /* CONFIG_MUIC_HV */
 
-static DEVICE_ATTR(uart_en, 0664, muic_show_uart_en, muic_set_uart_en);
-static DEVICE_ATTR(uart_sel, 0664, muic_show_uart_sel,
+static DEVICE_ATTR(uart_en, 0444, muic_show_uart_en, muic_set_uart_en);
+static DEVICE_ATTR(uart_sel, 0444, muic_show_uart_sel,
 		muic_set_uart_sel);
-static DEVICE_ATTR(usb_sel, 0664,
+static DEVICE_ATTR(usb_sel, 0444,
 		muic_show_usb_sel, muic_set_usb_sel);
-static DEVICE_ATTR(adc, 0664, muic_show_adc, NULL);
-static DEVICE_ATTR(usb_state, 0664, muic_show_usb_state, NULL);
+static DEVICE_ATTR(adc, 0444, muic_show_adc, NULL);
+static DEVICE_ATTR(usb_state, 0444, muic_show_usb_state, NULL);
 #if defined(CONFIG_USB_HOST_NOTIFY)
-static DEVICE_ATTR(otg_test, 0664,
+static DEVICE_ATTR(otg_test, 0444,
 		muic_show_otg_test, muic_set_otg_test);
 #endif
 #if defined(CONFIG_MUIC_TEST_FUNC)
-static DEVICE_ATTR(usb_to_ta, 0664,
+static DEVICE_ATTR(usb_to_ta, 0444,
 		muic_show_usb_to_ta, muic_set_usb_to_ta);
 #endif
-static DEVICE_ATTR(attached_dev, 0664, muic_show_attached_dev, NULL);
-static DEVICE_ATTR(audio_path, 0664,
+static DEVICE_ATTR(attached_dev, 0444, muic_show_attached_dev, NULL);
+static DEVICE_ATTR(audio_path, 0444,
 		muic_show_audio_path, muic_set_audio_path);
-static DEVICE_ATTR(apo_factory, 0664,
+static DEVICE_ATTR(apo_factory, 0444,
 		muic_show_apo_factory,
 		muic_set_apo_factory);
 static DEVICE_ATTR(vbus_value, 0444, muic_show_vbus_value, NULL);
 #if defined(CONFIG_MUIC_HV_MAX77854) || defined(CONFIG_MUIC_HV_MAX77865)
-static DEVICE_ATTR(afc_disable, 0664,
+static DEVICE_ATTR(afc_disable, 0444,
 		muic_show_afc_disable, muic_set_afc_disable);
 #if defined(CONFIG_MUIC_HV_12V) && defined(CONFIG_SEC_FACTORY)
 static DEVICE_ATTR(afc_set_voltage, 0220,

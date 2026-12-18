@@ -109,7 +109,7 @@ ssize_t sec_fg_store_attrs(struct device *dev,
 
 #define SEC_FG_ATTR(_name)				\
 {							\
-	.attr = {.name = #_name, .mode = 0664},	\
+	.attr = {.name = #_name, .mode = 0444},	\
 	.show = sec_fg_show_attrs,			\
 	.store = sec_fg_store_attrs,			\
 }

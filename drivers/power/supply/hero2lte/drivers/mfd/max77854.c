@@ -38,7 +38,7 @@
 
 #if defined (CONFIG_OF)
 #include <linux/of_device.h>
-#include <linux/of_gpio.h>
+
 #endif /* CONFIG_OF */
 
 #define I2C_ADDR_PMIC	(0x92 >> 1)	/* Top sys, Haptic */
@@ -193,6 +193,10 @@ static int of_max77854_dt(struct device *dev, struct max77854_platform_data *pda
 		return -EINVAL;
 
 	pdata->irq_gpio = of_get_named_gpio(np_max77854, "max77854,irq-gpio", 0);
+	if (pdata->irq_gpio < 0)
+		return pdata->irq_gpio;
+	if (!pdata->irq_gpio)
+		return -EINVAL;
 	pdata->wakeup = of_property_read_bool(np_max77854, "max77854,wakeup");
 
 	pr_info("%s: irq-gpio: %u \n", __func__, pdata->irq_gpio);
@@ -206,8 +210,7 @@ static int of_max77834_dt(struct device *dev, struct max77834_platform_data *pda
 }
 #endif /* CONFIG_OF */
 
-static int max77854_i2c_probe(struct i2c_client *i2c,
-				const struct i2c_device_id *dev_id)
+static int max77854_i2c_probe(struct i2c_client *i2c)
 {
 	struct max77854_dev *max77854;
 	struct max77854_platform_data *pdata = i2c->dev.platform_data;
@@ -216,6 +219,10 @@ static int max77854_i2c_probe(struct i2c_client *i2c,
 	int ret = 0;
 
 	pr_info("%s:%s\n", MFD_DEV_NAME, __func__);
+
+	ret = hero_power_check_inputs(&i2c->dev);
+	if (ret)
+		return ret;
 
 	max77854 = kzalloc(sizeof(struct max77854_dev), GFP_KERNEL);
 	if (!max77854) {
@@ -248,7 +255,8 @@ static int max77854_i2c_probe(struct i2c_client *i2c,
 	if (pdata) {
 		max77854->pdata = pdata;
 
-		pdata->irq_base = irq_alloc_descs(-1, 0, MAX77854_IRQ_NR, -1);
+		pdata->irq_base = devm_irq_alloc_descs(&i2c->dev, -1, 1,
+						       MAX77854_IRQ_NR, -1);
 		if (pdata->irq_base < 0) {
 			pr_err("%s:%s irq_alloc_descs Fail! ret(%d)\n",
 					MFD_DEV_NAME, __func__, pdata->irq_base);
@@ -284,13 +292,25 @@ static int max77854_i2c_probe(struct i2c_client *i2c,
 	/* No active discharge on safeout ldo 1,2 */
 	max77854_update_reg(i2c, MAX77854_PMIC_REG_SAFEOUT_CTRL, 0x00, 0x30);
 
-	max77854->muic = i2c_new_dummy(i2c->adapter, I2C_ADDR_MUIC);
+	max77854->muic = devm_i2c_new_dummy_device(&i2c->dev, i2c->adapter, I2C_ADDR_MUIC);
+	if (IS_ERR(max77854->muic)) {
+		ret = PTR_ERR(max77854->muic);
+		goto err_w_lock;
+	}
 	i2c_set_clientdata(max77854->muic, max77854);
 
-	max77854->charger = i2c_new_dummy(i2c->adapter, I2C_ADDR_CHG);
+	max77854->charger = devm_i2c_new_dummy_device(&i2c->dev, i2c->adapter, I2C_ADDR_CHG);
+	if (IS_ERR(max77854->charger)) {
+		ret = PTR_ERR(max77854->charger);
+		goto err_w_lock;
+	}
 	i2c_set_clientdata(max77854->charger, max77854);
 
-	max77854->fuelgauge = i2c_new_dummy(i2c->adapter, I2C_ADDR_FG);
+	max77854->fuelgauge = devm_i2c_new_dummy_device(&i2c->dev, i2c->adapter, I2C_ADDR_FG);
+	if (IS_ERR(max77854->fuelgauge)) {
+		ret = PTR_ERR(max77854->fuelgauge);
+		goto err_w_lock;
+	}
 	i2c_set_clientdata(max77854->fuelgauge, max77854);
 
 	ret = max77854_irq_init(max77854);
@@ -308,9 +328,9 @@ static int max77854_i2c_probe(struct i2c_client *i2c,
 	return ret;
 
 err_mfd:
+	max77854_irq_exit(max77854);
 	mfd_remove_devices(max77854->dev);
 err_irq_init:
-	i2c_unregister_device(max77854->muic);
 err_w_lock:
 	mutex_destroy(&max77854->i2c_lock);
 err:
@@ -318,15 +338,15 @@ err:
 	return ret;
 }
 
-static int max77854_i2c_remove(struct i2c_client *i2c)
+static void max77854_i2c_remove(struct i2c_client *i2c)
 {
 	struct max77854_dev *max77854 = i2c_get_clientdata(i2c);
 
+	max77854_irq_exit(max77854);
 	mfd_remove_devices(max77854->dev);
-	i2c_unregister_device(max77854->muic);
 	kfree(max77854);
 
-	return 0;
+	return;
 }
 
 static const struct i2c_device_id max77854_i2c_id[] = {

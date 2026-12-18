@@ -16,31 +16,12 @@
 #include <linux/mfd/max77854-private.h>
 #include <linux/battery/sec_fuelgauge.h>
 #include <linux/err.h>
-#include <linux/of_gpio.h>
+
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 
 static enum power_supply_property max77854_fuelgauge_props[] = {
-	POWER_SUPPLY_PROP_STATUS,
-	POWER_SUPPLY_PROP_VOLTAGE_NOW,
-	POWER_SUPPLY_PROP_VOLTAGE_AVG,
-	POWER_SUPPLY_PROP_CURRENT_NOW,
-	POWER_SUPPLY_PROP_CURRENT_AVG,
-	POWER_SUPPLY_PROP_CHARGE_FULL,
-	POWER_SUPPLY_PROP_ENERGY_NOW,
-	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_TEMP,
-	POWER_SUPPLY_PROP_TEMP_AMBIENT,
-#if defined(CONFIG_EN_OOPS)
-	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
-#endif
-	POWER_SUPPLY_PROP_ENERGY_FULL,
-	POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN,
-	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
-	POWER_SUPPLY_PROP_CHARGE_ENABLED,
-#if defined(CONFIG_BATTERY_AGE_FORECAST)
-	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
-#endif
 };
 
 bool max77854_fg_fuelalert_init(struct max77854_fuelgauge_data *fuelgauge,
@@ -1004,17 +985,17 @@ static irqreturn_t max77854_jig_irq_thread(int irq, void *irq_data)
 bool max77854_fg_init(struct max77854_fuelgauge_data *fuelgauge)
 {
 	ktime_t	current_time;
-	struct timespec ts;
+	struct timespec64 ts;
 	u8 data[2] = {0, 0};
 	u32 volt_threshold = 0;
 	u32 temp_threshold = 0;
 
 #if defined(ANDROID_ALARM_ACTIVATED)
 	current_time = alarm_get_elapsed_realtime();
-	ts = ktime_to_timespec(current_time);
+	ts = ktime_to_timespec64(current_time);
 #else
 	current_time = ktime_get_boottime();
-	ts = ktime_to_timespec(current_time);
+	ts = ktime_to_timespec64(current_time);
 #endif
 
 	fuelgauge->info.fullcap_check_interval = ts.tv_sec;
@@ -2179,7 +2160,7 @@ static int max77854_fuelgauge_probe(struct platform_device *pdev)
 	struct max77854_platform_data *pdata = dev_get_platdata(max77854->dev);
 	sec_fuelgauge_platform_data_t *fuelgauge_data;
 	struct max77854_fuelgauge_data *fuelgauge;
-	struct power_supply_config psy_cfg;
+	struct power_supply_config psy_cfg = {};
 	int ret = 0;
 	union power_supply_propval raw_soc_val;
 #if defined(CONFIG_DISABLE_SAVE_CAPACITY_MAX)	
@@ -2252,7 +2233,7 @@ static int max77854_fuelgauge_probe(struct platform_device *pdev)
 		goto err_data_free;
 	}
 
-	psy_cfg.of_node = pdev->dev.of_node;
+	psy_cfg.fwnode = dev_fwnode(&pdev->dev);
 	psy_cfg.drv_data = fuelgauge;
 	psy_cfg.supplied_to = NULL;
 	psy_cfg.num_supplicants = 0;
@@ -2317,7 +2298,7 @@ err_free:
 	return ret;
 }
 
-static int max77854_fuelgauge_remove(struct platform_device *pdev)
+static void max77854_fuelgauge_remove(struct platform_device *pdev)
 {
 	struct max77854_fuelgauge_data *fuelgauge =
 		platform_get_drvdata(pdev);
@@ -2326,7 +2307,7 @@ static int max77854_fuelgauge_remove(struct platform_device *pdev)
 	if (fuelgauge->pdata->fuel_alert_soc >= 0)
 		wake_lock_destroy(&fuelgauge->fuel_alert_wake_lock);
 
-	return 0;
+	return;
 }
 
 static int max77854_fuelgauge_suspend(struct device *dev)

@@ -920,6 +920,7 @@ static inline struct power_supply *get_power_supply_by_name(char *name)
 				value.intval = 0;	\
 			}	\
 		}	\
+		power_supply_put(psy);	\
 	}	\
 }
 

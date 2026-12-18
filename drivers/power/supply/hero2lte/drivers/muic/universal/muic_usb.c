@@ -31,7 +31,7 @@
 #include <linux/string.h>
 #if defined (CONFIG_OF)
 #include <linux/of_device.h>
-#include <linux/of_gpio.h>
+
 #endif
 
 #include <linux/muic/muic.h>

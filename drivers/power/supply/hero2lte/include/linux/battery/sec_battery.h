@@ -21,7 +21,7 @@
 #define __SEC_BATTERY_H __FILE__
 
 #include <linux/battery/sec_charging_common.h>
-#include <linux/of_gpio.h>
+
 #include <linux/alarmtimer.h>
 #include <linux/wakelock.h>
 #include <linux/workqueue.h>
@@ -335,7 +335,7 @@ ssize_t sec_bat_store_attrs(struct device *dev,
 
 #define SEC_BATTERY_ATTR(_name)						\
 {									\
-	.attr = {.name = #_name, .mode = 0664},	\
+	.attr = {.name = #_name, .mode = 0444},	\
 	.show = sec_bat_show_attrs,					\
 	.store = sec_bat_store_attrs,					\
 }

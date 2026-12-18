@@ -990,7 +990,7 @@ static void max77854_hv_muic_set_afc_charger_handshaking
 	memset(temp_buf, 0x00, sizeof(temp_buf));
 
 	ret = max77854_hv_muic_write_reg(i2c, MAX77854_MUIC_REG_HVCONTROL2, 0x13);
-	if (IS_ERR_VALUE(ret))
+	if (IS_ERR_VALUE((long)ret))
 		pr_err("%s:%s cannot write hvcontrol2(%d)\n", MUIC_HV_DEV_NAME, __func__, ret);
 
 	hvtxbyte = muic_i2c_read_byte(i2c, MAX77854_MUIC_REG_HVTXBYTE);

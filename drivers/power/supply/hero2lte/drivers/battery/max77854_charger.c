@@ -21,7 +21,7 @@
 #include <linux/power_supply.h>
 #include <linux/battery/sec_charger.h>
 #include <linux/mfd/max77854.h>
-#include <linux/of_gpio.h>
+
 #ifdef CONFIG_USB_HOST_NOTIFY
 #include <linux/usb_notify.h>
 #endif
@@ -36,23 +36,7 @@
 #endif
 
 static enum power_supply_property max77854_charger_props[] = {
-	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_PRESENT,
-	POWER_SUPPLY_PROP_CHARGE_TYPE,
-	POWER_SUPPLY_PROP_HEALTH,
-	POWER_SUPPLY_PROP_ONLINE,
-	POWER_SUPPLY_PROP_CURRENT_MAX,
-	POWER_SUPPLY_PROP_CURRENT_AVG,
-	POWER_SUPPLY_PROP_CURRENT_NOW,
-	POWER_SUPPLY_PROP_CHARGE_OTG_CONTROL,
-	POWER_SUPPLY_PROP_USB_HC,
-#if defined(CONFIG_BATTERY_SWELLING)
-	POWER_SUPPLY_PROP_VOLTAGE_MAX,
-#endif
-#if defined(CONFIG_AFC_CHARGER_MODE)
-	POWER_SUPPLY_PROP_AFC_CHARGER_MODE,
-#endif
-	POWER_SUPPLY_PROP_CHARGE_NOW,
 };
 
 static enum power_supply_property max77854_otg_props[] = {
@@ -1005,6 +989,8 @@ static int max77854_chg_set_property(struct power_supply *psy,
 		max77854_set_charger_state(charger, charger->is_charging);
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
+		if ((unsigned int)val->intval >= POWER_SUPPLY_TYPE_MAX)
+			return -EINVAL;
 		charger->cable_type = val->intval;
 		charger->aicl_on = false;
 		charger->input_current =
@@ -1863,6 +1849,8 @@ static int max77854_charger_parse_dt(struct max77854_charger_data *charger)
 		pdata->charging_current =
 			kzalloc(sizeof(sec_charging_current_t) * len,
 					GFP_KERNEL);
+		if (!pdata->charging_current)
+			return -ENOMEM;
 
 		for(i = 0; i < len; i++) {
 			ret = of_property_read_u32_index(np,
@@ -1901,7 +1889,7 @@ static const struct power_supply_desc max77854_charger_desc = {
 
 static const struct power_supply_desc max77854_otg_desc = {
 	.name = "otg",
-	.type = POWER_SUPPLY_TYPE_OTG,
+	.type = POWER_SUPPLY_TYPE_UNKNOWN,
 	.properties = max77854_otg_props,
 	.num_properties = ARRAY_SIZE(max77854_otg_props),
 	.get_property = max77854_otg_get_property,
@@ -1914,7 +1902,7 @@ static int max77854_charger_probe(struct platform_device *pdev)
 	struct max77854_platform_data *pdata = dev_get_platdata(max77854->dev);
 	sec_battery_platform_data_t *charger_data;
 	struct max77854_charger_data *charger;
-	struct power_supply_config psy_cfg;
+	struct power_supply_config psy_cfg = {};
 	int ret = 0;
 	u8 reg_data;
 
@@ -1943,9 +1931,9 @@ static int max77854_charger_probe(struct platform_device *pdev)
 
 #if defined(CONFIG_OF)
 	ret = max77854_charger_parse_dt(charger);
-	if (ret < 0) {
-		pr_err("%s not found charger dt! ret[%d]\n",
-		       __func__, ret);
+	if (ret || !charger->pdata->charging_current) {
+		ret = ret < 0 ? ret : -EINVAL;
+		goto err_pdata_free;
 	}
 #endif
 	platform_set_drvdata(pdev, charger);
@@ -1990,7 +1978,7 @@ static int max77854_charger_probe(struct platform_device *pdev)
 		       "charger->wc-current");
 	INIT_DELAYED_WORK(&charger->wc_current_work, max77854_wc_current_work);
 
-	psy_cfg.of_node = pdev->dev.of_node;
+	psy_cfg.fwnode = dev_fwnode(&pdev->dev);
 	psy_cfg.drv_data = charger;
 	psy_cfg.supplied_to = NULL;
 	psy_cfg.num_supplicants = 0;
@@ -2101,7 +2089,7 @@ err_free:
 	return ret;
 }
 
-static int max77854_charger_remove(struct platform_device *pdev)
+static void max77854_charger_remove(struct platform_device *pdev)
 {
 	struct max77854_charger_data *charger =
 		platform_get_drvdata(pdev);
@@ -2114,7 +2102,7 @@ static int max77854_charger_remove(struct platform_device *pdev)
 	power_supply_unregister(charger->psy_otg);
 	kfree(charger);
 
-	return 0;
+	return;
 }
 
 #if defined CONFIG_PM

@@ -3,7 +3,7 @@
 #include <linux/notifier.h>
 #include <linux/muic/muic.h>
 #include <linux/muic/muic_notifier.h>
-#include <linux/sec_sysfs.h>
+
 
 /*
   * The src & dest addresses of the noti.

@@ -38,7 +38,7 @@
 
 #if defined (CONFIG_OF)
 #include <linux/of_device.h>
-#include <linux/of_gpio.h>
+
 #endif /* CONFIG_OF */
 
 #include "muic-internal.h"

@@ -39,7 +39,7 @@
 
 #if defined(CONFIG_OF)
 #include <linux/of_device.h>
-#include <linux/of_gpio.h>
+
 #endif /* CONFIG_OF */
 
 #include "muic-internal.h"
@@ -625,7 +625,7 @@ void _max77854_muic_read_register(struct i2c_client *i2c)
 	pr_info("%s: Not implemented.\n", __func__);
 }
 
-int max77854_muic_read_register(struct i2c_client *i2c)
+void max77854_muic_read_register(struct i2c_client *i2c)
 	__attribute__((weak, alias("_max77854_muic_read_register")));
 
 static int max77854_init_reg_func(struct regmap_desc *pdesc)

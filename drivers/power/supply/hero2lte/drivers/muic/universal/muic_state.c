@@ -37,7 +37,7 @@
 
 #if defined (CONFIG_OF)
 #include <linux/of_device.h>
-#include <linux/of_gpio.h>
+
 #endif /* CONFIG_OF */
 
 #if defined(CONFIG_MUIC_UNIVERSAL_MAX77854)
@@ -60,7 +60,7 @@
 #include <linux/ccic/s2mm005.h>
 #endif
 
-#include "../../battery_v2/include/sec_charging_common.h"
+#include <linux/battery/sec_charging_common.h>
 
 extern void muic_send_dock_intent(int type);
 

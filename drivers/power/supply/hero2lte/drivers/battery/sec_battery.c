@@ -10,7 +10,7 @@
  * published by the Free Software Foundation.
  */
 #include <linux/battery/sec_battery.h>
-#include <linux/sec_ext.h>
+
 #ifdef CONFIG_CCIC_NOTIFIER
 #include <linux/ccic/ccic_notifier.h>
 #endif /* CONFIG_CCIC_NOTIFIER */
@@ -183,28 +183,14 @@ static struct device_attribute sec_battery_attrs[] = {
 
 static enum power_supply_property sec_battery_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
-	POWER_SUPPLY_PROP_CHARGE_TYPE,
-	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_PRESENT,
-	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_VOLTAGE_AVG,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CURRENT_AVG,
-	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_TEMP,
-	POWER_SUPPLY_PROP_TEMP_AMBIENT,
-#if defined(CONFIG_CALC_TIME_TO_FULL)
-	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
-#endif
-#if defined(CONFIG_BATTERY_SWELLING)
-	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
-#endif
-	POWER_SUPPLY_PROP_CHARGE_COUNTER_SHADOW,
-	POWER_SUPPLY_PROP_CHARGE_OTG_CONTROL,
-	POWER_SUPPLY_PROP_CHARGE_UNO_CONTROL,
 };
 
 static enum power_supply_property sec_power_props[] = {
@@ -256,6 +242,7 @@ char *sec_bat_health_str[] = {
 	"UnderVoltage",
 	"OverheatLimit"
 };
+static_assert(ARRAY_SIZE(sec_bat_health_str) == POWER_SUPPLY_HEALTH_MAX);
 
 static int sec_bat_get_wireless_current(struct sec_battery_info *battery, int incurr)
 {
@@ -502,7 +489,7 @@ static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 			topoff_current = (topoff_current > battery->pdata->swelling_high_temp_topoff) ?
 				battery->pdata->swelling_high_temp_topoff : topoff_current;
 		} else if (battery->current_event & SEC_BAT_CURRENT_EVENT_LOW_TEMP) {
-			charging_current = min(charging_current,
+			charging_current = min_t(int, charging_current,
 				battery->pdata->swelling_low_temp_current);
 		}
 	}
@@ -562,7 +549,7 @@ static int sec_bat_set_charge(
 {
 	union power_supply_propval val;
 	ktime_t current_time;
-	struct timespec ts;
+	struct timespec64 ts;
 
 	if (battery->cable_type == POWER_SUPPLY_TYPE_HMT_CONNECTED)
 		return 0;
@@ -571,7 +558,7 @@ static int sec_bat_set_charge(
 	psy_do_property(battery->pdata->charger_name, set,
 		POWER_SUPPLY_PROP_STATUS, val);
 	current_time = ktime_get_boottime();
-	ts = ktime_to_timespec(current_time);
+	ts = ktime_to_timespec64(current_time);
 
 	if (chg_mode == SEC_BAT_CHG_MODE_CHARGING) {
 		if (battery->cable_type != POWER_SUPPLY_TYPE_HV_WIRELESS &&
@@ -1849,7 +1836,7 @@ static bool sec_bat_temperature_check(
 static void sec_bat_chg_temperature_check(
 	struct sec_battery_info *battery)
 {
-	struct timespec ts;
+	struct timespec64 ts;
 	ktime_t current_time;
 
 	if (battery->skip_chg_temp_check || battery->pdata->slave_chg_temp_check || battery->skip_wpc_temp_check)
@@ -1907,7 +1894,7 @@ static void sec_bat_chg_temperature_check(
 		union power_supply_propval value;
 		
 		current_time = ktime_get_boottime();
-		ts = ktime_to_timespec(current_time);
+		ts = ktime_to_timespec64(current_time);
 
 		if ((battery->chg_limit == SEC_BATTERY_CHG_TEMP_NONE) &&
 			(battery->wpc_temp > battery->pdata->wpc_high_temp)) {
@@ -2282,7 +2269,7 @@ static bool sec_bat_wc_heating_time_management(
 				struct sec_battery_info *battery)
 {
 	unsigned long wc_heating_time;
-	struct timespec ts;
+	struct timespec64 ts;
 
 	pr_info("%s: Heating time(%ld), wpc_temp_mode(%d)\n",
 		__func__, battery->wc_heating_passed_time, battery->wpc_temp_mode);
@@ -2293,7 +2280,7 @@ static bool sec_bat_wc_heating_time_management(
 		return true;
 	}
 
-	get_monotonic_boottime(&ts);
+	ktime_get_boottime_ts64(&ts);
 
 	if (battery->wpc_temp_mode && battery->siop_level >= 100) {
 		if (ts.tv_sec >= battery->wc_heating_start_time)
@@ -2322,9 +2309,9 @@ static bool sec_bat_time_management(
 				struct sec_battery_info *battery)
 {
 	unsigned long charging_time;
-	struct timespec ts;
+	struct timespec64 ts;
 
-	get_monotonic_boottime(&ts);
+	ktime_get_boottime_ts64(&ts);
 
 	if (battery->charging_start_time == 0) {
 		dev_dbg(battery->dev,
@@ -2966,8 +2953,8 @@ static void sec_bat_polling_work(struct work_struct *work)
 static void sec_bat_program_alarm(
 				struct sec_battery_info *battery, int seconds)
 {
-	alarm_start(&battery->polling_alarm,
-		    ktime_add(battery->last_poll_time, ktime_set(seconds, 0)));
+	alarm_start_timer(&battery->polling_alarm,
+		    ktime_add(battery->last_poll_time, ktime_set(seconds, 0)), false);
 }
 
 static unsigned int sec_bat_get_polling_time(
@@ -3587,12 +3574,12 @@ static void sec_bat_monitor_work(
 	struct sec_battery_info *battery =
 		container_of(work, struct sec_battery_info,
 		monitor_work.work);
-	static struct timespec old_ts;
-	struct timespec c_ts;
+	static struct timespec64 old_ts;
+	struct timespec64 c_ts;
 	union power_supply_propval value;
 
 	dev_dbg(battery->dev, "%s: Start\n", __func__);
-	c_ts = ktime_to_timespec(ktime_get_boottime());
+	c_ts = ktime_to_timespec64(ktime_get_boottime());
 
 	if (!battery->wc_enable) {
 		pr_info("%s: wc_enable(%d), cnt(%d)\n",
@@ -3629,7 +3616,7 @@ static void sec_bat_monitor_work(
 
 					sec_bat_get_temperature_info(battery);
 					power_supply_changed(battery->psy_bat);
-					pr_info("Skip monitor work(%ld, Vnow:%d(mV), SoC:%d(%%), Tbat:%d(0.1'C))\n",
+					pr_info("Skip monitor work(%lld, Vnow:%d(mV), SoC:%d(%%), Tbat:%d(0.1'C))\n",
 						c_ts.tv_sec - old_ts.tv_sec, battery->voltage_now, battery->capacity, battery->temperature);
 
 				goto skip_monitor;
@@ -3795,7 +3782,7 @@ skip_monitor:
 	return;
 }
 
-static enum alarmtimer_restart sec_bat_alarm(
+static void sec_bat_alarm(
 	struct alarm *alarm, ktime_t now)
 {
 	struct sec_battery_info *battery = container_of(alarm,
@@ -3814,7 +3801,7 @@ static enum alarmtimer_restart sec_bat_alarm(
 		dev_dbg(battery->dev, "%s: Activated\n", __func__);
 	}
 
-	return ALARMTIMER_NORESTART;
+	return;
 }
 
 static void sec_bat_cable_work(struct work_struct *work)
@@ -4353,8 +4340,10 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 				pr_err("%s: Fail to get psy (%s)\n",
 						__func__, battery->pdata->fuelgauge_name);
 			} else {
-				ret = power_supply_get_property(psy_fg,
+				/* Samsung ENERGY_FULL returns ASOC percent, not uWh. */
+				ret = psy_fg->desc->get_property(psy_fg,
 						POWER_SUPPLY_PROP_ENERGY_FULL, &value);
+				power_supply_put(psy_fg);
 				if (ret < 0) {
 					pr_err("%s: Fail to %s get (%d=>%d)\n",
 							__func__, battery->pdata->fuelgauge_name,
@@ -5487,7 +5476,7 @@ ssize_t sec_bat_store_attrs(
 			pr_err("%s: x : %d\n", __func__, x);
 
 			if (x == 1) {
-				ret = sec_set_param(CM_OFFSET, '1');
+				ret = -EOPNOTSUPP /* no PARAM writes */;
 				if (ret < 0) {
 					pr_err("%s:sec_set_param failed\n", __func__);
 					return ret;
@@ -5521,7 +5510,7 @@ ssize_t sec_bat_store_attrs(
 					}
 				}
 			} else if (x == 2) {
-				ret = sec_set_param(CM_OFFSET, '0');
+				ret = -EOPNOTSUPP /* no PARAM writes */;
 				if (ret < 0) {
 					pr_err("%s: sec_set_param failed\n", __func__);
 					return ret;
@@ -5794,6 +5783,8 @@ static int sec_bat_set_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
 		current_cable_type = val->intval;
+		if (current_cable_type >= POWER_SUPPLY_TYPE_MAX)
+			return -EINVAL;
 
 #if !defined(CONFIG_CCIC_NOTIFIER)
 		if ((battery->muic_cable_type != ATTACHED_DEV_SMARTDOCK_TA_MUIC)
@@ -6002,10 +5993,10 @@ static int sec_bat_get_property(struct power_supply *psy,
 		val->intval = battery->voltage_avg * 1000;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		val->intval = battery->current_now;
+		val->intval = battery->current_now * 1000; /* mA to uA */
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_AVG:
-		val->intval = battery->current_avg;
+		val->intval = battery->current_avg * 1000; /* mA to uA */
 		break;
 	/* charging mode (differ from power supply) */
 	case POWER_SUPPLY_PROP_CHARGE_NOW:
@@ -7107,6 +7098,8 @@ static int sec_bat_parse_dt(struct device *dev,
 	pdata->charging_current =
 		kzalloc(sizeof(sec_charging_current_t) * len,
 			GFP_KERNEL);
+	if (!pdata->charging_current)
+		return -ENOMEM;
 
 	for(i = 0; i < len; i++) {
 		ret = of_property_read_u32_index(np,
@@ -7719,7 +7712,7 @@ static void cable_initial_check(struct sec_battery_info *battery)
 
 static const struct power_supply_desc sec_ps_desc = {
 	.name = "ps",
-	.type = POWER_SUPPLY_TYPE_POWER_SHARING,
+	.type = POWER_SUPPLY_TYPE_UNKNOWN,
 	.properties = sec_ps_props,
 	.num_properties = ARRAY_SIZE(sec_ps_props),
 	.get_property = sec_ps_get_property,
@@ -7728,7 +7721,7 @@ static const struct power_supply_desc sec_ps_desc = {
 
 static const struct power_supply_desc sec_wireless_desc = {
 	.name = "wireless",
-	.type = POWER_SUPPLY_TYPE_WIRELESS,
+	.type = (enum power_supply_type)HERO_NATIVE_WIRELESS,
 	.properties = sec_power_props,
 	.num_properties = ARRAY_SIZE(sec_power_props),
 	.get_property = sec_wireless_get_property,
@@ -7764,8 +7757,8 @@ static int sec_battery_probe(struct platform_device *pdev)
 {
 	sec_battery_platform_data_t *pdata = NULL;
 	struct sec_battery_info *battery;
-	struct power_supply_config psy_cfg;
-	struct power_supply_config psy_supplied_cfg;
+	struct power_supply_config psy_cfg = {};
+	struct power_supply_config psy_supplied_cfg = {};
 	int ret = 0;
 #ifndef CONFIG_OF
 	int i;
@@ -7775,6 +7768,11 @@ static int sec_battery_probe(struct platform_device *pdev)
 
 	dev_dbg(&pdev->dev,
 		"%s: SEC Battery Driver Loading\n", __func__);
+
+	/* Both vendor supplies must exist before the first monitor cycle. */
+	if (!hero_supply_registered("max77854-charger") ||
+	    !hero_supply_registered("max77854-fuelgauge"))
+		return -EPROBE_DEFER;
 
 	battery = kzalloc(sizeof(*battery), GFP_KERNEL);
 	if (!battery)
@@ -7943,7 +7941,7 @@ static int sec_battery_probe(struct platform_device *pdev)
 	if (battery->pdata->fuelgauge_name == NULL)
 		battery->pdata->fuelgauge_name = "sec-fuelgauge";
 
-	psy_cfg.of_node = pdev->dev.of_node;
+	psy_cfg.fwnode = dev_fwnode(&pdev->dev);
 	psy_cfg.drv_data = battery;
 	psy_cfg.supplied_to = NULL;
 	psy_cfg.num_supplicants = 0;
@@ -8181,7 +8179,7 @@ err_bat_free:
 	return ret;
 }
 
-static int sec_battery_remove(struct platform_device *pdev)
+static void sec_battery_remove(struct platform_device *pdev)
 {
 	struct sec_battery_info *battery = platform_get_drvdata(pdev);
 #ifndef CONFIG_OF
@@ -8232,7 +8230,7 @@ static int sec_battery_remove(struct platform_device *pdev)
 	dev_dbg(battery->dev, "%s: End\n", __func__);
 	kfree(battery);
 
-	return 0;
+	return;
 }
 
 static int sec_battery_prepare(struct device *dev)
