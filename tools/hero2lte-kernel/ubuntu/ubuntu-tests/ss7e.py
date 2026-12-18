@@ -38,7 +38,8 @@ DOCKER = {"docker.limits", "docker.oom", "docker.volume", "docker.nat",
           "docker.pull", "docker.volume.prepare", "docker.volume.reboot", "load.internet"}
 PHYSICAL = {"oled.visual", "wifi.cold", "wifi.ap-cycle"}
 OPT_IN = {"ufs.persistence.prepare",
-          "docker.volume.prepare", "cpu.dvfs-cycle"}
+          "docker.volume.prepare", "cpu.dvfs-cycle", "cpu.c2-single", "cpu.c2-all",
+          "cpu.c2-enable", "cpu.c2-disable"}
 AGENT = "/usr/local/lib/ss7e-test/device.py"
 TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -383,7 +384,7 @@ def local_observation(usb, case, a):
 
 def execute(a, directory, wire):
     cases = selected(a.cases)
-    known = set(selected(["all"])) | {"debug.collect", "debug.recovery"} | OPT_IN
+    known = set(selected(["all"])) | {"debug.collect", "debug.recovery", "cpu.c2-status"} | OPT_IN
     if not set(cases) <= known:
         raise ValueError(f"Unknown cases: {sorted(set(cases)-known)}")
     results = []
@@ -450,6 +451,8 @@ def execute(a, directory, wire):
                     result = usb.ask(case, meta, 150 + 2 * streams * (a.mib + 1))
             elif case == "cpu.thermal":
                 result = usb.ask(case, timeout=155)
+            elif case in ("cpu.c2-all", "cpu.c2-enable"):
+                result = usb.ask(case, timeout=145)
             elif case == "load.internet":
                 result = usb.ask(case, timeout=380)
             elif case == "docker.pull":
@@ -553,7 +556,7 @@ def main():
     if a.action == "list":
         for group, cases in GROUPS.items():
             print(group, ", ".join(cases))
-        print("all, quick, debug.collect, " + ", ".join(sorted(OPT_IN)))
+        print("all, quick, debug.collect, cpu.c2-status, " + ", ".join(sorted(OPT_IN)))
         return 0
     if a.action == "qualify":
         return qualify(a.out, a.cases)

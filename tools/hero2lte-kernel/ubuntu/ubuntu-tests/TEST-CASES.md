@@ -14,6 +14,18 @@ python .\ss7e.py test all --bind 192.168.1.28 --target 192.168.1.83
 python .\ss7e.py qualify
 ```
 
+## C2 trên cả hai cụm
+
+Dùng trên DTB thử `exynos8890-hero2lte-native-power-c2.dtb`. Cả tám lõi khởi động ở WFI, có C2 tùy chọn. Các ca thay đổi C2 chạy riêng với `--disruptive`. Chỉ chuyển sang bước sau khi bước trước đạt. Kiểm tra các mốc `SS7E C2` trong serial.log nếu máy mất phản hồi.
+
+| Ca | Hành vi |
+| --- | --- |
+| `cpu.c2-status` | Đọc trạng thái, thời gian nghỉ theo µs, số lần vào, số lần bị từ chối và nhiệt độ hai cụm. |
+| `cpu.c2-single` | Thử CPU4–7 rồi CPU0–3, mỗi lần bật C2 trên một lõi, đợi 3 giây và kiểm SHA-256 bằng chính lõi vừa thức. |
+| `cpu.c2-all` | Bật C2 trên cả 8 lõi 60 giây, kiểm từng lõi thức lại, Wi-Fi, USB, UFS và log kernel rồi tắt C2. |
+| `cpu.c2-enable` | Làm cùng phép thử và giữ C2 đến lần reboot nếu đạt. |
+| `cpu.c2-disable` | Tắt C2 trên cả 8 lõi. |
+
 ## Các ca tự động
 
 Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `quick` chạy nhóm hardware cùng `wifi.boot`, `swap.zram`, `docker.runtime`. Khi có `debug.health` trong danh sách, PC luôn chạy ca đó cuối cùng.

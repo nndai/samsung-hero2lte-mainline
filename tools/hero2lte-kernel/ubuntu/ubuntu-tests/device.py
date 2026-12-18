@@ -172,6 +172,106 @@ def temperatures():
     return temps
 
 
+def c2_states():
+    require_ufs()
+    require(read("/sys/devices/system/cpu/online") == "0-7", "Expected all cores online")
+    states = []
+    for cpu in range(8):
+        base = Path(f"/sys/devices/system/cpu/cpu{cpu}/cpuidle")
+        deep = base / "state1"
+        expected = "apollo-c2" if cpu < 4 else "mongoose-c2"
+        require(read(base / "state0/name") == "WFI" and read(deep / "name") == expected,
+                f"CPU{cpu} idle topology differs from the trial DTB")
+        require(read(deep / "default_status") == "disabled", "Expected default-off C2")
+        states.append(deep)
+    return states
+
+
+def c2_sample(states):
+    return [{key: int(read(state / key)) for key in ("time", "usage", "rejected", "disable")}
+            for state in states]
+
+
+def c2_status(_):
+    return {"cores": c2_sample(c2_states()), "temperature_mc": temperatures()}
+
+
+def c2_checkpoint(label):
+    text = f"SS7E C2 {label}"
+    send_line("@SS7E KMSG " + text)
+    if Path("/dev/pmsg0").exists():
+        Path("/dev/pmsg0").write_text(text + "\n")
+
+
+def c2_verify_wake(cpu, expected):
+    result = out("taskset", "-c", str(cpu), "sha256sum", "/usr/bin/python3", timeout=5)
+    require(result.split()[0] == expected, f"CPU{cpu} checksum mismatch after C2")
+
+
+def c2_window(states, cpus, seconds):
+    before = c2_sample(states)
+    start = time.monotonic()
+    time.sleep(seconds)
+    elapsed = time.monotonic() - start
+    after = c2_sample(states)
+    rows = {}
+    for cpu in cpus:
+        delta = {k: after[cpu][k] - before[cpu][k] for k in ("time", "usage", "rejected")}
+        delta["percent"] = round(delta["time"] / elapsed / 10000, 2)
+        rows[cpu] = delta
+        require(delta["time"] > 0 and delta["usage"] > 0, f"CPU{cpu} no C2 returns: {delta}")
+    return rows
+
+
+def c2_test(mode):
+    states = c2_states()
+    require(all(read(s / "disable") == "1" for s in states), "C2 already enabled")
+    require(shutil.which("taskset"), "Missing taskset")
+    expected = out("sha256sum", "/usr/bin/python3").split()[0]
+    kernel_health(None)
+    result = {"start_mc": temperatures()}
+    keep = False
+    try:
+        if mode == "single":
+            result["cores"] = {}
+            for cpu in (4, 5, 6, 7, 0, 1, 2, 3):
+                c2_checkpoint(f"enter CPU{cpu}")
+                switch = states[cpu] / "disable"
+                switch.write_text("0")
+                row = c2_window(states, [cpu], 3)[cpu]
+                c2_verify_wake(cpu, expected)
+                switch.write_text("1")
+                result["cores"][cpu] = row
+                c2_checkpoint(f"awake CPU{cpu} {row}")
+        else:
+            c2_checkpoint("enter all")
+            for state in states:
+                (state / "disable").write_text("0")
+            result["cores"] = c2_window(states, range(8), 60)
+            for cpu in range(8):
+                c2_verify_wake(cpu, expected)
+            c2_checkpoint("all awake")
+            result["wifi"] = wifi_state(None)
+            result["usb"] = usb_gadget(None)
+            require_ufs()
+        result["end_mc"] = temperatures()
+        require(read("/sys/devices/system/cpu/online") == "0-7", "CPU went offline")
+        kernel_health(None)
+        keep = mode == "enable"
+        result["enabled_until_reboot"] = keep
+        return result
+    finally:
+        if not keep:
+            for state in states:
+                (state / "disable").write_text("1")
+
+
+def c2_disable(_):
+    for state in c2_states():
+        (state / "disable").write_text("1")
+    return c2_status(None)
+
+
 def thermal_policy(_):
     zones = {}
     for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
@@ -983,6 +1083,10 @@ CASES = {
     "boot.sd.prepare": lambda _: fallback_marker(False), "boot.sd.restore": lambda _: fallback_marker(True),
     "boot.sd": sd_boot,
     "cpu.info": cpu_state, "oled.console": display, "debug.pstore": pstore,
+    "cpu.c2-status": c2_status, "cpu.c2-disable": c2_disable,
+    "cpu.c2-single": lambda _: c2_test("single"),
+    "cpu.c2-all": lambda _: c2_test("all"),
+    "cpu.c2-enable": lambda _: c2_test("enable"),
     "cpu.thermal": thermal_load, "cpu.policy": thermal_policy, "wifi.tx-burst": tx_burst,
     "ufs.write": ufs_write, "ufs.trim": trim_state, "sd.write": sd_write, "wifi.boot": wifi_state,
     "wifi.single": lambda a: network_transfers(a, 1),
