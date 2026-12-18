@@ -11,12 +11,14 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/kobject.h>
 #include <linux/mfd/syscon.h>
 #include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 
 #include "pcie-designware.h"
 
@@ -66,6 +68,8 @@ struct exynos8890_pcie {
 	struct clk_bulk_data bus_clocks[NUM_BUS_CLOCKS];
 	unsigned int saved_mux[ARRAY_SIZE(phy_clk_regs)];
 	unsigned int saved_power;
+	struct work_struct link_down_work;
+	bool notify_link_down;
 };
 
 static void update_bits(void __iomem *reg, u32 mask, u32 value)
@@ -164,6 +168,19 @@ static bool exynos8890_link_up(struct dw_pcie *pci)
 	return link_active(readl(host->elbi + ELBI_LINK_STATE));
 }
 
+/*
+ * Like Samsung 4.4 exynos_pcie_work(), notify outside the ISR. The hero2lte
+ * recovery service serializes host rebinds using the existing teardown path.
+ */
+static void exynos8890_link_down_work(struct work_struct *work)
+{
+	struct exynos8890_pcie *host = container_of(work, struct exynos8890_pcie,
+						  link_down_work);
+	static char *env[] = { "SS7E_PCIE_FAULT=link-down", NULL };
+
+	kobject_uevent_env(&host->pci.dev->kobj, KOBJ_CHANGE, env);
+}
+
 static irqreturn_t exynos8890_irq(int irq, void *data)
 {
 	struct exynos8890_pcie *host = data;
@@ -172,11 +189,13 @@ static irqreturn_t exynos8890_irq(int irq, void *data)
 	if (!status)
 		return IRQ_NONE;
 	writel(status, host->elbi + ELBI_IRQ_PULSE);
-	if (status & ELBI_LINK_DOWN)
+	if ((status & ELBI_LINK_DOWN) && READ_ONCE(host->notify_link_down)) {
 		dev_warn_ratelimited(host->pci.dev,
 				     "Wi-Fi PCIe link-down pulse, LTSSM %#x, PM D-state %#x\n",
 				     readl(host->elbi + ELBI_LINK_STATE) & 0x1f,
 				     readl(host->elbi + ELBI_PM_DSTATE));
+		schedule_work(&host->link_down_work);
+	}
 	return IRQ_HANDLED;
 }
 
@@ -218,7 +237,7 @@ static int exynos8890_init(struct dw_pcie_rp *port)
 	ret = devm_request_irq(pci->dev, irq, exynos8890_irq, IRQF_SHARED,
 			       dev_name(pci->dev), host);
 	if (!ret)
-		writel(ELBI_IRQ_MASK, host->elbi + ELBI_IRQ_ENABLE);
+		writel(ELBI_INTX, host->elbi + ELBI_IRQ_ENABLE);
 	return ret;
 }
 
@@ -277,6 +296,7 @@ static int exynos8890_pcie_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	host->pci.dev = dev;
+	INIT_WORK(&host->link_down_work, exynos8890_link_down_work);
 	host->pci.ops = &exynos8890_pcie_ops;
 	host->pci.pp.ops = &exynos8890_host_ops;
 	regs[0] = &host->elbi;
@@ -340,6 +360,10 @@ static int exynos8890_pcie_probe(struct platform_device *pdev)
 	ret = dw_pcie_host_init(&host->pci.pp);
 	if (!ret) {
 		platform_set_drvdata(pdev, host);
+		/* Samsung 4.4 clears stale pulses before enabling Link Down. */
+		writel(ELBI_LINK_DOWN, host->elbi + ELBI_IRQ_PULSE);
+		WRITE_ONCE(host->notify_link_down, true);
+		update_bits(host->elbi + ELBI_IRQ_ENABLE, ELBI_LINK_DOWN, ELBI_LINK_DOWN);
 		return 0;
 	}
 
@@ -362,6 +386,10 @@ static void exynos8890_pcie_remove(struct platform_device *pdev)
 	struct exynos8890_pcie *host = platform_get_drvdata(pdev);
 	unsigned int i;
 
+	WRITE_ONCE(host->notify_link_down, false);
+	update_bits(host->elbi + ELBI_IRQ_ENABLE, ELBI_LINK_DOWN, 0);
+	synchronize_irq(platform_get_irq(pdev, 0));
+	cancel_work_sync(&host->link_down_work);
 	/* Quiesce the endpoint driver before asserting PERST or dropping power. */
 	dw_pcie_host_deinit(&host->pci.pp);
 	writel(0, host->elbi + ELBI_IRQ_ENABLE);

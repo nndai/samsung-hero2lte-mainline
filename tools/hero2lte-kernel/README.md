@@ -144,3 +144,19 @@ matching module directory onto the Debian root, regenerate its indexes with
 before flashing. A Debian microSD fallback can boot using its built-in
 storage and USB drivers. Docker on that root needs its packages and its own
 copy of the matching modules.
+# hero2lte Wi-Fi PCIe event trial
+
+Samsung donor `57af758d` (drivers/pci/host/pci-exynos.c) clears the ELBI
+Link Down pulse at 0x000, enables bit 30 at 0x00c after link training and
+queues work to notify its Wi-Fi driver. The hero2lte host uses the same
+pulse and emits `SS7E_PCIE_FAULT=link-down` from work context.
+The BCM4359 brcmfmac threaded IRQ emits a separate `mailbox` event for
+an all-ones response while the endpoint is running. The driver shutdown
+path still detaches the endpoint before changing reset or power.
+
+Install `wifi-event-watch.py` separately and point the existing recovery unit
+at it. Run one recovery service at a time. The event listener keeps the
+three consecutive config read fallback at one-second intervals by default.
+It uses the existing, bounded whole-host rebind and ignores duplicate
+notifications for 15 seconds after recovery. Lengthen the interval only
+after capturing both event paths on hardware.

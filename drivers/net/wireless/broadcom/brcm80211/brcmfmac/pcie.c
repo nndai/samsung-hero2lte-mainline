@@ -10,6 +10,8 @@
 #include <linux/vmalloc.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/kobject.h>
+#include <linux/of.h>
 #include <linux/bcma/bcma.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
@@ -952,9 +954,15 @@ static irqreturn_t brcmf_pcie_isr_thread(int irq, void *arg)
 	devinfo->in_irq = true;
 	status = brcmf_pcie_read_reg32(devinfo, devinfo->reginfo->mailboxint);
 	if (status == U32_MAX) {
+		static char *env[] = { "SS7E_PCIE_FAULT=mailbox", NULL };
+
 		dev_err_ratelimited(&devinfo->pdev->dev,
 				    "PCIe endpoint mailbox is unavailable\n");
 		devinfo->in_irq = false;
+		if (devinfo->state == BRCMFMAC_PCIE_STATE_UP &&
+		    of_machine_is_compatible("samsung,hero2lte") &&
+		    devinfo->pdev->device == 0x4415)
+			kobject_uevent_env(&devinfo->pdev->dev.kobj, KOBJ_CHANGE, env);
 		return IRQ_NONE;
 	}
 
