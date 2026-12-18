@@ -79,6 +79,8 @@ def verify(dtb):
     check(cells(CHIP, "reg"), [0x66], "I2C")
     check(cells(CHIP, "max77854,irq-gpio")[1:], [6, 1], "IRQ")
     check(get("/muic", "muic,afcmode-tx", "bx"), "46", "AFC TX")
+    args = get("/chosen", "bootargs", "s").split()
+    check([x for x in args if x.startswith("pmic_info=")], ["pmic_info=35"], "USB routing")
     adc = cells("/soc/adc@13620000", "phandle")[0]
     for node in (CHIP, "/battery"):
         check(cells(node, "io-channels")[:4], [adc, 1, adc, 3], node)
