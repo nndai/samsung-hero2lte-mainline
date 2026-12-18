@@ -18,6 +18,10 @@ Ubuntu ARM64 nằm ở thư mục `ss7e-ubuntu2404` trong ext4 USERDATA. BOOT d�
 
 ### Headless và Wi-Fi
 
+Ubuntu bật C2 từng lõi lúc boot bằng `ss7e-c2.service`. Cả tám lõi vẫn
+online và hoạt động khi có tải. Có thể tắt lại bằng
+`sudo systemctl disable --now ss7e-c2.service`.
+
 Rootfs dựng bằng `prepare-rootfs.sh` bật sẵn `ss7e-oled-idle.service`.
 Console OLED hiện log lúc boot. Sau khi dịch vụ lên, OLED giữ khung đen,
 DECON dừng quét và DSIM vào ULPS. Màn hình vẫn giữ nguồn cho đường khôi phục.
