@@ -26,6 +26,7 @@ Dùng trên DTB thử `exynos8890-hero2lte-native-power-c2.dtb`. Cả tám lõi 
 | `cpu.c2-all` | Bật C2 trên cả 8 lõi 60 giây, kiểm từng lõi thức lại, Wi-Fi, USB, UFS và log kernel rồi tắt C2. |
 | `cpu.c2-enable` | Làm cùng phép thử và giữ C2 đến lần reboot nếu đạt. |
 | `cpu.c2-disable` | Tắt C2 trên cả 8 lõi. |
+| `load.combined-no-c2` | Dùng cùng tải CPU, Wi-Fi và UFS như `load.combined` với C2 tạm tắt. Yêu cầu `--disruptive` và C2 đang bật. Khôi phục cấu hình ban đầu và lưu lỗi Wi-Fi mới phát sinh trong lượt thử. |
 
 ## Các ca tự động
 

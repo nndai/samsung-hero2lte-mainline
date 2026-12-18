@@ -767,6 +767,24 @@ def stress(a, external=False):
         return stress_workers(a, name, start, samples, jobs, Path(download), external)
 
 
+def stress_without_c2(a):
+    states = c2_states()
+    original = [read(state / "disable") for state in states]
+    require(all(value == "0" for value in original), "Expected C2 enabled for comparison")
+    before = set(out("dmesg", "--color=never").splitlines())
+    try:
+        for state in states:
+            (state / "disable").write_text("1")
+        return stress(a)
+    finally:
+        for state, value in zip(states, original):
+            (state / "disable").write_text(value)
+        notes.append({"new_wifi_errors": [
+            line for line in out("dmesg", "--color=never").splitlines()
+            if line not in before and re.search(WIFI_FAILURES, line, re.I)
+        ]})
+
+
 def stress_workers(a, name, start, samples, jobs, download, external):
     try:
         run("docker", "run", "-d", "--network", "none", "--log-driver", "none", "--name", name,
@@ -1127,6 +1145,7 @@ CASES = {
     "docker.churn.none": lambda _: churn("none"), "docker.churn.bridge": lambda _: churn("bridge"),
     "docker.pull": image_pull,
     "swap.zram": zram, "load.combined": stress, "load.internet": lambda a: stress(a, external=True),
+    "load.combined-no-c2": stress_without_c2,
     "debug.collect": collect,
     "debug.health": kernel_health, "cpu.dvfs": dvfs_health, "cpu.dvfs-cycle": mngs_cycle,
     "usb.gadget": usb_gadget,

@@ -32,14 +32,16 @@ GROUPS = {
                "load.internet", "debug.health"],
     "physical": ["oled.visual", "wifi.cold", "wifi.ap-cycle", "wifi.pcie-recovery", "boot.sd", "ufs.persistence", "docker.volume.reboot"],
 }
-NETWORK = {"wifi.single", "wifi.parallel", "wifi.ufs", "wifi.tx-burst", "docker.nat", "load.combined"}
+NETWORK = {"wifi.single", "wifi.parallel", "wifi.ufs", "wifi.tx-burst", "docker.nat",
+           "load.combined", "load.combined-no-c2"}
 DOCKER = {"docker.limits", "docker.oom", "docker.volume", "docker.nat",
           "docker.internet", "docker.publish", "load.combined", "docker.churn.none", "docker.churn.bridge",
-          "docker.pull", "docker.volume.prepare", "docker.volume.reboot", "load.internet"}
+          "docker.pull", "docker.volume.prepare", "docker.volume.reboot", "load.internet",
+          "load.combined-no-c2"}
 PHYSICAL = {"oled.visual", "wifi.cold", "wifi.ap-cycle"}
 OPT_IN = {"ufs.persistence.prepare",
           "docker.volume.prepare", "cpu.dvfs-cycle", "cpu.c2-single", "cpu.c2-all",
-          "cpu.c2-enable", "cpu.c2-disable"}
+          "cpu.c2-enable", "cpu.c2-disable", "load.combined-no-c2"}
 AGENT = "/usr/local/lib/ss7e-test/device.py"
 TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -448,7 +450,7 @@ def execute(a, directory, wire):
                         meta["expanded_sha"] = hashlib.sha256(payload).hexdigest()
                     else:
                         meta = fixture.prepare(payload)
-                    streams = 4 if case in ("wifi.parallel", "load.combined") else 1
+                    streams = 4 if case in ("wifi.parallel", "load.combined", "load.combined-no-c2") else 1
                     result = usb.ask(case, meta, 150 + 2 * streams * (a.mib + 1))
             elif case == "cpu.thermal":
                 result = usb.ask(case, timeout=155)
