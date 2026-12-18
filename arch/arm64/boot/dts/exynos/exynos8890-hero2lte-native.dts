@@ -48,6 +48,36 @@
 
 &hsi2c_7 {
 	status = "disabled";
+
+	touchscreen@48 {
+		status = "disabled";
+	};
+};
+
+&gpb1 {
+	/*
+	 * hero2lte_eur_open_08.dts and sec_gps_bcm4753.c drive
+	 * GPS_PWR_EN low when GPS is idle.
+	 */
+	gps-power-hog {
+		gpio-hog;
+		gpios = <1 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "gps-power-off";
+	};
+};
+
+&gpe3 {
+	/*
+	 * Samsung's hero2lte fingerprint DTS uses this active-high
+	 * LDO enable for both VFS7xxx and ET320.
+	 */
+	fingerprint-power-hog {
+		gpio-hog;
+		gpios = <0 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "fingerprint-power-off";
+	};
 };
 
 &usbdrd30_dwc3 {
