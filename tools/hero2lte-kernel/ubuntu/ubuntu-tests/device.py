@@ -209,18 +209,42 @@ def c2_verify_wake(cpu, expected):
 
 
 def c2_window(states, cpus, seconds):
-    before = c2_sample(states)
-    start = time.monotonic()
+    def sample_awake():
+        # A sleeping CPU posts its entire C2 duration on exit. Read on the
+        # measured CPU itself to close that interval at each sample boundary.
+        affinity = os.sched_getaffinity(0)
+        readings = {}
+        try:
+            for cpu in cpus:
+                os.sched_setaffinity(0, {cpu})
+                row = c2_sample([states[cpu]])[0]
+                require(row["disable"] == 0, f"CPU{cpu} C2 disabled")
+                readings[cpu] = (time.monotonic_ns(), row)
+        finally:
+            os.sched_setaffinity(0, affinity)
+        return readings
+
+    before = sample_awake()
     time.sleep(seconds)
-    elapsed = time.monotonic() - start
-    after = c2_sample(states)
+    after = sample_awake()
     rows = {}
     for cpu in cpus:
-        delta = {k: after[cpu][k] - before[cpu][k] for k in ("time", "usage", "rejected")}
-        delta["percent"] = round(delta["time"] / elapsed / 10000, 2)
+        start_ns, initial = before[cpu]
+        end_ns, final = after[cpu]
+        delta = {k: final[k] - initial[k] for k in ("time", "usage", "rejected")}
+        delta["elapsed_us"] = (end_ns - start_ns) // 1000
+        delta["percent"] = round(100 * delta["time"] / delta["elapsed_us"], 2)
         rows[cpu] = delta
+        require(delta["time"] <= delta["elapsed_us"], f"CPU{cpu} invalid C2 time: {delta}")
         require(delta["time"] > 0 and delta["usage"] > 0, f"CPU{cpu} no C2 returns: {delta}")
     return rows
+
+
+def c2_residency(_):
+    states = c2_states()
+    start = temperatures()
+    cores = c2_window(states, range(8), 60)
+    return {"cores": cores, "start_mc": start, "end_mc": temperatures()}
 
 
 def c2_test(mode):
@@ -1088,6 +1112,7 @@ CASES = {
     "boot.sd": sd_boot,
     "cpu.info": cpu_state, "oled.console": display, "debug.pstore": pstore,
     "cpu.c2-status": c2_status, "cpu.c2-disable": c2_disable,
+    "cpu.c2-residency": c2_residency,
     "cpu.c2-single": lambda _: c2_test("single"),
     "cpu.c2-all": lambda _: c2_test("all"),
     "cpu.c2-enable": lambda _: c2_test("enable"),

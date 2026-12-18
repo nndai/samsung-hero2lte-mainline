@@ -21,6 +21,7 @@ Dùng trên DTB thử `exynos8890-hero2lte-native-power-c2.dtb`. Cả tám lõi 
 | Ca | Hành vi |
 | --- | --- |
 | `cpu.c2-status` | Đọc trạng thái, thời gian nghỉ theo µs, số lần vào, số lần bị từ chối và nhiệt độ hai cụm. |
+| `cpu.c2-residency` | Đo 60 giây khi C2 đã bật. Đọc bộ đếm trên chính lõi cần đo để chốt khoảng nghỉ, dùng đồng hồ monotonic của máy, báo lỗi nếu thời gian C2 vượt khoảng đo. |
 | `cpu.c2-single` | Thử CPU4–7 rồi CPU0–3, mỗi lần bật C2 trên một lõi, đợi 3 giây và kiểm SHA-256 bằng chính lõi vừa thức. |
 | `cpu.c2-all` | Bật C2 trên cả 8 lõi 60 giây, kiểm từng lõi thức lại, Wi-Fi, USB, UFS và log kernel rồi tắt C2. |
 | `cpu.c2-enable` | Làm cùng phép thử và giữ C2 đến lần reboot nếu đạt. |
