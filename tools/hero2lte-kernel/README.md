@@ -1,6 +1,6 @@
 # Galaxy S7 edge native kernel
 
-This profile targets the SM-G935F revision 9. It combines the tested RAM map, MMC2, guarded UFS USERDATA access, Mongoose/A53 DVFS and BCM4359 support. The S-Boot wrapper accepts a separate gzip initramfs. The kernel keeps Linux's Spectre reporting, with system suspend and deep idle outside this port.
+This profile targets the SM-G935F revision 9. It includes the tested RAM map, MMC2, guarded UFS USERDATA access, Mongoose/A53 DVFS, BCM4359 and Samsung wired charging. The S-Boot wrapper accepts a separate gzip initramfs. C2 is available on all eight cores and starts disabled.
 
 [Ubuntu 24.04 on UFS](ubuntu/README.md) is the default in the Ubuntu BOOT profile. Debian remains available separately.
 
@@ -26,12 +26,12 @@ From this checkout, with the AArch64 cross-toolchain available:
 tools/hero2lte-kernel/build.sh /path/to/output
 ```
 
-The output contains Image, the hero2lte native DTB and modules under `linux/`. The build records its Git commit in `source-commit`. Use matching modules when changing the root filesystem. Debian's UFS selection and microSD fallback are defined in the initramfs.
+The output contains the Image and C2 DTB under `linux/`, plus the installed module tree under `modules/lib/modules/7.3.0-hero2lte/`. The build records its Git commit in `source-commit`. Use matching modules when changing the root filesystem. Debian's UFS selection and microSD fallback are defined in the initramfs.
 
 ## Assemble and verify an installer
 
 ```sh
-tools/hero2lte-kernel/package.sh /path/to/output BASELINE-BOOT.img BASELINE-SHA256 INITRAMFS.cpio.gz G935FXXU8ETI2
+TWRP_IMAGE=/path/to/recovery.img tools/hero2lte-kernel/package.sh /path/to/output BASELINE-BOOT.img BASELINE-SHA256 INITRAMFS.cpio.gz G935FXXU8ETI2
 ```
 
 Supply a full verified BOOT backup from the supported layout and a separately prepared initramfs. The packaging tool checks the DTBH and header, then verifies the BOOT-only installation and rollback using the project TWRP fixture. The installer checks revision 9, the explicitly selected ETI2 or EVG3 bootloader and its matching DTBH, the expected BOOT hash and the written data. The default profile remains G935FXXU8EVG3 if the last argument is omitted. The fixture validates the installer, while hardware operation requires a device boot.

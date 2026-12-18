@@ -11,11 +11,13 @@ initramfs=$(realpath "${4:?gzip initramfs}")
 bootloader=${5:-G935FXXU8EVG3}
 bundle="$out/bundle"
 support="$here/../hero2lte-ram/support"
-recovery="$repo/../../assets/rom/TWRP_hero2lte-origin-for-kernel4.4.img"
+recovery=$(realpath "${TWRP_IMAGE:-"$repo/../../assets/rom/TWRP_hero2lte-origin-for-kernel4.4.img"}")
+dtb=$(cat "$out/runtime-dtb")
+test "$dtb" = exynos8890-hero2lte-native-power-c2.dtb
 [[ "$(cat "$out/source-commit")" == "$(git -C "$repo" rev-parse HEAD)" ]]
 mkdir -p "$bundle"
 python3 -B "$here/boot-assets.py" extract "$baseline" "$baseline_sha" "$bundle" --bootloader "$bootloader"
-"$here/../hero2lte-ram/shim.sh" "$out" exynos8890-hero2lte-native.dtb > "$out/shim.log"
+"$here/../hero2lte-ram/shim.sh" "$out" "$dtb" > "$out/shim.log"
 cp "$out/linux/arch/arm64/boot/Image" "$out/shim"/shim.{bin,dtb} "$bundle/"
 python3 -B "$here/boot-assets.py" image "$bundle" "$initramfs" "$out/boot-native.img" --bootloader "$bootloader"
 

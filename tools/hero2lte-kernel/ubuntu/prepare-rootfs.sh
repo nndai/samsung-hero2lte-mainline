@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+modules=$(realpath "${1:?usage: prepare-rootfs.sh BUILD_DIR/modules/lib/modules/7.3.0-hero2lte}")
+test "$(basename "$modules")" = 7.3.0-hero2lte
+test -s "$modules/modules.dep"
 test ! -e rootfs
 printf '%s  %s\n' a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2 ubuntu-base.tar.gz | sha256sum -c
 if [ ! -d rootfs ]; then
@@ -29,7 +32,9 @@ ln -s ../ss7e-usb-console.service rootfs/etc/systemd/system/multi-user.target.wa
 ln -s /dev/null rootfs/etc/systemd/system/serial-getty@ttyGS0.service
 ln -s /dev/null rootfs/etc/systemd/system/systemd-networkd-wait-online.service
 install -d rootfs/usr/lib/modules
-cp -a ../thermal70-phy-73/modules/lib/modules/7.3.0-hero2lte-native-docker+ rootfs/usr/lib/modules/
+install -d rootfs/usr/lib/modules/7.3.0-hero2lte
+tar -C "$modules" --exclude=./build --exclude=./source -cf - . |
+    tar -C rootfs/usr/lib/modules/7.3.0-hero2lte -xf -
 ln -s /run/systemd/resolve/resolv.conf rootfs/etc/resolv.conf.tmp
 mv -T rootfs/etc/resolv.conf.tmp rootfs/etc/resolv.conf
 systemctl --root="$PWD/rootfs" enable systemd-networkd systemd-resolved
