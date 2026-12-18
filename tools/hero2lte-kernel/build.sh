@@ -27,6 +27,7 @@ for symbol in ARM64_HERO2LTE_TLBI CPU_FREQ_GOV_USERSPACE CPU_FREQ_THERMAL \
 		exit 1
 	}
 done
+grep -Fxq 'CONFIG_EXYNOS8890_HERO2LTE_IDLE=m' "$out/linux/.config"
 "${kmake[@]}" -j"${JOBS:-8}" Image modules "exynos/$dtb"
 test "$(cat "$out/linux/include/config/kernel.release")" = 7.3.0-hero2lte
 "${kmake[@]}" INSTALL_MOD_PATH="$out/modules" INSTALL_MOD_STRIP=1 modules_install

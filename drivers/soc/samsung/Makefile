@@ -16,3 +16,4 @@ obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
 
 obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
 obj-$(CONFIG_EXYNOS8890_HERO2LTE_PANEL) += hero2lte-panel.o
+obj-$(CONFIG_EXYNOS8890_HERO2LTE_IDLE) += hero2lte-idle/

@@ -42,6 +42,16 @@ config EXYNOS8890_HERO2LTE_PANEL
 	  DSI command-mode path. The existing bootloader framebuffer, panel
 	  timings, clocks and power sequence are retained.
 
+config EXYNOS8890_HERO2LTE_IDLE
+	tristate "Galaxy S7 edge display idle controls"
+	depends on EXYNOS8890_HERO2LTE_PANEL && !EXYNOS8890_DECON_VCLK
+	depends on m
+	help
+	  Allow the SM-G935F console service to pause command-mode refresh
+	  and send display off/on without losing the firmware's panel setup.
+	  Loading this module leaves the display unchanged. Unloading it
+	  restores the normal scanout path.
+
 config EXYNOS_USI
 	tristate "Exynos USI (Universal Serial Interface) driver"
 	default ARCH_EXYNOS && ARM64

@@ -1,0 +1,706 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Command-mode idle for the S-Boot display on SM-G935F.
+ * DECON trigger and line wait from Samsung 4.4 decon_reg_8890.c:
+ * Copyright 2013-2015 Samsung Electronics
+ * Jiun Yu <jiun.yu@samsung.com>
+ * HS clock from Samsung 4.4 decon_8890/dsim_reg_8890.c and regs-dsim.h
+ * Copyright 2013-2015 Samsung Electronics
+ * Jiun Yu <jiun.yu@samsung.com>, Seuni Park <seuni.park@samsung.com>
+ */
+#include <linux/bitfield.h>
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/ioport.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of_address.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <video/mipi_display.h>
+
+#define DECON_CONTROL			0x0000
+#define DECON_ENABLE			(BIT(1) | BIT(0))
+#define DECON_RUN_STATUS		BIT(4)
+#define DECON_RUNNING			(BIT(8) | BIT(4) | BIT(1))
+#define DECON_SHADOW_UPDATE		0x0060
+#define DECON_SHADOW_GLOBAL		BIT(31)
+#define HW_SW_TRIG_CONTROL		0x0070
+#define HW_TRIG_EN			BIT(4)
+#define HW_TRIG_MASK			BIT(5)
+#define DISPIF_LINE_COUNT		0x008c
+#define FRAME_ID			0x02a0
+#define DSIM_PLL_STABLE			BIT(24)
+#define DSIM_DPHY_STATUS		0x0008
+#define DSIM_STATUS_STOP_STATE_CLK	BIT(8)
+#define DSIM_STATUS_ULPS_CLK		BIT(9)
+#define DSIM_STATUS_ULPS_DAT		GENMASK(7, 4)
+#define DSIM_STATUS_TX_READY_HS_CLK	BIT(10)
+#define DSIM_CLKCTRL			0x0010
+#define DSIM_CLKCTRL_TX_REQUEST_HSCLK	BIT(20)
+#define DSIM_ESCMODE			0x001c
+#define DSIM_ESCMODE_ULPS_ENTER		(BIT(3) | BIT(1))
+#define DSIM_ESCMODE_ULPS_EXIT		(BIT(2) | BIT(0))
+#define DSIM_CONFIG			0x0030
+#define DSIM_CONFIG_NONCONTINUOUS_CLOCK_LANE	BIT(31)
+#define DSIM_CONFIG_LANES		GENMASK(4, 0)
+#define DSIM_INTSRC			0x0034
+#define DSIM_PKTHDR			0x003c
+#define DSIM_SFR_CTRL			0x0048
+#define DSIM_SFR_CTRL_STANDBY		BIT(4)
+#define DSIM_FIFOCTRL			0x004c
+#define DSIM_CMD_CONFIG			0x0078
+#define DSIM_HEADER_DONE		BIT(28)
+#define DSIM_HEADER_EMPTY		BIT(10)
+#define DSIM_PACKET_GO_ENABLE		BIT(21)
+
+/* Samsung pwrcal/S5E8890/S5E8890-cmusfr.h and disp0_post(). */
+#define QCH_CTRL_DECON0			0x2010
+#define QCH_CTRL_DSIM0			0x2020
+#define QSTATE_CTRL_DSIM0		0x240c
+#define QSTATE_CTRL_DECON0		0x2438
+#define HWACG_QCH_ENABLE		0x000f1001
+#define HWACG_QCH_DISABLE		0x000f1000
+#define HWACG_QSTATE_CLOCK_ENABLE	0x00000003
+
+enum panel_idle {
+	REFRESH,
+	HOLD_FRAME,
+	DISPLAY_OFF,
+};
+
+/* The handoff driver runs only at probe. It has no runtime writers. */
+static struct platform_device *panel;
+static void __iomem *decon, *dsim;
+static DEFINE_MUTEX(panel_lock);
+static enum panel_idle mode;
+static void __iomem *disp0;
+static bool gated;
+static bool hs_stopped;
+static bool ulps_requested;
+static bool ulps_exit_ack;
+static bool pipeline_stopped;
+
+static int restore_ulps(void);
+
+/* Keep DISP0 powered and leave all secure clocks and shared buses alone.
+ * The handoff owns DECON0 and DSIM0 exclusively. The CMU driver sets
+ * these four fields once at probe, before the module can be loaded.
+ */
+static int disp0_check(bool enabled)
+{
+	u32 qch = enabled ? HWACG_QCH_ENABLE : HWACG_QCH_DISABLE;
+	u32 state = enabled ? HWACG_QSTATE_CLOCK_ENABLE : 0;
+
+	if (!disp0)
+		return -ENODEV;
+	if ((readl(disp0 + QCH_CTRL_DECON0) & HWACG_QCH_ENABLE) != qch ||
+	    (readl(disp0 + QCH_CTRL_DSIM0) & HWACG_QCH_ENABLE) != qch ||
+	    (readl(disp0 + QSTATE_CTRL_DSIM0) & 3) != state ||
+	    (readl(disp0 + QSTATE_CTRL_DECON0) & 3) != state)
+		return -EIO;
+	return 0;
+}
+
+static int disp0_restore(void)
+{
+	int ret;
+
+	if (!gated)
+		return 0;
+	writel(0, disp0 + QSTATE_CTRL_DECON0);
+	writel(0, disp0 + QSTATE_CTRL_DSIM0);
+	writel(HWACG_QCH_DISABLE, disp0 + QCH_CTRL_DSIM0);
+	writel(HWACG_QCH_DISABLE, disp0 + QCH_CTRL_DECON0);
+	ret = disp0_check(false);
+	if (!ret)
+		gated = false;
+	return ret;
+}
+
+static int disp0_enable(void)
+{
+	int ret;
+
+	if (mode == REFRESH)
+		return -EBUSY;
+	ret = disp0_check(gated);
+	if (ret || gated)
+		return ret;
+
+	writel(HWACG_QCH_ENABLE, disp0 + QCH_CTRL_DECON0);
+	writel(HWACG_QCH_ENABLE, disp0 + QCH_CTRL_DSIM0);
+	writel(HWACG_QSTATE_CLOCK_ENABLE, disp0 + QSTATE_CTRL_DSIM0);
+	writel(HWACG_QSTATE_CLOCK_ENABLE, disp0 + QSTATE_CTRL_DECON0);
+	gated = true;
+	ret = disp0_check(true);
+	if (ret)
+		disp0_restore();
+	return ret;
+}
+
+static void decon_reg_set_trigger(bool enable)
+{
+	u32 val = readl(decon + HW_SW_TRIG_CONTROL);
+
+	if (enable)
+		val &= ~HW_TRIG_MASK;
+	else
+		val |= HW_TRIG_MASK;
+	writel(val, decon + HW_SW_TRIG_CONTROL);
+}
+
+/* DECON0/DISPIF0, as in the command-mode path of decon_reg_stop(). */
+static int decon_reg_wait_linecnt_is_zero_timeout(unsigned long timeout)
+{
+	unsigned long delay_time = 100;
+	unsigned long cnt = timeout / delay_time;
+	u32 linecnt;
+
+	do {
+		linecnt = readl(decon + DISPIF_LINE_COUNT) & 0xffff;
+		if (!linecnt)
+			break;
+		cnt--;
+		udelay(delay_time);
+	} while (cnt);
+
+	if (!cnt)
+		return -EBUSY;
+	return 0;
+}
+
+/* S6E3HF4 short-write path from the tested hero2lte-panel.c (4848c8bcf). */
+static int panel_display_enable(bool enable)
+{
+	u32 command, config, value;
+	int ret;
+
+	ret = readl_poll_timeout(dsim + DSIM_FIFOCTRL, value,
+				 value & DSIM_HEADER_EMPTY, 50, 40000);
+	if (ret)
+		return ret;
+
+	config = readl(dsim + DSIM_CMD_CONFIG);
+	writel(config & ~DSIM_PACKET_GO_ENABLE, dsim + DSIM_CMD_CONFIG);
+	writel(DSIM_HEADER_DONE, dsim + DSIM_INTSRC);
+	command = enable ? MIPI_DCS_SET_DISPLAY_ON : MIPI_DCS_SET_DISPLAY_OFF;
+	writel(MIPI_DSI_DCS_SHORT_WRITE | (command << 8), dsim + DSIM_PKTHDR);
+	ret = readl_poll_timeout(dsim + DSIM_INTSRC, value,
+				 value & DSIM_HEADER_DONE, 50, 40000);
+	if (!ret)
+		writel(DSIM_HEADER_DONE, dsim + DSIM_INTSRC);
+	writel(config, dsim + DSIM_CMD_CONFIG);
+	return ret;
+}
+
+static bool panel_running(void)
+{
+	return (readl(decon + DECON_CONTROL) & DECON_RUNNING) == DECON_RUNNING &&
+	       (readl(decon + HW_SW_TRIG_CONTROL) & HW_TRIG_EN) &&
+	       (readl(dsim) & DSIM_PLL_STABLE);
+}
+
+/* dsim_reg_set_hs_clock() and dsim_reg_wait_hs_clk_ready(), DSIM0 only.
+ * Keep standby, byte/escape clocks, PHY and PLL as set by the bootloader.
+ */
+static int dsim_reg_set_hs_clock(bool en)
+{
+	bool noncont = readl(dsim + DSIM_CONFIG) & DSIM_CONFIG_NONCONTINUOUS_CLOCK_LANE;
+	u32 val = readl(dsim + DSIM_CLKCTRL);
+	unsigned int cnt = 1000;
+
+	if (en)
+		val |= DSIM_CLKCTRL_TX_REQUEST_HSCLK;
+	else
+		val &= ~DSIM_CLKCTRL_TX_REQUEST_HSCLK;
+	writel(val, dsim + DSIM_CLKCTRL);
+	if (!!(readl(dsim + DSIM_CLKCTRL) & DSIM_CLKCTRL_TX_REQUEST_HSCLK) != en)
+		return -EIO;
+	if (en && !noncont) {
+		do {
+			val = readl(dsim + DSIM_DPHY_STATUS);
+			cnt--;
+			udelay(10);
+		} while (!(val & DSIM_STATUS_TX_READY_HS_CLK) && cnt);
+		if (!cnt)
+			return -EBUSY;
+	}
+	return 0;
+}
+
+static int restore_hs(void)
+{
+	int ret;
+
+	if (ulps_requested) {
+		ret = restore_ulps();
+		if (ret)
+			return ret;
+	}
+	if (!hs_stopped)
+		return 0;
+	ret = dsim_reg_set_hs_clock(true);
+	if (!ret)
+		hs_stopped = false;
+	return ret;
+}
+
+static int stop_hs(void)
+{
+	u32 val;
+	int ret;
+
+	if (mode != HOLD_FRAME || gated || !panel_running() ||
+	    !(readl(decon + HW_SW_TRIG_CONTROL) & HW_TRIG_MASK) ||
+	    !(readl(dsim + DSIM_FIFOCTRL) & DSIM_HEADER_EMPTY) ||
+	    !(readl(dsim + DSIM_CLKCTRL) & DSIM_CLKCTRL_TX_REQUEST_HSCLK) ||
+	    !(readl(dsim + DSIM_DPHY_STATUS) & DSIM_STATUS_TX_READY_HS_CLK))
+		return -EBUSY;
+	hs_stopped = true;
+	ret = dsim_reg_set_hs_clock(false);
+	if (!ret)
+		ret = readl_poll_timeout(dsim + DSIM_DPHY_STATUS, val,
+					 (val & DSIM_STATUS_STOP_STATE_CLK) &&
+					 !(val & DSIM_STATUS_TX_READY_HS_CLK), 10, 10000);
+	if (ret)
+		return restore_hs() ?: ret;
+	return 0;
+}
+
+/* Samsung Mobile DDI sequence from dsim_reg_set_smddi_ulps().
+ * This stage keeps the DISP0 and PHY power domains on.
+ */
+static void dsim_ulps_request(u32 mask, bool set)
+{
+	u32 val = readl(dsim + DSIM_ESCMODE);
+
+	writel(set ? val | mask : val & ~mask, dsim + DSIM_ESCMODE);
+}
+
+static int dsim_ulps_wait(bool entered)
+{
+	u32 val, mask = DSIM_STATUS_ULPS_DAT | DSIM_STATUS_ULPS_CLK;
+
+	return readl_poll_timeout(dsim + DSIM_DPHY_STATUS, val,
+				  (val & mask) == (entered ? mask : 0), 10, 10000);
+}
+
+static int restore_ulps(void)
+{
+	u32 val;
+	int ret, entry;
+
+	/* dsim_reg_exit_ulps_and_start(): retain the vendor HS/standby
+	 * preamble so the DDI observes the expected lane level.
+	 */
+	dsim_reg_set_hs_clock(true);
+	val = readl(dsim + DSIM_SFR_CTRL);
+	writel(val | DSIM_SFR_CTRL_STANDBY, dsim + DSIM_SFR_CTRL);
+	ret = dsim_reg_set_hs_clock(false);
+	if (ret)
+		return ret;
+	dsim_ulps_request(DSIM_ESCMODE_ULPS_ENTER, true);
+	entry = dsim_ulps_wait(true);
+	dsim_ulps_request(DSIM_ESCMODE_ULPS_EXIT, true);
+	ret = dsim_ulps_wait(false);
+	if (!ret) {
+		udelay(1000);
+		dsim_ulps_request(DSIM_ESCMODE_ULPS_EXIT, false);
+		dsim_ulps_request(DSIM_ESCMODE_ULPS_ENTER, false);
+		ulps_exit_ack = true;
+		ulps_requested = false;
+		return 0;
+	}
+	dsim_ulps_request(DSIM_ESCMODE_ULPS_EXIT | DSIM_ESCMODE_ULPS_ENTER, false);
+	return entry ?: ret;
+}
+
+static int enter_ulps(void)
+{
+	int ret;
+
+	/* Hero2lte S6E3HF4 is a Samsung four-data-lane command-mode panel. */
+	if ((readl(dsim + DSIM_CONFIG) & DSIM_CONFIG_LANES) != DSIM_CONFIG_LANES ||
+	    !(readl(dsim + DSIM_SFR_CTRL) & DSIM_SFR_CTRL_STANDBY) ||
+	    (readl(dsim + DSIM_ESCMODE) & (DSIM_ESCMODE_ULPS_ENTER | DSIM_ESCMODE_ULPS_EXIT)))
+		return -EBUSY;
+	ret = stop_hs();
+	if (ret)
+		return ret;
+	ulps_requested = true;
+	ulps_exit_ack = false;
+	dsim_ulps_request(DSIM_ESCMODE_ULPS_ENTER, true);
+	ret = dsim_ulps_wait(true);
+	dsim_ulps_request(DSIM_ESCMODE_ULPS_ENTER, false);
+	if (ret)
+		return restore_hs() ?: ret;
+	return 0;
+}
+
+static int resume_refresh(void)
+{
+	int ret = 0;
+
+	if (mode == DISPLAY_OFF)
+		ret = panel_display_enable(true);
+	decon_reg_set_trigger(true);
+	if (!ret)
+		mode = REFRESH;
+	return ret;
+}
+
+/* Samsung 4.4 decon_reg_direct_on_off() and global shadow update.
+ * Retain the mode and DSC registers by omitting the software reset.
+ */
+static int set_decon_running(bool enable)
+{
+	u32 val = readl(decon + DECON_CONTROL);
+
+	writel(enable ? val | DECON_ENABLE : val & ~DECON_ENABLE,
+	       decon + DECON_CONTROL);
+	writel(DECON_SHADOW_GLOBAL, decon + DECON_SHADOW_UPDATE);
+	return readl_poll_timeout(decon + DECON_CONTROL, val,
+				  !!(val & DECON_RUN_STATUS) == enable, 10, 20000);
+}
+
+static int set_panel_idle(unsigned int target)
+{
+	int ret;
+
+	if (target > DISPLAY_OFF)
+		return -EINVAL;
+	if (target == mode)
+		return 0;
+	ret = restore_hs();
+	if (ret)
+		return ret;
+	if (pipeline_stopped) {
+		ret = set_decon_running(true);
+		if (ret)
+			return ret;
+		pipeline_stopped = false;
+	}
+	ret = disp0_restore();
+	if (ret)
+		return ret;
+	if (!target)
+		return resume_refresh();
+	if (!panel_running())
+		return -EIO;
+
+	if (mode == REFRESH) {
+		decon_reg_set_trigger(false);
+		ret = decon_reg_wait_linecnt_is_zero_timeout(50000);
+		if (ret) {
+			decon_reg_set_trigger(true);
+			return ret;
+		}
+		mode = HOLD_FRAME;
+	}
+
+	/* Keep the hardware trigger masked until the console needs a frame.
+	 * Resetting DECON here would lose the bootloader's DSC timing.
+	 */
+	if (target != mode) {
+		ret = panel_display_enable(target != DISPLAY_OFF);
+		if (ret) {
+			mode = DISPLAY_OFF;
+			resume_refresh();
+			return ret;
+		}
+		mode = target;
+	}
+	return 0;
+}
+
+static ssize_t panel_idle_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&panel_lock);
+	return sysfs_emit(buf, "%u\n", mode);
+}
+
+static ssize_t panel_idle_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	unsigned int target;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &target);
+	if (ret)
+		return ret;
+	guard(mutex)(&panel_lock);
+	ret = set_panel_idle(target);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(panel_idle);
+
+static ssize_t frame_id_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	guard(mutex)(&panel_lock);
+	return sysfs_emit(buf, "%u\n", readl(decon + FRAME_ID));
+}
+static DEVICE_ATTR_RO(frame_id);
+
+static ssize_t disp0_hwacg_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	int ret;
+
+	guard(mutex)(&panel_lock);
+	ret = disp0_check(gated);
+	return ret ? ret : sysfs_emit(buf, "%u\n", gated);
+}
+
+static ssize_t disp0_hwacg_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+	guard(mutex)(&panel_lock);
+	if (hs_stopped)
+		return -EBUSY;
+	ret = enable ? disp0_enable() : disp0_restore();
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(disp0_hwacg);
+
+static ssize_t dsim_hs_idle_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&panel_lock);
+	return sysfs_emit(buf, "%u\n", hs_stopped);
+}
+
+static ssize_t dsim_hs_idle_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	bool stop;
+	int ret;
+
+	ret = kstrtobool(buf, &stop);
+	if (ret)
+		return ret;
+	guard(mutex)(&panel_lock);
+	if (pipeline_stopped || (ulps_requested && stop))
+		return -EBUSY;
+	if (stop != hs_stopped)
+		ret = stop ? stop_hs() : restore_hs();
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(dsim_hs_idle);
+
+static ssize_t dsim_hs_status_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	u32 status;
+
+	guard(mutex)(&panel_lock);
+	status = readl(dsim + DSIM_DPHY_STATUS);
+	return sysfs_emit(buf, "%u %u %u %u\n",
+			  !!(readl(dsim + DSIM_CLKCTRL) & DSIM_CLKCTRL_TX_REQUEST_HSCLK),
+			  !!(status & DSIM_STATUS_TX_READY_HS_CLK),
+			  !!(status & DSIM_STATUS_STOP_STATE_CLK),
+			  !!(readl(dsim + DSIM_CONFIG) & DSIM_CONFIG_NONCONTINUOUS_CLOCK_LANE));
+}
+static DEVICE_ATTR_RO(dsim_hs_status);
+
+static ssize_t dsim_ulps_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	u32 val;
+
+	guard(mutex)(&panel_lock);
+	val = readl(dsim + DSIM_DPHY_STATUS);
+	return sysfs_emit(buf, "%u %u\n", !!(val & DSIM_STATUS_ULPS_CLK),
+			  (u32)FIELD_GET(DSIM_STATUS_ULPS_DAT, val));
+}
+
+static ssize_t dsim_ulps_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	bool enter;
+	int ret = kstrtobool(buf, &enter);
+
+	if (ret)
+		return ret;
+	guard(mutex)(&panel_lock);
+	if (pipeline_stopped)
+		return -EBUSY;
+	if (enter && !ulps_requested)
+		ret = enter_ulps();
+	else if (!enter && ulps_requested)
+		ret = restore_hs();
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(dsim_ulps);
+
+static ssize_t dsim_ulps_exit_ack_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&panel_lock);
+	return sysfs_emit(buf, "%u\n", ulps_exit_ack);
+}
+static DEVICE_ATTR_RO(dsim_ulps_exit_ack);
+
+static ssize_t pipeline_idle_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&panel_lock);
+	return sysfs_emit(buf, "%u %u\n", pipeline_stopped,
+			  !!(readl(decon + DECON_CONTROL) & DECON_RUN_STATUS));
+}
+
+static ssize_t pipeline_idle_store(struct device *dev, struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	bool stop;
+	int ret = kstrtobool(buf, &stop);
+
+	if (ret)
+		return ret;
+	guard(mutex)(&panel_lock);
+	if (stop == pipeline_stopped)
+		return count;
+	if (!stop) {
+		ret = set_panel_idle(REFRESH);
+		return ret ? ret : count;
+	}
+	/* The console blanks first. Hold that black frame before stopping. */
+	ret = set_panel_idle(HOLD_FRAME);
+	if (ret)
+		return ret;
+	ret = enter_ulps();
+	if (!ret) {
+		pipeline_stopped = true;
+		ret = set_decon_running(false);
+	}
+	if (ret)
+		set_panel_idle(REFRESH);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(pipeline_idle);
+
+/* Capture the active S-Boot DSC mode for a future cold reconstruction.
+ * 4.4 decon.h dsc_read() and regs-decon.h DSC_CONTROL/DSC_PPS offsets.
+ */
+static ssize_t dsc_snapshot_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	static const u16 offsets[] = {
+		0x00, 0x04, 0x08, 0x0c, 0x10, 0x20, 0x24, 0x28,
+		0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40,
+	};
+	unsigned int encoder, i, len = 0;
+
+	guard(mutex)(&panel_lock);
+	if (!panel_running() || ulps_requested || gated)
+		return -EBUSY;
+	for (encoder = 0; encoder < 2; encoder++) {
+		resource_size_t base = 0x13962000 + encoder * SZ_4K;
+		void __iomem *dsc;
+
+		if (!request_mem_region(base, SZ_4K, KBUILD_MODNAME))
+			return -EBUSY;
+		dsc = ioremap(base, SZ_4K);
+		if (!dsc) {
+			release_mem_region(base, SZ_4K);
+			return -ENOMEM;
+		}
+		for (i = 0; i < ARRAY_SIZE(offsets); i++)
+			len += sysfs_emit_at(buf, len, "dsc%u.%02x=%08x\n", encoder,
+					     offsets[i], readl(dsc + offsets[i]));
+		iounmap(dsc);
+		release_mem_region(base, SZ_4K);
+	}
+	return len;
+}
+static DEVICE_ATTR_RO(dsc_snapshot);
+
+static struct attribute *idle_attrs[] = {
+	&dev_attr_panel_idle.attr,
+	&dev_attr_frame_id.attr,
+	&dev_attr_disp0_hwacg.attr,
+	&dev_attr_dsim_hs_idle.attr,
+	&dev_attr_dsim_hs_status.attr,
+	&dev_attr_dsim_ulps.attr,
+	&dev_attr_dsim_ulps_exit_ack.attr,
+	&dev_attr_pipeline_idle.attr,
+	&dev_attr_dsc_snapshot.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(idle);
+
+static void release_panel(void)
+{
+	if (disp0)
+		iounmap(disp0);
+	if (dsim)
+		iounmap(dsim);
+	if (decon)
+		iounmap(decon);
+	put_device(&panel->dev);
+}
+
+static int __init hero_idle_init(void)
+{
+	struct device_node *np;
+	struct resource cmu;
+	struct resource *res;
+	int ret = -ENODEV;
+
+	if (!of_device_is_compatible(of_root, "samsung,hero2lte"))
+		return -ENODEV;
+	np = of_find_compatible_node(NULL, NULL, "samsung,hero2lte-panel-handoff");
+	if (!np)
+		return -ENODEV;
+	panel = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!panel)
+		return -ENODEV;
+	if (!panel->dev.driver || strcmp(dev_driver_string(&panel->dev), "hero2lte-panel"))
+		goto fail;
+	res = platform_get_resource(panel, IORESOURCE_MEM, 0);
+	if (!res || res->start != 0x13960000 || resource_size(res) != 0x1000)
+		goto fail;
+	res = platform_get_resource(panel, IORESOURCE_MEM, 1);
+	if (!res || res->start != 0x13900000 || resource_size(res) != 0x100)
+		goto fail;
+	decon = of_iomap(panel->dev.of_node, 0);
+	dsim = of_iomap(panel->dev.of_node, 1);
+	if (!decon || !dsim || !panel_running() ||
+	    (readl(decon + HW_SW_TRIG_CONTROL) & HW_TRIG_MASK))
+		goto fail;
+	np = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-cmu-disp0");
+	if (np && of_device_is_available(np) &&
+	    !of_address_to_resource(np, 0, &cmu) &&
+	    cmu.start == 0x13ad0000 && resource_size(&cmu) == 0x8000)
+		disp0 = of_iomap(np, 0);
+	of_node_put(np);
+	ret = sysfs_create_groups(&panel->dev.kobj, idle_groups);
+	if (!ret)
+		return 0;
+fail:
+	release_panel();
+	return ret;
+}
+module_init(hero_idle_init);
+
+static void __exit hero_idle_exit(void)
+{
+	sysfs_remove_groups(&panel->dev.kobj, idle_groups);
+	if (set_panel_idle(REFRESH))
+		dev_err(&panel->dev, "Unable to restore panel display\n");
+	release_panel();
+}
+module_exit(hero_idle_exit);
+
+MODULE_DESCRIPTION("SM-G935F command-mode display idle");
+MODULE_LICENSE("GPL");

@@ -19,7 +19,7 @@ printf '#!/bin/sh\nexit 101\n' > rootfs/usr/sbin/policy-rc.d
 chmod 755 rootfs/usr/sbin/policy-rc.d
 chroot rootfs /usr/bin/qemu-aarch64-static /usr/bin/apt-get update
 chroot rootfs /usr/bin/qemu-aarch64-static /usr/bin/env DEBIAN_FRONTEND=noninteractive \
-    apt-get install -y --no-install-recommends systemd-sysv systemd-resolved ca-certificates wpasupplicant iproute2 iw kmod
+    apt-get install -y --no-install-recommends systemd-sysv systemd-resolved ca-certificates wpasupplicant iproute2 iw kmod python3
 chroot rootfs /usr/bin/qemu-aarch64-static /usr/bin/apt-get clean
 unlink rootfs/usr/sbin/policy-rc.d
 unlink rootfs/usr/bin/qemu-aarch64-static
@@ -28,6 +28,8 @@ printf 'ss7e-ubuntu\n' > rootfs/etc/hostname
 printf 'ss7e-ubuntu2404-v1\n' > rootfs/etc/ss7e-root-id
 : > rootfs/etc/machine-id
 install -m 0644 ss7e-usb-console.service rootfs/etc/systemd/system/
+install -m 0644 ss7e-oled-idle.service rootfs/etc/systemd/system/
+install -D -m 0644 ../idle-power/ss7e-oled-idle.py rootfs/usr/local/lib/ss7e-oled-idle.py
 ln -s ../ss7e-usb-console.service rootfs/etc/systemd/system/multi-user.target.wants/
 ln -s /dev/null rootfs/etc/systemd/system/serial-getty@ttyGS0.service
 ln -s /dev/null rootfs/etc/systemd/system/systemd-networkd-wait-online.service
@@ -37,7 +39,7 @@ tar -C "$modules" --exclude=./build --exclude=./source -cf - . |
     tar -C rootfs/usr/lib/modules/7.3.0-hero2lte -xf -
 ln -s /run/systemd/resolve/resolv.conf rootfs/etc/resolv.conf.tmp
 mv -T rootfs/etc/resolv.conf.tmp rootfs/etc/resolv.conf
-systemctl --root="$PWD/rootfs" enable systemd-networkd systemd-resolved
+systemctl --root="$PWD/rootfs" enable systemd-networkd systemd-resolved ss7e-oled-idle
 umount rootfs/proc
 umount rootfs/dev
 trap - EXIT
