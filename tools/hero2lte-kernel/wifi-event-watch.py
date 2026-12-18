@@ -44,12 +44,13 @@ def config_id():
 def recover():
     (DRIVER / "unbind").write_text(HOST + "\n")
     (DRIVER / "bind").write_text(HOST + "\n")
+    ident = b""
     for _ in range(10):
-        if config_id() == PCI_ID:
-            print("PCIe Wi-Fi endpoint present after rebind", flush=True)
-            return
+        ident = config_id()
+        if ident == PCI_ID:
+            break
         time.sleep(1)
-    print("PCIe Wi-Fi endpoint unavailable after rebind", flush=True)
+    print(f"PCIe Wi-Fi config after recovery: {ident.hex() or 'unavailable'}", flush=True)
 
 
 def main():

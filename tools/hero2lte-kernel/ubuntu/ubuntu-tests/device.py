@@ -1023,11 +1023,12 @@ def sd_boot(_):
 def bus_recovery(_):
     wifi = wifi_state(None)
     journal = out("journalctl", "-b", "-u", "ss7e-wifi-recovery", "--no-pager")
-    if "endpoint returned ffff:ffff" not in journal:
+    reasons = re.findall(r"PCIe Wi-Fi recovery \d+/3 due to (\S+)", journal)
+    if not reasons and "endpoint returned ffff:ffff" not in journal:
         raise TestSkip("No endpoint loss on this boot; check AP reconnect separately")
     results = re.findall(r"PCIe Wi-Fi config after recovery: (\S+)", journal)
     require(results and results[-1] == "e4141544", "PCIe did not recover its endpoint")
-    return {"config_reads": results, **wifi}
+    return {"config_reads": results, "event_reasons": reasons, **wifi}
 
 
 def bus_start(_):
