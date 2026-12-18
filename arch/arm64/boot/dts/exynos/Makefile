@@ -29,3 +29,4 @@ dtb-$(CONFIG_ARCH_EXYNOS) += \
 dtb-$(CONFIG_ARCH_EXYNOS) += exynos8890-hero2lte-native.dtb
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-power.dtb
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-power-a53-idle.dtb
+dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-power-c2.dtb

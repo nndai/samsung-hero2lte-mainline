@@ -224,38 +224,38 @@ static void psci_idle_init_cpuhp(void)
 
 static void __iomem *hero2lte_idle_pmu;
 
-static int hero2lte_apollo_suspend(u32 state)
+static int hero2lte_core_suspend(u32 state)
 {
 	u64 mpidr = cpu_logical_map(raw_smp_processor_id());
 	unsigned int core = MPIDR_AFFINITY_LEVEL(mpidr, 0);
+	unsigned int cluster = MPIDR_AFFINITY_LEVEL(mpidr, 1);
 	void __iomem *config;
 	u32 value;
 	int ret;
 
-	if (MPIDR_AFFINITY_LEVEL(mpidr, 1) != 1 || core >= 4)
+	if (cluster >= 2 || core >= 4 || state != 0x10000)
 		return -EINVAL;
 
-	config = hero2lte_idle_pmu + EXYNOS_ARM_CORE_CONFIGURATION(4 + core);
+	/* The M1 cluster is physical cluster 0, despite being CPUs 4-7. */
+	config = hero2lte_idle_pmu + EXYNOS_ARM_CORE_CONFIGURATION(cluster * 4 + core);
 	value = readl(config);
 	writel(value & ~HERO2LTE_CPU_LOCAL_PWR_CFG, config);
 	ret = psci_cpu_suspend_enter(state);
 	if (ret)
-		writel(value, config);
+		writel(readl(config) | HERO2LTE_CPU_LOCAL_PWR_CFG, config);
 
 	return ret;
 }
 
-static __cpuidle int hero2lte_enter_apollo_idle_state(struct cpuidle_device *dev,
-						     struct cpuidle_driver *drv,
-						     int idx)
+static __cpuidle int hero2lte_enter_c2(struct cpuidle_device *dev,
+				      struct cpuidle_driver *drv, int idx)
 {
 	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
 
-	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(hero2lte_apollo_suspend, idx,
-					       state[idx]);
+	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(hero2lte_core_suspend, idx, state[idx]);
 }
 
-static int hero2lte_apollo_idle_init(struct device *dev)
+static int hero2lte_idle_init(struct device *dev)
 {
 	struct device_node *node __free(device_node) = NULL;
 	struct resource res;
@@ -269,7 +269,8 @@ static int hero2lte_apollo_idle_init(struct device *dev)
 
 	of_node_put(node);
 	node = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-pmu");
-	if (!node || of_address_to_resource(node, 0, &res))
+	if (!node || of_address_to_resource(node, 0, &res) ||
+	    resource_size(&res) < EXYNOS_ARM_CORE_CONFIGURATION(7) + sizeof(u32))
 		return -ENODEV;
 
 	hero2lte_idle_pmu = devm_ioremap(dev, res.start, resource_size(&res));
@@ -462,9 +463,7 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 		return ret;
 
 	if (ret) {
-		if (hero2lte_idle_pmu &&
-		    (ret != 1 ||
-		     MPIDR_AFFINITY_LEVEL(cpu_logical_map(cpu), 1) != 1))
+		if (hero2lte_idle_pmu && ret != 1)
 			return -EINVAL;
 
 		ret = psci_cpu_init_idle(dev, drv, cpu, ret);
@@ -473,8 +472,8 @@ static int psci_idle_init_cpu(struct device *dev, int cpu)
 			return ret;
 		}
 		if (hero2lte_idle_pmu) {
-			drv->states[1].enter = hero2lte_enter_apollo_idle_state;
-			/* Enable one A53 at a time from sysfs during validation. */
+			drv->states[1].enter = hero2lte_enter_c2;
+			/* Keep C2 opt-in on both clusters during validation. */
 			drv->states[1].flags |= CPUIDLE_FLAG_OFF;
 		}
 	} else if (!hero2lte_idle_pmu) {
@@ -506,7 +505,7 @@ static int psci_cpuidle_probe(struct platform_device *pdev)
 	struct cpuidle_driver *drv;
 	struct cpuidle_device *dev;
 
-	ret = hero2lte_apollo_idle_init(&pdev->dev);
+	ret = hero2lte_idle_init(&pdev->dev);
 	if (ret)
 		return ret;
 

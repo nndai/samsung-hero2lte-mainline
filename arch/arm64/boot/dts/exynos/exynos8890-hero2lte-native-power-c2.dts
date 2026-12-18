@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "exynos8890-hero2lte-native-power-a53-idle.dts"
+
+&{/cpus/idle-states} {
+	/* Samsung exynos8890.dtsi CPU_SLEEP_NONBOOT, local power-down. */
+	mongoose_c2: mongoose-c2 {
+		compatible = "arm,idle-state";
+		arm,psci-suspend-param = <0x10000>;
+		entry-latency-us = <30>;
+		exit-latency-us = <75>;
+		min-residency-us = <2000>;
+		local-timer-stop;
+	};
+};
+
+&m1_cpu0 {
+	cpu-idle-states = <&mongoose_c2>;
+};
+
+&m1_cpu1 {
+	cpu-idle-states = <&mongoose_c2>;
+};
+
+&m1_cpu2 {
+	cpu-idle-states = <&mongoose_c2>;
+};
+
+&m1_cpu3 {
+	cpu-idle-states = <&mongoose_c2>;
+};
