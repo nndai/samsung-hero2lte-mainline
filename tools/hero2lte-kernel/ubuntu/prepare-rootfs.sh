@@ -29,8 +29,6 @@ printf 'ss7e-ubuntu2404-v1\n' > rootfs/etc/ss7e-root-id
 : > rootfs/etc/machine-id
 install -m 0644 ss7e-usb-console.service rootfs/etc/systemd/system/
 install -m 0644 ss7e-oled-idle.service rootfs/etc/systemd/system/
-install -m 0644 ss7e-c2.service rootfs/etc/systemd/system/
-install -D -m 0755 ss7e-c2 rootfs/usr/local/libexec/ss7e-c2
 install -D -m 0644 ../idle-power/ss7e-oled-idle.py rootfs/usr/local/lib/ss7e-oled-idle.py
 install -D -m 0644 ../wifi-event-watch.py rootfs/usr/local/libexec/ss7e-wifi-event-watch.py
 install -D -m 0644 wifi-event-recovery.conf \
@@ -44,7 +42,7 @@ tar -C "$modules" --exclude=./build --exclude=./source -cf - . |
     tar -C rootfs/usr/lib/modules/7.3.0-hero2lte -xf -
 ln -s /run/systemd/resolve/resolv.conf rootfs/etc/resolv.conf.tmp
 mv -T rootfs/etc/resolv.conf.tmp rootfs/etc/resolv.conf
-systemctl --root="$PWD/rootfs" enable systemd-networkd systemd-resolved ss7e-oled-idle ss7e-c2
+systemctl --root="$PWD/rootfs" enable systemd-networkd systemd-resolved ss7e-oled-idle
 umount rootfs/proc
 umount rootfs/dev
 trap - EXIT
