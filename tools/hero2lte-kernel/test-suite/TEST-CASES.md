@@ -138,3 +138,8 @@ again, and capture boot ID and the journal before testing the next CPU.
 Verify USB, Wi-Fi and UFS still respond. If stable, repeat with all four
 A53s and check temperatures under matching charger, charge state, OLED,
 network and ambient conditions. Keep C2 volatile until qualified.
+
+The opt-in case runs the first per-core check and resets each C2 switch in
+a finally block. Run from the host with the current test agent installed.
+
+    python ss7e.py test cpu.idle-a53 --disruptive --usb-wait 30

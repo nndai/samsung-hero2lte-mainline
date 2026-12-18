@@ -143,6 +143,41 @@ def cpu_state(_):
     return {"mem_kib": ram, "clusters": clusters, "temperature_mc": temperatures()}
 
 
+def a53_idle(_):
+    require(read("/sys/devices/system/cpu/online") == "0-7", "Expected all eight CPUs")
+    cores = [Path(f"/sys/devices/system/cpu/cpu{cpu}/cpuidle") for cpu in range(8)]
+    states = [core / "state1" for core in cores[:4]]
+    for cpu, core in enumerate(cores):
+        expected = {"state0", "state1"} if cpu < 4 else {"state0"}
+        require({p.name for p in core.glob("state*")} == expected and
+                read(core / "state0/name") == "WFI", f"Unexpected CPU{cpu} idle states")
+    require(all(read(state / "name") == "apollo-c2" and read(state / "disable") == "1"
+                for state in states), "Expected default-off A53 C2 trial")
+
+    def counters(state):
+        return {key: int(read(state / key)) for key in ("time", "usage", "rejected")}
+
+    readings = []
+    for cpu, state in enumerate(states):
+        before = counters(state)
+        send_line(f"@SS7E KMSG A53 C2 starting CPU{cpu}")
+        try:
+            (state / "disable").write_text("0")
+            time.sleep(4)
+            run("taskset", "-c", str(cpu), "openssl", "speed", "-seconds", "1", "sha256",
+                timeout=12)
+        finally:
+            (state / "disable").write_text("1")
+        after = counters(state)
+        delta = {key: after[key] - before[key] for key in before}
+        require(delta["time"] > 0 and delta["usage"] > 0,
+                f"CPU{cpu} did not enter and return from C2: {delta}")
+        readings.append(delta)
+        send_line(f"@SS7E KMSG A53 C2 completed CPU{cpu}: {delta}")
+    require(read("/sys/devices/system/cpu/online") == "0-7", "A CPU went offline")
+    return {"c2": readings, "temperature_mc": temperatures()}
+
+
 def temperatures():
     temps = {}
     for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
@@ -961,7 +996,7 @@ CASES = {
     "ufs.persistence.prepare": persistence_prepare, "ufs.persistence": persistence_check,
     "boot.sd.prepare": lambda _: fallback_marker(False), "boot.sd.restore": lambda _: fallback_marker(True),
     "boot.sd": sd_boot,
-    "cpu.info": cpu_state, "oled.console": display, "debug.pstore": pstore,
+    "cpu.info": cpu_state, "cpu.idle-a53": a53_idle, "oled.console": display, "debug.pstore": pstore,
     "cpu.thermal": thermal_load, "cpu.policy": thermal_policy, "wifi.tx-burst": tx_burst,
     "ufs.write": ufs_write, "ufs.trim": trim_state, "sd.write": sd_write, "wifi.boot": wifi_state,
     "wifi.single": lambda a: network_transfers(a, 1),

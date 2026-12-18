@@ -37,7 +37,7 @@ DOCKER = {"docker.limits", "docker.oom", "docker.volume", "docker.nat",
           "docker.pull", "docker.volume.prepare", "docker.volume.reboot", "load.internet"}
 PHYSICAL = {"oled.visual", "wifi.cold", "wifi.ap-cycle"}
 OPT_IN = {"boot.sd.prepare", "boot.sd.restore", "ufs.persistence.prepare",
-          "docker.volume.prepare", "cpu.dvfs-cycle"}
+          "docker.volume.prepare", "cpu.dvfs-cycle", "cpu.idle-a53"}
 AGENT = "/usr/local/lib/ss7e-test/device.py"
 
 
