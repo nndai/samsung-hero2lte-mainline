@@ -579,7 +579,7 @@ def tx_burst(a):
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         sent = sum(pool.map(upload, list(range(8)) * 2))
     after = out("dmesg", "--color=never")
-    pattern = r"invalid (?:TCM|DMA) index|Flowring creation failed|timed out waiting for txstatus"
+    pattern = WIFI_FAILURES
     previous = set(line for line in before.splitlines() if re.search(pattern, line, re.I))
     errors = [line for line in after.splitlines() if line not in previous and re.search(pattern, line, re.I)]
     require(not errors, f"New TX ring warnings: {errors[-2:]}")
@@ -873,12 +873,16 @@ def mngs_cycle(_):
     return {"cycles": 24, "samples": samples}
 
 
+WIFI_FAILURES = (r"invalid (?:TCM|DMA) index|Flowring creation failed|"
+                 r"PCIe endpoint mailbox is unavailable|timed out waiting for txstatus")
+
+
 def kernel_health(_):
     log = out("dmesg", "--color=never")
     serious = [l for l in log.splitlines() if re.search(
-        r"Kernel panic|Internal error: Oops|soft lockup|hard LOCKUP|I/O error|invalid (?:TCM|DMA) index|"
-        r"CPU DVFS fault|Failed to change cpu frequency:|Flowring creation failed|"
-        r"timed out waiting for txstatus|rcu: .*detected stalls", l, re.I)]
+        r"Kernel panic|Internal error: Oops|soft lockup|hard LOCKUP|I/O error|"
+        r"CPU DVFS fault|Failed to change cpu frequency:|rcu: .*detected stalls|"
+        + WIFI_FAILURES, l, re.I)]
     boot = read(BOOT)
     notes.append({"boot_id": boot, "kernel_errors": serious})
     require(not serious, f"Kernel error detected: {serious[-3:]}")

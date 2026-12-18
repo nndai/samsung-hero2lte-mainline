@@ -4,7 +4,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import device
 import ss7e
+
+
+class WifiHealthTests(unittest.TestCase):
+    def test_mailbox_loss_precedes_recovery_tx_timeout(self):
+        log = "[  178.139335] brcmfmac 0000:01:00.0: PCIe endpoint mailbox is unavailable"
+        with (patch.object(device, "out", return_value=log),
+              patch.object(device, "read", return_value="trial-boot"),
+              patch.object(device, "notes", [])):
+            with self.assertRaisesRegex(device.TestFailure, "mailbox is unavailable"):
+                device.kernel_health(None)
 
 
 class UbuntuConsoleTests(unittest.TestCase):
