@@ -1,0 +1,11 @@
+[Unit]
+Description=SS7E container inventory (local only)
+
+[Socket]
+ListenStream=/run/ss7e-docker.sock
+SocketMode=0660
+SocketGroup=ss7e-monitor
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
