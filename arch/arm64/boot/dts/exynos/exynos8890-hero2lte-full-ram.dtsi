@@ -33,8 +33,18 @@
 		no-map;
 	};
 
-	vendor-multimedia@c0000000 {
-		reg = <0 0xc0000000 0x1ec00000>;
+	/*
+	 * Retain the secure video and GPU pools from Samsung 4.4.
+	 * The native image has no users of the reusable crypto and
+	 * nonsecure video firmware pools or the recyclable camera pool.
+	 */
+	vendor-video-fw@c0800000 {
+		reg = <0 0xc0800000 0x400000>;
+		no-map;
+	};
+
+	vendor-video-gpu@c1000000 {
+		reg = <0 0xc1000000 0xf800000>;
 		no-map;
 	};
 
