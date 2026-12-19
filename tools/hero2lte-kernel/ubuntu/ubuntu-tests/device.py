@@ -103,7 +103,23 @@ def root_source():
 
 
 def require_ufs():
-    require(root_source() == UFS + "[/ss7e-ubuntu2404]", "Expected Ubuntu root on verified UFS")
+    source = root_source()
+    if source == UFS + "[/ss7e-ubuntu2404]":
+        return source
+
+    device = Path(os.path.realpath(source)).name
+    sysfs = Path("/sys/class/block") / device
+    require(device.startswith("dm-") and (sysfs / "dm").is_dir(),
+            f"Expected Ubuntu root on UFS, found {source}")
+    require(read(sysfs / "dm/name") == "ss7e--ufs-ubuntu" and
+            read(sysfs / "dm/uuid").startswith("LVM-"),
+            "Unexpected Ubuntu logical volume")
+    require({entry.name for entry in (sysfs / "slaves").iterdir()} == {"sda14", "sda18"},
+            "Ubuntu logical volume must use SYSTEM and USERDATA")
+    for part, label in (("/dev/sda14", "SYSTEM"), (UFS, "USERDATA")):
+        require(out("lsblk", "-dn", "-o", "PARTLABEL", part) == label,
+                f"Unexpected partition label for {part}")
+    return source
 
 
 def identity(_):
@@ -121,7 +137,7 @@ def identity(_):
 
 
 def ubuntu_services(_):
-    require_ufs()
+    root = require_ufs()
     architecture = out("dpkg", "--print-architecture")
     require(architecture == "arm64", f"Unexpected Ubuntu architecture: {architecture}")
     services = {}
@@ -131,7 +147,7 @@ def ubuntu_services(_):
         require(enabled == "enabled" and active == "active", f"{unit}: {enabled}, {active}")
         services[unit] = active
     for path in ("/var/lib/docker", "/var/lib/containerd"):
-        require(out("findmnt", "-rn", "-T", path, "-o", "SOURCE") == UFS + "[/ss7e-ubuntu2404]",
+        require(out("findmnt", "-rn", "-T", path, "-o", "SOURCE") == root,
                 f"{path} is outside the Ubuntu UFS root")
     return {"architecture": architecture, "services": services}
 
@@ -443,10 +459,18 @@ def file_probe(directory, size=4 << 20):
     return size
 
 
+def require_ufs_write_path():
+    root = require_ufs()
+    if root == UFS + "[/ss7e-ubuntu2404]":
+        require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
+    require(out("findmnt", "-rn", "-T", "/var/tmp", "-o", "SOURCE") == root,
+            "Write probe is outside the Ubuntu UFS root")
+    return root
+
+
 def ufs_write(_):
-    require_ufs()
-    require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
-    return {"bytes": file_probe("/var/tmp"), "readback": "sha256"}
+    root = require_ufs_write_path()
+    return {"bytes": file_probe("/var/tmp"), "readback": "sha256", "root": root}
 
 
 def trim_state(_):
@@ -635,8 +659,7 @@ def tx_burst(a):
 
 
 def ufs_download(a):
-    require_ufs()
-    require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
+    require_ufs_write_path()
     result = transfer(a, directory="/var/tmp", expand=True)
     notes.append(result)
     require(result["rc"] == 0 and result["bytes"] == a["size"], "UFS download incomplete")
@@ -775,10 +798,9 @@ def internet_transfer(directory, started):
 
 
 def stress(a, external=False):
-    require_ufs()
+    require_ufs_write_path()
     if external:
         wifi_state(None)
-        require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
         if run("docker", "image", "inspect", CURL_IMAGE, check=False).returncode:
             run("docker", "pull", CURL_IMAGE, timeout=90)
     name = "ss7e-test-" + uuid.uuid4().hex[:12]
