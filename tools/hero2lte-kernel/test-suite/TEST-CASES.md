@@ -25,7 +25,7 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 | hardware | `usb.gadget` | Kiểm UDC đã configured và dịch vụ serial đang active. Ghi mốc dịch vụ bắt đầu theo uptime thiết bị để đối chiếu với log PC |
 | hardware | `boot.clkout` | Có journal từ đầu boot và không gặp lỗi ghép driver exynos-clkout với PMU, từng báo -22 |
 | hardware | `cpu.info` | CPU0–7 online, MemTotal nằm trong dải 3–4 triệu KiB, hai cụm dùng schedutil và đọc được cả hai cảm biến nhiệt |
-| hardware, thermal | `cpu.policy` | Governor step_wise, A53 có 5 bước, M1 có 3 bước, bước cuối ≤70°C, hysteresis 3°C, critical 105°C |
+| hardware, thermal | `cpu.policy` | Governor step_wise, A53 có 5 bước, M1 có 3 bước, nhận bảng 7.3 ban đầu hoặc bảng 70°C, hysteresis 3°C, critical 105°C |
 | hardware | `oled.console` | tty0, framebuffer 1440×2560, font TER16x32, DECON có frame và cấu hình cảm ứng đúng phạm vi |
 | hardware | `debug.pstore` | pmsg, ramoops tối thiểu 16 KiB, pstore đã mount và không có bản ghi panic đang chờ đọc |
 | hardware, thermal, stress | `debug.health` | Kiểm toàn bộ dmesg còn lưu từ khi boot, bắt panic, Oops, lockup, lỗi I/O, DVFS, RCU và chỉ số Wi-Fi TCM/DMA |
@@ -85,7 +85,7 @@ Các lệnh chuẩn bị `ufs.persistence.prepare`, `docker.volume.prepare`, `bo
 
 `wifi.boot` và `wifi.startup` đợi tối đa khoảng 75 giây cho PCIe và DHCP sau khi USB có mặt. Trường `startup_attempts` ghi từng lần chưa sẵn sàng. Chạy `test wifi.startup wifi.first-link wifi.tx-burst debug.health` với tham số LAN để kiểm cả quá trình.
 
-Ca `cpu.thermal` lấy mẫu khoảng 0,5 giây một lần. Mỗi lõi cần bận trung bình tối thiểu 85% trong 60 giây cuối. Ở mỗi mẫu lấy nhiệt độ cao hơn giữa M1 và A53, rồi kiểm phân vị 95 của phút cuối ≤70°C. Đỉnh cả lượt và đỉnh phút cuối được báo riêng để thấy các lần vượt ngắn. Nếu cụm chạm 60°C, ca kiểm yêu cầu có giảm trần xung và tăng lại trong giai đoạn nguội tối đa 30 giây. Chương trình tự dừng tải ở 85°C. Đây là điều kiện dừng của bài thử.
+Ca `cpu.thermal` lấy mẫu khoảng 0,5 giây một lần. Mỗi lõi cần bận trung bình tối thiểu 85% trong 60 giây cuối. Ở mỗi mẫu lấy nhiệt độ cao hơn giữa M1 và A53, rồi tính phân vị 95 của phút cuối. Riêng bảng 70°C yêu cầu phân vị này ≤70°C. Đỉnh cả lượt và đỉnh phút cuối được báo riêng để thấy các lần vượt ngắn. Nếu cụm chạm bậc hạ xung đầu tiên, ca kiểm yêu cầu có giảm trần xung và tăng lại trong giai đoạn nguội tối đa 30 giây. Chương trình tự dừng tải ở 85°C. Đây là điều kiện dừng của bài thử.
 
 `wifi.tx-burst` chỉ xét cảnh báo mới trong lúc gửi. `debug.health` vẫn báo cả lỗi cũ cùng boot. Để thử tạo ring mới, ưu tiên chạy `wifi.tx-burst` ngay sau khi DHCP hoạt động, trước các bài tải khác. Các lượt sau có thể sử dụng lại ring đang mở.
 

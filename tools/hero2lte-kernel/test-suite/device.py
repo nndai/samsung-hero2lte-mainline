@@ -189,6 +189,13 @@ def temperatures():
     return temps
 
 
+# Stock-style 7.3 trips and the earlier 70 C profile.
+CPU_THERMAL_TRIPS = {
+    "apollo-cpu": ((76000, 81000, 86000, 91000, 96000), (60000, 63000, 65000, 67000, 69000)),
+    "mngs-cpu": ((76000, 81000, 86000), (60000, 64000, 68000)),
+}
+
+
 def thermal_policy(_):
     zones = {}
     for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
@@ -207,9 +214,8 @@ def thermal_policy(_):
         trips = zones[name]["trips"]
         passive = [t for t in trips if t["type"] == "passive"]
         levels = [t["mc"] for t in passive]
-        require(len(levels) == (5 if name == "apollo-cpu" else 3) and
-                levels == sorted(set(levels)) and levels[-1] <= 70000,
-                f"{name} cooling steps incompatible with 70 C: {levels}")
+        require(tuple(levels) in CPU_THERMAL_TRIPS[name],
+                f"{name} unexpected cooling steps: {levels}")
         require(all(t["hyst_mc"] == 3000 for t in passive), f"{name} hysteresis")
         require(any(t["type"] == "critical" and t["mc"] == 105000 for t in trips),
                 f"{name} critical trip")
@@ -223,6 +229,9 @@ def cpu_limits():
 
 def thermal_load(_):
     cpu_state(None)
+    zones = thermal_policy(None)
+    first_trip = {name: min(t["mc"] for t in zone["trips"] if t["type"] == "passive")
+                  for name, zone in zones.items()}
     samples = []
     workers = []
     before = cpu_limits()
@@ -269,9 +278,10 @@ def thermal_load(_):
                "recovery": restored}
     notes.append({"thermal_result": summary})
     require(min(busy) >= 85, "Expected sustained load on every core")
-    require(p95 <= 70000, f"Steady p95 exceeded 70 C: {p95} mC")
+    if max(first_trip.values()) == 60000:
+        require(p95 <= 70000, f"Steady p95 exceeded 70 C: {p95} mC")
     for i, cluster in enumerate(("apollo-cpu", "mngs-cpu")):
-        if max(s["mc"][cluster] for s in samples) >= 60000:
+        if max(s["mc"][cluster] for s in samples) >= first_trip[cluster]:
             require(minimum[i] < [1586000, 2288000][i], f"{cluster} failed to throttle")
             require(restored[-1]["max_khz"][i] > minimum[i], f"{cluster} cap did not recover")
     return summary
