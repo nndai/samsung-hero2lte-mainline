@@ -1,0 +1,16 @@
+[Match]
+Name=usb0
+MACAddress=02:53:53:37:45:02
+
+[Network]
+Address=192.168.77.2/30
+ConfigureWithoutCarrier=yes
+DHCPServer=yes
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[DHCPServer]
+PoolOffset=1
+PoolSize=1
+EmitRouter=no
+EmitDNS=no

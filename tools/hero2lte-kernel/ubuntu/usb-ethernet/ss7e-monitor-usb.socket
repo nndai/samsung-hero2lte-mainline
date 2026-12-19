@@ -1,0 +1,12 @@
+[Unit]
+Description=SS7E dashboard HTTPS over USB Ethernet
+
+[Socket]
+ListenStream=192.168.77.2:8443
+BindToDevice=usb0
+FreeBind=yes
+NoDelay=yes
+Backlog=24
+
+[Install]
+WantedBy=sys-subsystem-net-devices-usb0.device
