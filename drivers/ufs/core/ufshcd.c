@@ -3163,7 +3163,15 @@ static bool ufshcd_userdata_command(struct scsi_cmnd *cmd)
 		return false;
 	}
 
-	return lba >= start && lba < end && count && count <= end - lba;
+	if (!count)
+		return false;
+
+	/* Factory GPT SYSTEM is disjoint from USERDATA and starts at LBA 48128. */
+	if (IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM) &&
+	    lba >= 48128 && lba < 1148928)
+		return count <= 1148928 - lba;
+
+	return lba >= start && lba < end && count <= end - lba;
 }
 
 /**

@@ -26,6 +26,14 @@ config SCSI_UFS_HERO2LTE_USERDATA
 	  protected, including when userspace tries to clear read-only.
 	  Leave disabled unless testing this particular partition layout.
 
+config SCSI_UFS_HERO2LTE_SYSTEM
+	bool "Allow guarded writes to the factory hero2lte SYSTEM for LVM"
+	depends on SCSI_UFS_HERO2LTE_USERDATA && BLK_DEV_DM
+	help
+	  Add the exact factory SYSTEM partition to the permitted data writes.
+	  Keep the gaps, partition tables, boot partitions and other LUNs
+	  protected. Enable only in the Ubuntu UFS LVM profile.
+
 config SCSI_UFS_BSG
 	depends on !SCSI_UFS_READ_ONLY
 	bool "Universal Flash Storage BSG device node"
