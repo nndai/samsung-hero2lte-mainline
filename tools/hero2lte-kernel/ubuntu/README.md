@@ -19,13 +19,13 @@ Ubuntu ARM64 nằm ở thư mục `ss7e-ubuntu2404` trong ext4 USERDATA. BOOT d�
 ### Headless và Wi-Fi
 
 Rootfs dựng bằng `prepare-rootfs.sh` bật sẵn `ss7e-oled-idle.service`.
-Console OLED hiện log lúc boot. Sau 60 giây không có log đủ ưu tiên để
-hiện trên console, OLED giữ khung đen, DECON dừng quét và DSIM vào ULPS.
-Trong lúc tắt, dịch vụ chờ sự kiện nút nguồn để khôi phục đường hiển thị.
-Bấm nhanh nút nguồn để xem log. Dịch vụ dùng module `hero2lte-idle` từ
-cùng bản build và giữ systemd-logind khỏi xử lý nút nguồn.
-Chạy ca `oled.headless` sau khi OLED đã tắt để kiểm trạng thái phần cứng.
-Dùng SSH hoặc console USB để đọc `journalctl -k` khi cần.
+Console OLED hiện log lúc boot. Sau khi dịch vụ lên, OLED giữ khung đen,
+DECON dừng quét và DSIM vào ULPS. Màn hình vẫn giữ nguồn cho đường khôi phục.
+Dịch vụ dùng module `hero2lte-idle` từ cùng bản build. Nút nguồn được giữ
+trong chế độ headless để tránh vô tình tắt máy. Dùng SSH hoặc console USB để
+đọc `journalctl -k` hoặc chạy `sudo systemctl disable --now ss7e-oled-idle`
+và khôi phục console. Dùng `sudo systemctl enable --now ss7e-oled-idle`
+để bật lại. Chạy ca `oled.headless` để kiểm trạng thái phần cứng.
 
 Wi-Fi dùng `wpa_supplicant` và `ss7e-wifi-recovery`. Ubuntu dùng
 `wifi-event-watch.py` qua drop-in `event-watch.conf`. Tiến trình chờ sự

@@ -1,5 +1,5 @@
 [Unit]
-Description=Idle the Galaxy S7 edge OLED and wake it on the power key
+Description=Stop the Galaxy S7 edge display pipeline after boot
 Requires=systemd-logind.service
 After=systemd-logind.service
 ConditionPathExists=/dev/tty0
@@ -7,7 +7,7 @@ ConditionPathExists=/dev/tty0
 [Service]
 Type=exec
 ExecStartPre=/usr/sbin/modprobe hero2lte-idle
-ExecStart=/usr/bin/systemd-inhibit --what=handle-power-key --who=ss7e-oled-idle --why=OLED-control /usr/bin/python3 /usr/local/lib/ss7e-oled-idle.py
+ExecStart=/usr/bin/systemd-inhibit --what=handle-power-key --who=ss7e-oled-idle --why=Headless-mode /usr/bin/python3 /usr/local/lib/ss7e-oled-idle.py --headless
 
 [Install]
 WantedBy=multi-user.target
