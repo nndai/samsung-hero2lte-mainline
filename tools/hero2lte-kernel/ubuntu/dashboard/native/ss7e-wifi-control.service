@@ -1,0 +1,14 @@
+[Unit]
+Description=SS7E dashboard Wi-Fi control
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/ss7e-monitor/wifi-control.py
+Restart=on-failure
+RuntimeDirectory=ss7e-wifi-client
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/ss7e
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET

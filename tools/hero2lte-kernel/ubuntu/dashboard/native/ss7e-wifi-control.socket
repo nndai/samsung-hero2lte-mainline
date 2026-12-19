@@ -1,0 +1,11 @@
+[Unit]
+Description=SS7E dashboard Wi-Fi control socket
+
+[Socket]
+ListenStream=/run/ss7e-wifi-control.sock
+SocketMode=0660
+SocketGroup=ss7e-monitor
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

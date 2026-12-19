@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-live/
+dist-native/
+native/*.o
+native/monitor
+native/docker-list
+__pycache__/
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+.env*
+known_hosts
+monitor.txt
+wifi.conf

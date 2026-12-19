@@ -1,0 +1,23 @@
+[Unit]
+Description=SS7E container list broker
+
+[Service]
+Type=simple
+User=ss7e-inventory
+SupplementaryGroups=docker
+WorkingDirectory=/opt/ss7e-monitor/dist-native
+ExecStart=/opt/ss7e-monitor/docker-list
+Nice=10
+CPUAffinity=0 1 2 3
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+TasksMax=6
+MemoryMax=48M

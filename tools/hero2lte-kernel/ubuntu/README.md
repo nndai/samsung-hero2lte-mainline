@@ -57,3 +57,7 @@ Gói `rollback-ufs-to-debian-BOOT-only.zip` chỉ chấp nhận đúng hash BOOT
 - Hash đọc lại BOOT Ubuntu UFS là `eb8f5f0cbd82f923861a84351a0f82f87b07070252fb70a96307248d3e3d1db4`. 13 hash vùng bảo vệ khớp trước và sau khi ghi.
 - Hai bước chuẩn bị kiểm dữ liệu UFS và volume qua reboot đã PASS trong lượt `20261217-233509-80ff2e`. Sau khi tắt hẳn và bật lại, lượt `20261217-234659-7a37d1` xác nhận COM12, Ubuntu trên UFS, Wi-Fi tự kết nối, Docker tự bật, tệp UFS và volume Docker còn đúng dữ liệu. Kiểm log kernel cũng PASS.
 - Lượt `20261217-234727-12ac95` đạt `wifi.cold`, `oled.visual` và `wifi.ap-cycle`. Sau khi tắt và bật điểm phát, S7 edge tự kết nối lại và nhận DHCP trong cùng phiên boot.
+
+## Dashboard
+
+See the [Ubuntu dashboard](dashboard/README.md) for the separate build and install steps.

@@ -1,0 +1,11 @@
+[Unit]
+Description=SS7E monitor HTTPS on Wi-Fi
+
+[Socket]
+ListenStream=0.0.0.0:8443
+BindToDevice=wlp1s0
+NoDelay=true
+Backlog=24
+
+[Install]
+WantedBy=sys-subsystem-net-devices-wlp1s0.device

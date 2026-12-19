@@ -1,0 +1,27 @@
+[Unit]
+Description=SS7E read-only system dashboard
+BindsTo=ss7e-monitor.socket
+After=ss7e-monitor.socket
+
+[Service]
+Type=simple
+NonBlocking=true
+User=ss7e-monitor
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/opt/ss7e-monitor/dist-native
+ExecStart=/opt/ss7e-monitor/monitor
+Nice=10
+CPUAffinity=0 1 2 3
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+TasksMax=6
+MemoryMax=48M
+InaccessiblePaths=-/run/docker.sock
