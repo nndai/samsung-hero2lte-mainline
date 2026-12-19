@@ -35,14 +35,10 @@
 
 	/*
 	 * The native image has no video, GPU or camera users of Samsung's
-	 * vendor-multimedia carveouts (0xc0000000-0xdec00000), so let the
-	 * kernel allocate the whole range.
+	 * vendor-multimedia carveouts (0xc0000000-0xdec00000), and no modem
+	 * driver uses the 136 MiB modem_if pool (0xf0000000-0xf8800000), so
+	 * let the kernel allocate both ranges.
 	 */
-
-	modem@f0000000 {
-		reg = <0 0xf0000000 0x8800000>;
-		no-map;
-	};
 
 	secure-camera@fc000000 {
 		reg = <0 0xfc000000 0x1c00000>;
