@@ -80,10 +80,14 @@ def run():
         blank = bool(fcntl.ioctl(console, TIOCLINUX, bytearray([BLANKED])))
         os.lseek(kmsg.fileno(), 0, os.SEEK_END)
         poll.register(power, selectors.EVENT_READ)
-        poll.register(kmsg, selectors.EVENT_READ)
         deadline = time.monotonic() + TIMEOUT
         try:
-            scanout(blank)
+            if blank:
+                PIPELINE.write_text("1\n")
+            else:
+                PIPELINE.write_text("0\n")
+                scanout(False)
+                poll.register(kmsg, selectors.EVENT_READ)
             while True:
                 timeout = None if blank else max(0, deadline - time.monotonic())
                 for key, _ in poll.select(timeout):
@@ -92,8 +96,11 @@ def run():
                         if any(event[2:] == (1, 116, 1)
                                for event in INPUT_EVENT.iter_unpack(events)):
                             if blank:
+                                PIPELINE.write_text("0\n")
                                 fcntl.ioctl(console, TIOCLINUX, bytes([UNBLANK]))
                                 scanout(False)
+                                os.lseek(kmsg.fileno(), 0, os.SEEK_END)
+                                poll.register(kmsg, selectors.EVENT_READ)
                                 blank = False
                                 print("OLED on: power key", flush=True)
                             deadline = time.monotonic() + TIMEOUT
@@ -108,9 +115,12 @@ def run():
                 if not blank and time.monotonic() >= deadline:
                     blank = True
                     fcntl.ioctl(console, TIOCLINUX, bytes([BLANK]))
-                    scanout(True)
-                    print("OLED off: console idle", flush=True)
+                    time.sleep(.15)
+                    PIPELINE.write_text("1\n")
+                    poll.unregister(kmsg)
+                    print("OLED off: DECON stopped and DSIM in ULPS", flush=True)
         finally:
+            PIPELINE.write_text("0\n")
             if blank:
                 fcntl.ioctl(console, TIOCLINUX, bytes([UNBLANK]))
             scanout(False)
