@@ -81,6 +81,7 @@
 };
 
 &usbdrd30_dwc3 {
+	snps,usb2-gadget-lpm-disable;
 	dr_mode = "peripheral";
 	/delete-property/ usb-role-switch;
 	/delete-property/ role-switch-default-mode;
