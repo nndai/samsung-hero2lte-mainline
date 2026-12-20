@@ -9,12 +9,10 @@
 #include <linux/devfreq.h>
 #include <linux/iopoll.h>
 #include <linux/pm_opp.h>
-#include <dt-bindings/clock/samsung,exynos8890-cmu.h>
+#include <linux/delay.h>
 
 #define INT_LOW		400000000UL
 #define INT_BOOT	528000000UL
-
-#include <linux/delay.h>
 
 /* sysfs frequency is effective BUS0/1 Hz, not Samsung's domain OPP ID. */
 static void __iomem *top;
@@ -25,11 +23,9 @@ module_param(scale_voltage, bool, 0400);
 MODULE_PARM_DESC(scale_voltage, "Apply rev9 ASV L10 after clock verification");
 
 static DEFINE_MUTEX(bus_lock);
-#include "members.h"
 
 static struct clk *mfc_mux, *mfc_parent[2], *source[2][NCLK];
 static bool dirty;
-
 
 static int verify_div(int i, u8 val)
 {
@@ -330,7 +326,7 @@ static struct clk *parent_clk(struct clk *clk, unsigned int index)
 	return hw ? clk_hw_get_clk(hw, NULL) : ERR_PTR(-ENODEV);
 }
 
-static int int_init(void)
+static int prepare_int(void)
 {
 	struct device_node *np __free(device_node) = NULL;
 	struct resource res;
@@ -384,8 +380,5 @@ static int int_init(void)
 	ret = dev_pm_opp_add(bus_dev, INT_BOOT, 825000);
 	if (!ret)
 		ret = dev_pm_opp_add(bus_dev, INT_LOW, scale_voltage ? 725000 : 825000);
-	if (ret)
-		return ret;
-	df = devfreq_add_device(bus_dev, &profile, DEVFREQ_GOV_USERSPACE, NULL);
-	return PTR_ERR_OR_ZERO(df);
+	return ret;
 }

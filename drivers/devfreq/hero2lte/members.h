@@ -105,31 +105,3 @@ static int parse_int(struct ect_view dvfs)
 	}
 	return 0;
 }
-
-static int state_get(char *buf, const struct kernel_param *kp)
-{
-	int i, at;
-	u32 val;
-
-	guard(mutex)(&bus_lock);
-	if (!top || IS_ERR_OR_NULL(pmic))
-		return -ENODEV;
-	if (regmap_read_bypassed(pmic, S2MPS16_REG_LDO8_DVS, &val))
-		return -EIO;
-	at = sysfs_emit(buf, "ldo8=%d dvs=%02x int=%d cam=%d thr=%u delta=%u mfc=%08x\n",
-			regulator_get_voltage(ldo8), val, regulator_get_voltage(buck4),
-			regulator_get_voltage(buck5), asv.thr, asv.delta, readl(top + 0x180));
-	for (i = 0; i < NCLK; i++) {
-		u32 con = readl(top + members[i].con);
-		u32 div = readl(top + members[i].div);
-		u32 stat = readl(top + members[i].con + 0x300);
-
-		at += sysfs_emit_at(buf, at, "%s %08x %08x %08x %lu %u:%u %u:%u\n",
-				    members[i].name, con, stat, div, clk_get_rate(cdiv[i]),
-				    src[0][i], ratio[0][i], src[1][i], ratio[1][i]);
-	}
-	return at;
-}
-
-static const struct kernel_param_ops state_ops = { .get = state_get };
-module_param_cb(int_state, &state_ops, NULL, 0400);
