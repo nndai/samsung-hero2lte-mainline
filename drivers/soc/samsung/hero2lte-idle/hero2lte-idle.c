@@ -39,7 +39,13 @@
 #define DSIM_STATUS_ULPS_CLK		BIT(9)
 #define DSIM_STATUS_ULPS_DAT		GENMASK(7, 4)
 #define DSIM_STATUS_TX_READY_HS_CLK	BIT(10)
+#define DSIM_SWRST			0x000c
+#define DSIM_SWRST_RESET		BIT(0)
 #define DSIM_CLKCTRL			0x0010
+#define DSIM_CLKCTRL_BYTECLK_EN	BIT(17)
+#define DSIM_CLKCTRL_ESCCLK_EN		BIT(16)
+#define DSIM_CLKCTRL_LANE_ESCCLK_EN	GENMASK(12, 8)
+#define DSIM_CLKCTRL_ESC_PRESCALER	GENMASK(15, 0)
 #define DSIM_CLKCTRL_TX_REQUEST_HSCLK	BIT(20)
 #define DSIM_ESCMODE			0x001c
 #define DSIM_ESCMODE_ULPS_ENTER		(BIT(3) | BIT(1))
@@ -48,6 +54,12 @@
 #define DSIM_CONFIG_NONCONTINUOUS_CLOCK_LANE	BIT(31)
 #define DSIM_CONFIG_LANES		GENMASK(4, 0)
 #define DSIM_INTSRC			0x0034
+#define DSIM_INTMSK			0x0038
+#define DSIM_INTMSK_TRANSFER		(BIT(29) | BIT(28) | BIT(24) | BIT(18) | BIT(15))
+#define DSIM_PLLCTRL			0x0094
+#define DSIM_PLLCTRL_PLL_EN		BIT(23)
+#define DSIM_PLL_CTRL1			0x0098
+#define DSIM_PLL_CTRL2			0x009c
 #define DSIM_PKTHDR			0x003c
 #define DSIM_SFR_CTRL			0x0048
 #define DSIM_SFR_CTRL_STANDBY		BIT(4)
@@ -670,6 +682,32 @@ static void __iomem *map_disabled_cmu(const char *compatible,
 	return of_iomap(np, 0);
 }
 
+/* Samsung dsim_reg_stop_and_enter_ulps(), after ULPS is acknowledged. */
+static int dsim_finish_poweroff(void)
+{
+	u32 val;
+
+	writel(readl(dsim + DSIM_SFR_CTRL) & ~DSIM_SFR_CTRL_STANDBY,
+	       dsim + DSIM_SFR_CTRL);
+	writel(readl(dsim + DSIM_CLKCTRL) & ~DSIM_CLKCTRL_TX_REQUEST_HSCLK,
+	       dsim + DSIM_CLKCTRL);
+	writel(readl(dsim + DSIM_CONFIG) & ~DSIM_CONFIG_LANES, dsim + DSIM_CONFIG);
+	udelay(300);
+	writel(readl(dsim + DSIM_CLKCTRL) & ~DSIM_CLKCTRL_LANE_ESCCLK_EN,
+	       dsim + DSIM_CLKCTRL);
+	writel(readl(dsim + DSIM_CLKCTRL) & ~DSIM_CLKCTRL_BYTECLK_EN,
+	       dsim + DSIM_CLKCTRL);
+	writel(0, dsim + DSIM_PLL_CTRL1);
+	writel(0, dsim + DSIM_PLL_CTRL2);
+	val = readl(dsim + DSIM_CLKCTRL);
+	val &= ~(DSIM_CLKCTRL_ESCCLK_EN | DSIM_CLKCTRL_ESC_PRESCALER);
+	writel(val | 0xff, dsim + DSIM_CLKCTRL);
+	writel(readl(dsim + DSIM_PLLCTRL) & ~DSIM_PLLCTRL_PLL_EN, dsim + DSIM_PLLCTRL);
+	writel(readl(dsim + DSIM_SWRST) | DSIM_SWRST_RESET, dsim + DSIM_SWRST);
+	return readl_poll_timeout(dsim + DSIM_SWRST, val,
+				  !(val & DSIM_SWRST_RESET), 10, 10000);
+}
+
 static int __init hero_display_poweroff(void)
 {
 	struct device_node *np __free(device_node) =
@@ -710,6 +748,7 @@ static int __init hero_display_poweroff(void)
 	if (ret)
 		goto out;
 	msleep(120);
+	writel(readl(dsim + DSIM_INTMSK) | DSIM_INTMSK_TRANSFER, dsim + DSIM_INTMSK);
 	ret = enter_ulps();
 	if (ret)
 		goto out;
@@ -718,15 +757,25 @@ static int __init hero_display_poweroff(void)
 		goto out;
 	pr_info("hero2lte-disp: panel asleep, DSIM in ULPS, DECON stopped\n");
 
+	ret = dsim_finish_poweroff();
+	if (ret) {
+		pr_err("hero2lte-disp: DSIM software reset timed out\n");
+		goto out;
+	}
+
 	/* Samsung exynos8890.dtsi makes DISP1 a child of DISP0. */
 	ret = disp_power_off(cmu1, pmu + 0x41a0, disp1_prev, ARRAY_SIZE(disp1_prev));
-	if (ret)
-		goto out;
+	if (ret) {
+		pr_err("hero2lte-disp: DISP1 power-off failed (%d)\n", ret);
+		goto read_state;
+	}
 	ret = disp_power_off(cmu0, pmu + 0x4080, disp0_prev, ARRAY_SIZE(disp0_prev));
-	if (!ret)
-		pr_info("hero2lte-disp: DISP1=%#x/%#x DISP0=%#x/%#x\n",
-			readl(pmu + 0x41a0) & 0xf, readl(pmu + 0x41a4) & 0xf,
-			readl(pmu + 0x4080) & 0xf, readl(pmu + 0x4084) & 0xf);
+	if (ret)
+		pr_err("hero2lte-disp: DISP0 power-off failed (%d)\n", ret);
+read_state:
+	pr_info("hero2lte-disp: DISP1=%#x/%#x DISP0=%#x/%#x\n",
+		readl(pmu + 0x41a0) & 0xf, readl(pmu + 0x41a4) & 0xf,
+		readl(pmu + 0x4080) & 0xf, readl(pmu + 0x4084) & 0xf);
 out:
 	if (ret)
 		pr_err("hero2lte-disp: shutdown failed (%d)\n", ret);
