@@ -42,7 +42,7 @@ def main():
 
     markers = (
         "hero2lte-disp: panel asleep, DSIM in ULPS, DECON stopped",
-        "hero2lte-disp: DISP1=0/0 DISP0=0/0",
+        "hero2lte-disp: DISP1=0x0/0x0 DISP0=0x0/0x0",
     )
     if not all(marker in values["boot_log"] for marker in markers):
         raise SystemExit(f"Complete display power-off was not confirmed. See {args.log}")
