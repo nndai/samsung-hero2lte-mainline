@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Read-only SM-G935F MIF regression. Use with hero_bus loaded."""
+import argparse
 import collections
 import itertools
 import json
+import os
 import re
+import time
 from pathlib import Path
 
 params = Path('/sys/module/hero_bus/parameters')
@@ -56,7 +59,48 @@ def fields(line):
     return dict(pair.split('=') for pair in line.split())
 
 
+def snapshot():
+    lines = (params / 'mif_votes').read_text().splitlines()
+    counts = {k: int(v) for k, v in fields(lines[0]).items()}
+    dwell = {int(k): int(v) for k, v in (line.split() for line in lines[1:])}
+    require(counts['invalid'] == 0 and set(dwell) == set(opps), counts)
+    require(sum(dwell.values()) == counts['ns'], dwell)
+    return counts, dwell
+
+
+def delta(a, b):
+    counters = {k: b[0][k] - v for k, v in a[0].items()}
+    times = {k: b[1][k] - v for k, v in a[1].items()}
+    require(min(times.values()) >= 0 and sum(times.values()) == counters['ns'], times)
+    return dict(counters=counters, floor_ms={k: round(v / 1e6, 2) for k, v in times.items()})
+
+
+def observe(seconds):
+    start = snapshot()
+    time.sleep(seconds)
+    idle = snapshot()
+    original = os.sched_getaffinity(0)
+    try:
+        for core in (0, 4):
+            os.sched_setaffinity(0, {core})
+            end = time.monotonic() + 0.4
+            while time.monotonic() < end:
+                sum(range(10000))
+            time.sleep(.5)
+    finally:
+        os.sched_setaffinity(0, original)
+    trial = delta(idle, snapshot())
+    for key in ('little_up', 'little_down', 'big_up', 'big_down', 'changes'):
+        require(trial['counters'][key] > 0, trial)
+    return dict(idle=delta(start, idle), bursts=trial)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--observe', type=int, default=0,
+                        help='observe CPU floors for 1..120 s then briefly exercise each cluster')
+    opts = parser.parse_args()
+    require(0 <= opts.observe <= 120, opts.observe)
     before = state()
     floors = minlocks()
     report = (params / 'mif_replay').read_text().splitlines()
@@ -82,8 +126,9 @@ def main():
         if dst <= 468000:
             switch = mif[8] + 56250
         require(int(r['switch_uv']) == switch, row)
+    votes = observe(opts.observe) if opts.observe else None
     require(before == state(), 'live clock or voltage changed')
-    print(json.dumps(dict(boot=before['boot'], pll=before['pll'], floor_pairs=floors,
+    print(json.dumps(dict(boot=before['boot'], pll=before['pll'], floor_pairs=floors, votes=votes,
                           replay=report, plan=plan, voltages=volts, result='PASS')))
 
 

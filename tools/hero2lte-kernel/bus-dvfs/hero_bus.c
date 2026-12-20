@@ -197,6 +197,9 @@ static const struct kernel_param_ops policy_ops = {
 };
 module_param_cb(policy, &policy_ops, NULL, 0400);
 
+#include "mif.h"
+#include "mif-votes.h"
+
 static int __init hero_bus_init(void)
 {
 	int ret;
@@ -208,6 +211,8 @@ static int __init hero_bus_init(void)
 		df = devfreq_add_device(bus_dev, &profile, DEVFREQ_GOV_USERSPACE, NULL);
 		ret = PTR_ERR_OR_ZERO(df);
 	}
+	if (!ret)
+		ret = mif_vote_start();
 	if (ret) {
 		int_cleanup();
 		kvfree(blob);
@@ -219,12 +224,11 @@ module_init(hero_bus_init);
 
 static void __exit hero_bus_exit(void)
 {
+	cpufreq_unregister_notifier(&mif_votes_nb, CPUFREQ_TRANSITION_NOTIFIER);
 	int_cleanup();
 	kvfree(blob);
 }
 module_exit(hero_bus_exit);
-
-#include "mif.h"
 
 MODULE_DESCRIPTION("SM-G935F INT devfreq and ECT memory policy preflight");
 MODULE_LICENSE("GPL");
