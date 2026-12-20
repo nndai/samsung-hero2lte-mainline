@@ -20,6 +20,9 @@
 #define DEVFREQ_MIF_CMOS_FREQ		468000
 #define SWITCH_CMOS_VOLT_OFFSET		56250
 
+/* 4.4 exynos8890.dtsi active UFS/USB/PCIe floor, in domain kHz. */
+#define FSYS_INT_FLOOR			255000U
+
 static const u32 int_min_table[] = {
 	400000, 336000, 336000, 255000, 255000, 200000,
 	200000, 200000, 200000, 200000, 200000, 200000,
@@ -39,7 +42,8 @@ struct ect_view {
 };
 
 static void *blob;
-static struct ect_view little, big, rates, transitions;
+static struct ect_view little, big, rates, transitions, timing_data;
+static const char *mif_labels[36];
 static u32 selected_rows, pscdc_rows;
 
 static bool take(struct ect_view *v, size_t n)
@@ -105,10 +109,12 @@ static int check_mif(struct ect_view dvfs)
 	    !take(&v, 16) || !word(&v, &num) || !word(&v, &levels) ||
 	    num != 36 || levels != ARRAY_SIZE(mif_levels))
 		return -EINVAL;
-	for (i = 0; i < num; i++)
+	for (i = 0; i < num; i++) {
 		if (!name(&v, &clk) || (!i && strcmp(clk, "MIF_PLL")) ||
 		    (i == num - 1 && strcmp(clk, "BUS3_PLL")))
 			return -EINVAL;
+		mif_labels[i] = clk;
+	}
 	for (i = 0; i < levels; i++)
 		if (!word(&v, &rate) || !word(&v, &enabled) ||
 		    rate != mif_levels[i] || (i <= 9 && !enabled))
@@ -138,6 +144,7 @@ static int select_timing(struct ect_view table, u32 query_key)
 		    selected_rows < ARRAY_SIZE(mif_levels) + 2 ||
 		    selected_rows > table.size / (cols * 4))
 			return -EINVAL;
+		timing_data = table;
 		return 0;
 	}
 	return -ENOENT;
@@ -207,6 +214,32 @@ static int exynos8890_devfreq_mif_get_switch_freq(u32 cur_freq, u32 new_freq,
 	return 0;
 }
 
+/* Report every lock pair for comparison with the available cpufreq OPPs.
+ * Unlisted frequencies in the Samsung parser contribute no request.
+ */
+static int minlock_get(char *buf, const struct kernel_param *kp)
+{
+	struct ect_view tables[] = { little, big };
+	u32 cluster, count, freq, floor;
+	int at = 0;
+
+	for (cluster = 0; cluster < ARRAY_SIZE(tables); cluster++) {
+		struct ect_view v = tables[cluster];
+
+		if (!word(&v, &count) || !count || count > 64)
+			return -EINVAL;
+		while (count--) {
+			if (!word(&v, &freq) || !word(&v, &floor))
+				return -EINVAL;
+			at += sysfs_emit_at(buf, at, "%u %u %u\n", cluster, freq, floor);
+		}
+	}
+	return at;
+}
+
+static const struct kernel_param_ops minlock_ops = { .get = minlock_get };
+module_param_cb(minlock, &minlock_ops, NULL, 0400);
+
 static int policy_get(char *buf, const struct kernel_param *kp)
 {
 	u32 a53 = cpufreq_quick_get(0), m1 = cpufreq_quick_get(4);
@@ -222,8 +255,9 @@ static int policy_get(char *buf, const struct kernel_param *kp)
 		if (floor != mif_levels[i])
 			continue;
 		exynos8890_devfreq_mif_get_switch_freq(mif_levels[0], floor, &hop);
-		return sysfs_emit(buf, "a53=%u m1=%u mif_floor=%u int_floor=%u hop=%u timing=%u pscdc=%u\n",
-				  a53, m1, floor, int_min_table[i], hop, selected_rows, pscdc_rows);
+		return sysfs_emit(buf, "a53=%u m1=%u mif_floor=%u int_from_mif=%u int_floor=%u hop=%u timing=%u pscdc=%u\n",
+				  a53, m1, floor, int_min_table[i],
+				  max(int_min_table[i], FSYS_INT_FLOOR), hop, selected_rows, pscdc_rows);
 	}
 	return -ERANGE;
 }
@@ -344,6 +378,8 @@ static void __exit hero_bus_exit(void)
 	kvfree(blob);
 }
 module_exit(hero_bus_exit);
+
+#include "mif.h"
 
 MODULE_DESCRIPTION("SM-G935F INT devfreq and ECT memory policy preflight");
 MODULE_LICENSE("GPL");
