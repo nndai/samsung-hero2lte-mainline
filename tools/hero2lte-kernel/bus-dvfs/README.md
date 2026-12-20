@@ -36,6 +36,31 @@ recorded 159 floor changes while idle and zero invalid lookups. These are
 CPU minimum requests. Memory traffic and other clients can require a
 higher point. The observer leaves all four hardware MIF PLLs at 3588 MHz.
 
+## RAM bandwidth and INT boot regression
+
+Build the benchmark once and use the same binary on both boots.
+
+```sh
+aarch64-linux-gnu-gcc -O3 -Wall -Wextra -Werror -static ram-bandwidth.c -o ram-bandwidth
+sudo python3 -I test_int_boot.py before ./ram-bandwidth > before.json
+sudo python3 -I test_int_boot.py after ./ram-bandwidth > after.json
+```
+
+Run the first invocation on the baseline and the second after flashing. Keep
+external power, Wi-Fi and the CPU governor settings the same. Debugfs must
+be mounted. Each stage runs five trials on CPU0 (A53) and five on CPU4 (M1).
+The benchmark touches 128 MiB per buffer and reports MiB/s. Read and write
+count the buffer bytes. Copy counts the payload bytes once. The benchmark
+checks the resulting data and performs no filesystem writes during timing.
+Compare medians and check the thermal samples and CPU frequency limits.
+With schedutil, normal clock changes and background activity can still
+affect the result.
+
+The post-flash test waits for 400 MHz, verifies both INT voltages, FSYS
+and all four MIF clocks, and checks PM QoS raise and release. It also
+verifies a read from UFS and a Wi-Fi carrier. The result includes the
+boot ID, kernel version and benchmark SHA-256.
+
 ## INT on hardware
 
 `hero-int` uses the userspace devfreq governor. Inserting the module validates
