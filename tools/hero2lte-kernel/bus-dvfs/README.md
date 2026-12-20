@@ -4,6 +4,38 @@ This external module targets the tested Exynos8890 rev9, ASV version 8 and the
 7.3.0-hero2lte build. Nothing installs at boot. The reference is the Samsung
 4.4 tree at `57af758d`. These tests keep the stock boot image and UFS root.
 
+## In-tree INT driver
+
+The native configuration enables `CONFIG_EXYNOS8890_HERO2LTE_INT`. This
+driver uses the same validated clock and regulator sequence as the lab
+module. The powersave governor chooses L10 following Samsung's 40-second boot
+PM QoS hold. A PM QoS minimum at 528 MHz raises the domain to L0. The driver
+has no utilization sampling because this port has no validated INT event
+counter. During suspend preparation and reboot it requests L0.
+
+Use `hero_int.enabled=0` to leave the domain at its boot settings or
+`hero_int.scale_voltage=0` to retain the boot voltage. The built-in driver
+and the lab module use the same hardware. Use either one per boot.
+
+On the test phone, `test_int_auto.py` checked the initial 528 MHz rate,
+the automatic 400 MHz rate, a 528 MHz minimum vote, vote removal and module
+unload. All stages kept FSYS at 200 MHz and MIF at 1794 MHz. Wi-Fi stayed
+associated, the test read 4096 bytes from UFS, and the boot ID stayed the
+same. The three 15-second intervals measured INT at 343.75, 128.39 and
+330.00 mW. The built-in Image requires its own boot verification.
+
+## MIF CPU vote observation
+
+The lab module follows Samsung `exynos-mp-cpufreq.c` ordering. It raises a
+cluster's simulated minimum request before a CPU increase and lowers it
+after a CPU decrease. It takes the higher of the two requests with the
+421 MHz device floor. Run `test_mif.py --observe 30` to record 30 seconds
+at idle and short bursts on each cluster. In the hardware run the CPU floor
+was 421 MHz for 25.53 of 30 seconds and 1794 MHz for 2.16 seconds. The test
+recorded 159 floor changes while idle and zero invalid lookups. These are
+CPU minimum requests. Memory traffic and other clients can require a
+higher point. The observer leaves all four hardware MIF PLLs at 3588 MHz.
+
 ## INT on hardware
 
 `hero-int` uses the userspace devfreq governor. Inserting the module validates
