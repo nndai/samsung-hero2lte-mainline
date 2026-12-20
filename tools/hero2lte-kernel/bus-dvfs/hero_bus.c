@@ -91,6 +91,7 @@ static int lookup(struct ect_view v, bool top, const char *key, struct ect_view 
 	return -ENOENT;
 }
 
+#include "asv.h"
 #include "int.h"
 
 static int check_mif(struct ect_view dvfs)
@@ -154,7 +155,7 @@ static int parse_ect(u32 calibration)
 	if (size > ECT_SIZE || size < 16)
 		return -EINVAL;
 	root.size = size;
-	if (lookup(root, true, "DVFS", &dvfs) || check_mif(dvfs) || check_int(dvfs))
+	if (lookup(root, true, "DVFS", &dvfs) || check_mif(dvfs) || parse_int(dvfs))
 		return -EPROTO;
 	if (lookup(root, true, "GEN", &gen) || lookup(gen, false, "PSCDC", &pscdc) ||
 	    !word(&pscdc, &cols) || !word(&pscdc, &pscdc_rows) ||
@@ -167,6 +168,7 @@ static int parse_ect(u32 calibration)
 	    lookup(minlock, false, "dvfs_little", &little) ||
 	    lookup(minlock, false, "dvfs_big", &big))
 		return -ENOENT;
+	asv.error = read_asv(root, calibration);
 	return 0;
 }
 
