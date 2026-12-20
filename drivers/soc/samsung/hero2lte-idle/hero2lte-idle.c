@@ -20,6 +20,8 @@
 #include <linux/platform_device.h>
 #include <video/mipi_display.h>
 
+#include "disp-poweroff.h"
+
 #define DECON_CONTROL			0x0000
 #define DECON_ENABLE			(BIT(1) | BIT(0))
 #define DECON_RUN_STATUS		BIT(4)
@@ -172,9 +174,9 @@ static int decon_reg_wait_linecnt_is_zero_timeout(unsigned long timeout)
 }
 
 /* S6E3HF4 short-write path from the tested hero2lte-panel.c (4848c8bcf). */
-static int panel_display_enable(bool enable)
+static int panel_dcs_short_write(u8 command)
 {
-	u32 command, config, value;
+	u32 config, value;
 	int ret;
 
 	ret = readl_poll_timeout(dsim + DSIM_FIFOCTRL, value,
@@ -185,7 +187,6 @@ static int panel_display_enable(bool enable)
 	config = readl(dsim + DSIM_CMD_CONFIG);
 	writel(config & ~DSIM_PACKET_GO_ENABLE, dsim + DSIM_CMD_CONFIG);
 	writel(DSIM_HEADER_DONE, dsim + DSIM_INTSRC);
-	command = enable ? MIPI_DCS_SET_DISPLAY_ON : MIPI_DCS_SET_DISPLAY_OFF;
 	writel(MIPI_DSI_DCS_SHORT_WRITE | (command << 8), dsim + DSIM_PKTHDR);
 	ret = readl_poll_timeout(dsim + DSIM_INTSRC, value,
 				 value & DSIM_HEADER_DONE, 50, 40000);
@@ -193,6 +194,12 @@ static int panel_display_enable(bool enable)
 		writel(DSIM_HEADER_DONE, dsim + DSIM_INTSRC);
 	writel(config, dsim + DSIM_CMD_CONFIG);
 	return ret;
+}
+
+static int panel_display_enable(bool enable)
+{
+	return panel_dcs_short_write(enable ? MIPI_DCS_SET_DISPLAY_ON :
+					    MIPI_DCS_SET_DISPLAY_OFF);
 }
 
 static bool panel_running(void)
@@ -649,6 +656,93 @@ static void release_panel(void)
 	put_device(&panel->dev);
 }
 
+static void __iomem *map_disabled_cmu(const char *compatible,
+				      resource_size_t base)
+{
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, compatible);
+	struct resource res;
+
+	if (!np || of_device_is_available(np) ||
+	    of_address_to_resource(np, 0, &res) || res.start != base ||
+	    resource_size(&res) != 0x8000)
+		return NULL;
+	return of_iomap(np, 0);
+}
+
+static int __init hero_display_poweroff(void)
+{
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "samsung,hero2lte-panel-handoff");
+	struct device_node *fb __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "simple-framebuffer");
+	void __iomem *pmu = NULL, *cmu0 = NULL, *cmu1 = NULL;
+	int ret = -ENODEV;
+
+	if (!np || of_device_is_available(np) || (fb && of_device_is_available(fb)))
+		return -EBUSY;
+
+	cmu0 = map_disabled_cmu("samsung,exynos8890-cmu-disp0", 0x13ad0000);
+	cmu1 = map_disabled_cmu("samsung,exynos8890-cmu-disp1", 0x13f00000);
+	pmu = ioremap(0x105c0000, 0x5000);
+	decon = of_iomap(np, 0);
+	dsim = of_iomap(np, 1);
+	if (!cmu0 || !cmu1 || !pmu || !decon || !dsim)
+		goto out;
+
+	if ((readl(pmu + 0x4084) & 0xf) != 0xf || !panel_running()) {
+		ret = -EIO;
+		goto out;
+	}
+
+	decon_reg_set_trigger(false);
+	ret = decon_reg_wait_linecnt_is_zero_timeout(50000);
+	if (ret)
+		goto out;
+
+	mode = HOLD_FRAME;
+
+	/* Normal-mode exit callback in Samsung's S6E3HF4 panel driver. */
+	ret = panel_display_enable(false);
+	if (ret)
+		goto out;
+	ret = panel_dcs_short_write(MIPI_DCS_ENTER_SLEEP_MODE);
+	if (ret)
+		goto out;
+	msleep(120);
+	ret = enter_ulps();
+	if (ret)
+		goto out;
+	ret = set_decon_running(false);
+	if (ret)
+		goto out;
+	pr_info("hero2lte-disp: panel asleep, DSIM in ULPS, DECON stopped\n");
+
+	/* Samsung exynos8890.dtsi makes DISP1 a child of DISP0. */
+	ret = disp_power_off(cmu1, pmu + 0x41a0, disp1_prev, ARRAY_SIZE(disp1_prev));
+	if (ret)
+		goto out;
+	ret = disp_power_off(cmu0, pmu + 0x4080, disp0_prev, ARRAY_SIZE(disp0_prev));
+	if (!ret)
+		pr_info("hero2lte-disp: DISP1=%#x/%#x DISP0=%#x/%#x\n",
+			readl(pmu + 0x41a0) & 0xf, readl(pmu + 0x41a4) & 0xf,
+			readl(pmu + 0x4080) & 0xf, readl(pmu + 0x4084) & 0xf);
+out:
+	if (ret)
+		pr_err("hero2lte-disp: shutdown failed (%d)\n", ret);
+	if (dsim)
+		iounmap(dsim);
+	if (decon)
+		iounmap(decon);
+	if (cmu0)
+		iounmap(cmu0);
+	if (cmu1)
+		iounmap(cmu1);
+	if (pmu)
+		iounmap(pmu);
+	return ret;
+}
+
 static int __init hero_idle_init(void)
 {
 	struct device_node *np;
@@ -658,6 +752,10 @@ static int __init hero_idle_init(void)
 
 	if (!of_device_is_compatible(of_root, "samsung,hero2lte"))
 		return -ENODEV;
+	if (of_property_read_bool(of_root, "samsung,hero2lte-display-poweroff"))
+		return hero_display_poweroff();
+	if (IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_IDLE))
+		return 0;
 	np = of_find_compatible_node(NULL, NULL, "samsung,hero2lte-panel-handoff");
 	if (!np)
 		return -ENODEV;
@@ -695,6 +793,8 @@ module_init(hero_idle_init);
 
 static void __exit hero_idle_exit(void)
 {
+	if (!panel)
+		return;
 	sysfs_remove_groups(&panel->dev.kobj, idle_groups);
 	if (set_panel_idle(REFRESH))
 		dev_err(&panel->dev, "Unable to restore panel display\n");
