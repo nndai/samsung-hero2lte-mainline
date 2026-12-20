@@ -18,9 +18,7 @@
 static void __iomem *top;
 static struct device *bus_dev;
 static struct devfreq *df;
-static bool scale_voltage;
-module_param(scale_voltage, bool, 0400);
-MODULE_PARM_DESC(scale_voltage, "Apply rev9 ASV L10 after clock verification");
+static bool hold_boot;
 
 static DEFINE_MUTEX(bus_lock);
 
@@ -222,6 +220,8 @@ static int restore_int(void)
 	if (scale_voltage)
 		ret = set_int_voltage(false);
 	if (!ret)
+		ret = ready_uv();
+	if (!ret)
 		ret = transition(0);
 	if (ret)
 		pr_err("hero_bus: failed to restore INT: %d\n", ret);
@@ -248,12 +248,20 @@ static int int_target(struct device *dev, unsigned long *freq, u32 flags)
 		return PTR_ERR(opp);
 	*freq = dev_pm_opp_get_freq(opp);
 	dev_pm_opp_put(opp);
-	if (*freq == INT_BOOT)
+	if (*freq == INT_BOOT || hold_boot) {
+		*freq = INT_BOOT;
 		return restore_int();
+	}
 	if (*freq != INT_LOW)
 		return -EINVAL;
-	if (dirty)
-		return verify_clocks(1);
+	if (dirty) {
+		ret = verify_clocks(1);
+		if (!ret && scale_voltage)
+			ret = verify_uv(buck4, 725000) ?: verify_uv(ldo8, 850000);
+		if (ret)
+			restore_int();
+		return ret;
+	}
 	ret = ready_uv();
 	if (ret || verify_clocks(0))
 		return ret ?: -EIO;
@@ -285,10 +293,9 @@ static void int_cleanup(void)
 {
 	int i;
 
-	if (!IS_ERR_OR_NULL(df)) {
+	if (!IS_ERR_OR_NULL(df))
 		devfreq_remove_device(df);
-		restore_int();
-	}
+	restore_int();
 	if (!IS_ERR_OR_NULL(bus_dev)) {
 		dev_pm_opp_remove_all_dynamic(bus_dev);
 		root_device_unregister(bus_dev);
@@ -374,9 +381,10 @@ static int prepare_int(void)
 	if (ret || rate != INT_BOOT)
 		return ret ?: -EBUSY;
 	ret = ready_uv();
-	pr_info("hero_bus: all INT clocks matched, voltage check %d\n", ret);
-	if (ret)
+	if (ret) {
+		dev_err(bus_dev, "INT voltage check failed: %d\n", ret);
 		return ret;
+	}
 	ret = dev_pm_opp_add(bus_dev, INT_BOOT, 825000);
 	if (!ret)
 		ret = dev_pm_opp_add(bus_dev, INT_LOW, scale_voltage ? 725000 : 825000);

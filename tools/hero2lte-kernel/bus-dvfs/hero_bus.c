@@ -6,6 +6,11 @@
  */
 #include <linux/cpufreq.h>
 #include "ect.h"
+
+static bool scale_voltage;
+module_param(scale_voltage, bool, 0400);
+MODULE_PARM_DESC(scale_voltage, "Apply rev9 ASV L10 after clock verification");
+
 #include "int.h"
 
 #define DEVFREQ_MIF_SWITCH_FREQ_HI	936000

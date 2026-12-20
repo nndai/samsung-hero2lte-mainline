@@ -161,6 +161,16 @@ config ARM_SUN8I_A33_MBUS_DEVFREQ
 	  This adds the DEVFREQ driver for the MBUS controller in some
 	  Allwinner sun8i (A33 through H3) and sun50i (A64 and H5) SoCs.
 
+config EXYNOS8890_HERO2LTE_INT
+	tristate "Galaxy S7 edge Exynos8890 internal bus DVFS"
+	depends on ARCH_EXYNOS && ARM64 && OF && COMMON_CLK && PM
+	depends on REGULATOR_S2MPS11
+	select DEVFREQ_GOV_POWERSAVE
+	help
+	  Support the two validated internal bus operating points of the
+	  SM-G935F. Keep the boot point for 40 seconds then follow PM QoS
+	  minimum frequency requests. Leave DRAM clocks unchanged.
+
 source "drivers/devfreq/event/Kconfig"
 
 endif # PM_DEVFREQ
