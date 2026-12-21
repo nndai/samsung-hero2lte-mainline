@@ -12,6 +12,13 @@ mount -t tmpfs tmpfs /run
 hostname hero2lte-mif-ram
 echo 6 > /proc/sys/kernel/printk
 
+# Save the previous boot's MIF trail before initializing this trial.
+# Keep the original pstore entries and expose only the MIF messages.
+for log in /sys/fs/pstore/console-ramoops-*; do
+	[ -r "$log" ] || continue
+	/bin/busybox grep -a 'hero_mif:' "$log" >> /run/previous-mif.log
+done
+
 /bin/busybox insmod /probe/hero_bus.ko inspect_only=1
 /bin/busybox insmod /probe/s2mps16_meter.ko initialize_empty_mux=1
 

@@ -10,6 +10,10 @@ a53=/sys/devices/system/cpu/cpufreq/policy0
 m1=/sys/devices/system/cpu/cpufreq/policy4
 samples=${1:-8}
 profile=${2:-adjacent}
+automatic=0
+case "$profile" in
+	auto|auto-full) automatic=1 ;;
+esac
 case "$profile" in
 	auto) levels=''; little_max=1586000; big_max=2080000 ;;
 	adjacent) levels='1716'; little_max=1586000; big_max=1976000 ;;
@@ -17,9 +21,11 @@ case "$profile" in
 	boundary) levels='1352 1539'; little_max=1170000; big_max=1456000 ;;
 	pll) levels='1716 1539 1352 1144 1014 845 1014 1144 1352 1539 1716'
 	     little_max=1170000; big_max=1456000 ;;
-	bus3) levels='1716 1539 1352 1144 1014 845 676 546 421 546 676 845 1014 1144 1352 1539 1716'
-	      little_max=442000; big_max=728000 ;;
-	*) echo "Use adjacent, upper, auto, boundary, pll or bus3"; exit 2 ;;
+	lower|bus3|auto-full)
+		levels='1716 1539 1352 1144 1014 845 676 546 421 546 676 845 1014 1144 1352'
+		if [ "$profile" != lower ]; then levels="$levels 1539 1716"; fi
+		little_max=442000; big_max=728000 ;;
+	*) echo "Use adjacent, upper, auto, boundary, pll, lower, bus3 or auto-full"; exit 2 ;;
 esac
 
 case "$samples" in
@@ -71,9 +77,9 @@ test "$(cat "$param/mif_cpu_interlock")" = 'held=1 live=0'
 cat "$param/mif_calibration"
 old_little="$(cat "$a53/scaling_max_freq")"
 old_big="$(cat "$m1/scaling_max_freq")"
-if [ "$profile" = auto ]; then
-	test "$old_little" -ge "$little_max"
-	test "$old_big" -ge "$big_max"
+if [ "$automatic" = 1 ]; then
+	test "$old_little" -ge 1586000
+	test "$old_big" -ge 2080000
 	old_gov0="$(cat "$a53/scaling_governor")"
 	old_gov4="$(cat "$m1/scaling_governor")"
 fi
@@ -81,8 +87,12 @@ restore_limit() {
 	if [ -n "${retention_pid:-}" ]; then
 		kill "$retention_pid" 2>/dev/null || :
 	fi
-	if [ "$profile" = auto ]; then
+	if [ "$automatic" = 1 ]; then
 		echo 0 > "$param/mif_auto" || return 1
+	fi
+	# Never raise CPU ceilings on an incomplete manual memory trial.
+	grep -q '^khz=1794000 .* error=0$' "$param/mif_trial" || return 1
+	if [ "$automatic" = 1 ]; then
 		echo "$old_gov0" > "$a53/scaling_governor"
 		echo "$old_gov4" > "$m1/scaling_governor"
 	fi
@@ -110,7 +120,7 @@ test "$(cat "$watchdog/timeout")" -ge 15
 exec 9>/dev/watchdog0
 kick() { printf . >&9; }
 
-if [ "$profile" = auto ]; then
+if [ "$automatic" = 1 ]; then
 	echo userspace > "$a53/scaling_governor"
 	echo userspace > "$m1/scaling_governor"
 	echo 442000 > "$a53/scaling_setspeed"
@@ -202,9 +212,32 @@ auto_phase() {
 
 if [ "$ufs" -eq 1 ]; then ufs_check baseline; fi
 read_phase 'khz=1794000 switches=0 armed=0 complete=0 error=0'
-if [ "$profile" = auto ]; then
+count=0
+if [ "$profile" != auto ]; then
+	if [ "$profile" != lower ]; then levels="$levels 1794"; fi
+	for mhz in $levels; do
+		kick
+		echo "$mhz" > "$param/mif_trial"
+		complete=0
+		[ "$mhz" != 1794 ] || complete=1
+		count=$((count+1))
+		check_phase "$mhz" "$count" "$complete"
+	done
+fi
+if [ "$automatic" = 1 ]; then
 	kick
-	echo 1 > "$param/mif_auto"
+	if [ "$profile" = auto-full ]; then
+		test "$count" = 18
+		echo 1586000 > "$a53/scaling_max_freq"
+		echo 2080000 > "$m1/scaling_max_freq"
+		echo full > "$param/mif_auto"
+		idle=421
+		depth=9
+	else
+		echo 1 > "$param/mif_auto"
+		idle=1539
+		depth=2
+	fi
 	echo "MIF_HOLD $(cat "$param/mif_auto")"
 	grep -q '^active=1 hold=1 .* khz=1794000 error=0$' "$param/mif_auto"
 	left=50
@@ -216,33 +249,34 @@ if [ "$profile" = auto ]; then
 	done
 	# Only change CPU requests. Check both policies, including two
 	# handoffs that must leave RAM at 1716 without a redundant switch.
-	auto_phase 442000 728000 1539 2 0
+	count=$((count+depth))
+	auto_phase 442000 728000 "$idle" "$count" 0
 	echo 1586000 > "$a53/scaling_setspeed"
-	auto_phase 1586000 728000 1716 3 0
+	count=$((count+depth-1))
+	auto_phase 1586000 728000 1716 "$count" 0
 	echo 1976000 > "$m1/scaling_setspeed"
-	auto_phase 1586000 1976000 1716 3 0
+	auto_phase 1586000 1976000 1716 "$count" 0
 	echo 442000 > "$a53/scaling_setspeed"
-	auto_phase 442000 1976000 1716 3 0
+	auto_phase 442000 1976000 1716 "$count" 0
 	echo 2080000 > "$m1/scaling_setspeed"
-	auto_phase 442000 2080000 1794 4 0
+	count=$((count+1))
+	auto_phase 442000 2080000 1794 "$count" 0
 	echo 728000 > "$m1/scaling_setspeed"
-	auto_phase 442000 728000 1539 6 0
+	count=$((count+depth))
+	auto_phase 442000 728000 "$idle" "$count" 0
 	echo 0 > "$param/mif_auto"
-	auto_phase 442000 728000 1794 8 1
-else
-	count=0
-	for mhz in $levels 1794; do
-		kick
-		echo "$mhz" > "$param/mif_trial"
-		complete=0
-		[ "$mhz" != 1794 ] || complete=1
-		check_phase "$mhz" "$((count+1))" "$complete"
-	done
+	auto_phase 442000 728000 1794 "$((count+depth))" 1
 fi
 printf 'q\n' >&7
 wait "$retention_pid"
 retention_pid=
-restore_limit
+if [ "$profile" = lower ]; then
+	# Stop on the low side of the unresolved Vth boundary. Keep the
+	# CPU limits and watchdog in force until firmware takes over.
+	echo 'MIF_LOWER_ONLY_END=1352'
+else
+	restore_limit
+fi
 trap - EXIT
 if [ "$ufs" -eq 1 ]; then echo 'MIF_UFS_RO_TEST=PASS'; fi
 echo 'MIF_RAM_TEST=PASS'

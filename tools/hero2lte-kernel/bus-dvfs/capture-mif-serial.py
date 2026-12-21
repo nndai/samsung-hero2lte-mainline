@@ -9,9 +9,6 @@ import re
 from statistics import mean
 import time
 
-import serial
-from serial.tools.list_ports import comports
-
 
 PLL = (1794, 1716, 1539, 1352, 1144, 1014, 845)
 ALL = PLL + (676, 546, 421)
@@ -20,33 +17,48 @@ BUS3_HZ = {676: 1352000000, 546: 1092000000, 421: 841750000}
 INT_MIN = dict(zip(ALL, (400000, 336000, 336000, 255000, 255000,
                          200000, 200000, 200000, 200000, 200000)))
 # A53 kHz, M1 kHz, verified MIF MHz, number of physical transitions.
-AUTO = (
-    (442000, 728000, 1794, 0),
-    (442000, 728000, 1539, 2),
-    (1586000, 728000, 1716, 3),
-    (1586000, 1976000, 1716, 3),
-    (442000, 1976000, 1716, 3),
-    (442000, 2080000, 1794, 4),
-    (442000, 728000, 1539, 6),
-    (442000, 728000, 1794, 8),
-)
+AUTO = {
+    'auto': (
+        (442000, 728000, 1794, 0),
+        (442000, 728000, 1539, 2),
+        (1586000, 728000, 1716, 3),
+        (1586000, 1976000, 1716, 3),
+        (442000, 1976000, 1716, 3),
+        (442000, 2080000, 1794, 4),
+        (442000, 728000, 1539, 6),
+        (442000, 728000, 1794, 8),
+    ),
+    'auto-full': (
+        (442000, 728000, 1794, 18),
+        (442000, 728000, 421, 27),
+        (1586000, 728000, 1716, 35),
+        (1586000, 1976000, 1716, 35),
+        (442000, 1976000, 1716, 35),
+        (442000, 2080000, 1794, 36),
+        (442000, 728000, 421, 45),
+        (442000, 728000, 1794, 54),
+    ),
+}
+SWEEP = ALL + ALL[-2::-1]
 PROFILES = {
-    'auto': tuple(row[2] for row in AUTO),
+    'auto': tuple(row[2] for row in AUTO['auto']),
+    'auto-full': SWEEP + tuple(row[2] for row in AUTO['auto-full'][1:]),
     'adjacent': (1794, 1716, 1794),
     'boundary': (1794, 1352, 1539, 1794),
     'upper': (1794, 1716, 1539, 1716, 1794),
     'pll': PLL + PLL[-2::-1],
-    'bus3': ALL + ALL[-2::-1],
+    'lower': SWEEP[:-3],
+    'bus3': SWEEP,
 }
 
 
-def check_automatic(lines):
+def check_automatic(lines, expected_rows):
     events = [s for s in lines if s.startswith(('MIF_HOLD ', 'MIF_AUTO '))]
-    if len(events) != len(AUTO):
+    if len(events) != len(expected_rows):
         raise RuntimeError('incomplete automatic MIF observations')
-    for i, (line, (little, big, rate, _)) in enumerate(zip(events, AUTO)):
+    for i, (line, (little, big, rate, _)) in enumerate(zip(events, expected_rows)):
         marker, fields = line.split(' ', 1)
-        active = i < len(AUTO) - 1
+        active = i < len(expected_rows) - 1
         expected = dict(active=int(active), hold=int(i == 0), a53=little,
                         m1=big, khz=rate * 1000, error=0)
         if active:
@@ -58,6 +70,19 @@ def check_automatic(lines):
             raise RuntimeError(f'violated ECT minimum at phase {i}')
 
 
+def read_pmic(phase, index):
+    rows = [s for s in phase if s.startswith('id=')]
+    if len(rows) != 1:
+        raise RuntimeError(f'missing or repeated PMIC state at phase {index}')
+    fields = dict(item.split('=') for item in rows[0].split())
+    vals = {k: int(v, 16) for k, v in fields.items()}
+    if (vals['id'] != 2 or vals['selmif'] != 0xff or vals['buck1_ramp'] != 1
+            or vals['vth'] not in (0, 4) or not 96 <= vals['buck7_vsel'] <= 160
+            or vals['asv_dvs'] >> 5 not in (3, 4, 5, 6) or vals['asv_dvs'] & 7):
+        raise RuntimeError(f'unexpected PMIC setup at phase {index}')
+    return vals
+
+
 def verify_capture(data, profile, require_ufs):
     """Reject missing, repeated or reordered physical observations."""
     rates = PROFILES[profile]
@@ -66,8 +91,10 @@ def verify_capture(data, profile, require_ufs):
         raise RuntimeError('RAM test failed, see saved log')
     if lines.count('MIF_RETENTION_OK') != len(rates):
         raise RuntimeError('incomplete RAM retention checks')
-    if profile == 'auto':
-        check_automatic(lines)
+    if profile in AUTO:
+        check_automatic(lines, AUTO[profile])
+    if lines.count('MIF_LOWER_ONLY_END=1352') != int(profile == 'lower'):
+        raise RuntimeError('wrong Vth boundary stop marker')
     reads = [line for line in lines if line.startswith('MIF_UFS_READ_OK ')]
     if require_ufs or reads or 'MIF_UFS_RO_TEST=PASS' in lines:
         expected = [f'MIF_UFS_READ_OK {rate if i else "baseline"} {part}'
@@ -80,11 +107,17 @@ def verify_capture(data, profile, require_ufs):
     if len(starts) != len(rates):
         raise RuntimeError('incomplete physical clock observations')
     results = []
+    auto_start = len(rates) - len(AUTO.get(profile, ()))
+    boot = None
+    calibrated = False
+    crossed = False
     for i, (start, end, rate) in enumerate(zip(starts, starts[1:] + [len(lines)], rates)):
         phase = lines[start:end]
-        switches = AUTO[i][3] if profile == 'auto' else i
+        switches = AUTO[profile][i - auto_start][3] if i >= auto_start else i
+        complete = (i == len(rates) - 1 and profile != 'lower' or
+                    profile == 'auto-full' and i == auto_start)
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
-                 f'complete={int(i == len(rates) - 1)} error=0')
+                 f'complete={int(complete)} error=0')
         if phase[0] != f'MIF_SOURCE {state} int_khz={INT_MIN[rate] if i else 0}':
             raise RuntimeError(f'wrong MIF state or INT request at phase {i}')
         bus = rate in BUS3_HZ
@@ -101,17 +134,34 @@ def verify_capture(data, profile, require_ufs):
                    f'pll_lock={lock} pll_enabled={int(not bus)}')
             if not re.fullmatch(fmt, line):
                 raise RuntimeError(f'wrong source at phase {i} channel {ch}')
-        if sum(s.endswith(' buck1_ramp=1') for s in phase) != 1:
-            raise RuntimeError(f'wrong BUCK1 ramp at phase {i}')
+        pmic = read_pmic(phase, i)
+        if boot is None:
+            boot = pmic
+        if rate < 1539:
+            calibrated = crossed = True
+        if rate == 1794:
+            calibrated = False
+        expected_dvs = (boot['dvs'] & 7) | boot['asv_dvs'] if calibrated else boot['dvs']
+        if (pmic['buck7_vsel'] != boot['buck7_vsel'] or pmic['dvs'] != expected_dvs
+                or pmic['asv_dvs'] != boot['asv_dvs']):
+            raise RuntimeError(f'BUCK7 or LDO9 DVS mismatch at phase {i}')
+        if crossed and pmic['vth'] != (4 if rate >= 1539 else 0):
+            raise RuntimeError(f'Vth readback mismatch at phase {i}')
         samples = [s for s in phase if s.startswith('mif_power ')]
         if len(samples) != 8 or any(not s.startswith(f'mif_power {state} ') for s in samples):
             raise RuntimeError(f'wrong power sample count or state at phase {i}')
+        uv = 300000 + pmic['buck1_vsel'] * 6250
+        if any(f' voltage_uv={uv} ' not in s for s in samples):
+            raise RuntimeError(f'BUCK1 selector and voltage disagree at phase {i}')
         values = [float(s.split('power_mw=')[1]) for s in samples]
         results.append((rate, mean(values)))
     return results
 
 
 def connect(timeout, path):
+    import serial
+    from serial.tools.list_ports import comports
+
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         ports = [p for p in comports()
@@ -125,7 +175,10 @@ def connect(timeout, path):
     raise RuntimeError('MIF RAM test USB console did not enumerate')
 
 
-def capture(log, probe_only, path, repair_taskset, command, meter, controller, profile, require_ufs):
+def capture(log, probe_only, path, repair_taskset, command, meter, controller,
+            profile, require_ufs, previous=False):
+    import serial
+
     with connect(35, path) as port, log.open('xb') as output:
         def record(duration, marker):
             end = time.monotonic() + duration
@@ -150,6 +203,14 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller, p
                 pass
         else:
             raise RuntimeError('no response through the RAM test console')
+        if previous:
+            port.write(b'cat /run/previous-mif.log; /bin/echo MIF_PREVIOUS_END\n')
+            saved = record(10, b"\nMIF_PREVIOUS_END\n").replace(b'\r', b'')
+            trail = [s for s in saved.decode(errors='replace').splitlines() if 'hero_mif:' in s]
+            if not trail:
+                raise RuntimeError('no saved MIF console trail in this boot')
+            print('\n'.join(trail[-16:]))
+            return
         for module, target, loadargs in (
             (controller, 'hero_bus', 'inspect_only=1'),
             (meter, 's2mps16_meter', ''),
@@ -190,6 +251,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)
     parser.add_argument('--probe-only', action='store_true')
+    parser.add_argument('--previous', action='store_true',
+                        help='save the previous pstore MIF trail without running a trial')
     parser.add_argument('--port', help='verified MIF console if USB serial is unavailable')
     parser.add_argument('--repair-taskset', action='store_true',
                         help='remove taskset in the writable RAM root of the first image')
@@ -199,6 +262,12 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=PROFILES, default='adjacent')
     parser.add_argument('--require-ufs', action='store_true', help='check the read-only UFS trial')
     options = parser.parse_args()
+    if options.previous:
+        if (options.command or options.repair_taskset or options.controller or options.meter
+                or options.require_ufs or options.probe_only):
+            parser.error('--previous only reads the saved pstore trail')
     if options.require_ufs and options.profile not in ('upper', 'auto'):
         parser.error('--require-ufs requires --profile upper or auto')
-    capture(options.log, options.probe_only, options.port, options.repair_taskset, options.command, options.meter, options.controller, options.profile, options.require_ufs)
+    capture(options.log, options.probe_only, options.port, options.repair_taskset,
+            options.command, options.meter, options.controller, options.profile,
+            options.require_ufs, options.previous)
