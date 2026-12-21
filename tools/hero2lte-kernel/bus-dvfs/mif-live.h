@@ -60,6 +60,11 @@ static struct regmap *live_pmic;
 static unsigned int live_level;
 static bool gate_acquired, trial_armed, trial_complete, trial_failed;
 static bool auto_active, auto_full;
+#define MIF_PLL_LAST	6	/* 845 MHz, last row with a dedicated MIF PLL */
+static bool mif_pll_trial;
+module_param(mif_pll_trial, bool, 0400);
+MODULE_PARM_DESC(mif_pll_trial, "Samsung Vth command qualification on storage-free 845-1794 MHz boots");
+
 static unsigned int manual_steps;
 static struct drampara_config_t auto_training;
 /* Retain the same CCF handles and exclusive rate claim across BUS3 rows. */
@@ -668,6 +673,18 @@ static int mif_live_voltage(u32 uv)
 
 static struct mif_mem_state boot_mem;
 static bool mif_dvs_active;
+static bool vth_boot_zero, vth_no_echo;
+static unsigned int vth_up, vth_down, vth_unconfirmed;
+
+static int mif_vth_get(char *buf, const struct kernel_param *kp)
+{
+	guard(mutex)(&bus_lock);
+	return sysfs_emit(buf, "MIF_VTH trial=%u up=%u down=%u unconfirmed=%u no_echo=%u\n",
+			  mif_pll_trial, vth_up, vth_down, vth_unconfirmed, vth_no_echo);
+}
+
+static const struct kernel_param_ops mif_vth_ops = { .get = mif_vth_get };
+module_param_cb(mif_vth_trace, &mif_vth_ops, NULL, 0400);
 
 static int mif_check_mem_supply(void)
 {
@@ -698,6 +715,9 @@ static int mif_check_mem_supply(void)
 	if (id != 0x02 || selmif != 0xff ||
 	    uv != S2MPS16_BUCK_MIN1 + boot_mem.vsel * S2MPS16_BUCK_STEP1)
 		return -EILSEQ;
+	if (mif_pll_trial && (boot_mem.vsel != 0x80 || boot_mem.ldo != 0xd6 ||
+			      boot_mem.dvs != 0x8e || asv.mif_dvs != 0x88))
+		return -EILSEQ;
 	return 0;
 }
 
@@ -723,7 +743,7 @@ static int mif_check_mem_state(bool trace)
 
 	if (ret)
 		return ret;
-	if (mem.vsel != boot_mem.vsel ||
+	if (mem.vsel != boot_mem.vsel || (mif_pll_trial && mem.ldo != boot_mem.ldo) ||
 	    mem.dvs != ((boot_mem.dvs & ~MIF_DVS_MASK) | asv.mif_dvs))
 		ret = -EILSEQ;
 	if (ret || trace)
@@ -741,11 +761,17 @@ static int mif_live_vth(bool high)
 	if (!mif_dvs_active)
 		return -EPROTO;
 
-	/* Samsung s2m_set_vth() -> sec_reg_update(), non-APM path.
-	 * VTH_OFFSET is volatile on this PMIC. Skip an unchanged write.
+	/* Samsung 57af758d s2m_set_vth() -> sec_reg_update(), non-APM.
+	 * After a non-echoing up command the old value is unknown. Force
+	 * the matching down write once so regmap cannot skip it as equal.
 	 */
-	ret = regmap_update_bits_check(live_pmic, S2MPS16_REG_VTH_OFFSET,
-				       0xff, value, &changed);
+	if (!high && vth_no_echo) {
+		ret = regmap_write_bits(live_pmic, S2MPS16_REG_VTH_OFFSET, 0xff, value);
+		changed = !ret;
+	} else {
+		ret = regmap_update_bits_check(live_pmic, S2MPS16_REG_VTH_OFFSET,
+					       0xff, value, &changed);
+	}
 	if (ret) {
 		pr_err("hero_mif: Vth update %02x failed: %d\n", value, ret);
 		return ret;
@@ -769,7 +795,28 @@ static int mif_live_vth(bool high)
 	 * Vth mismatch, before the isolated kernel restarts.
 	 */
 	rails = mif_check_mem_state(true);
-	return ret ?: rails ?: (actual == value ? 0 : -EIO);
+	if (ret || rails)
+		return ret ?: rails;
+	if (actual != value) {
+		/* The 4.4 driver checks the command result. Keep strict echo
+		 * everywhere except this handset's isolated PLL experiment.
+		 * A zero readback is also observed on the original boot OPP.
+		 */
+		if (!mif_pll_trial || !vth_boot_zero || !high || !changed || actual ||
+		    mif_levels[live_level] != 1352000 ||
+		    mif_levels[trial.target] != DEVFREQ_MIF_BUCK_CTRL ||
+		    trial.completed != 1 || vth_down != vth_up + 1 ||
+		    regulator_get_voltage(live_buck) != trial.uv)
+			return -EIO;
+		pr_notice("hero_mif: Vth command accepted, threshold unconfirmed on RAM trial\n");
+		vth_unconfirmed++;
+	}
+	vth_no_echo = actual != value;
+	if (high)
+		vth_up++;
+	else
+		vth_down++;
+	return 0;
 }
 
 /* Validate the actual ECT CPU votes for every policy OPP below its cap. */
@@ -938,7 +985,7 @@ static int mif_check_profile(void)
 	    IS_ENABLED(CONFIG_ATA))
 		return -EPERM;
 	if (ufs_trial) {
-		if (!IS_BUILTIN(CONFIG_SCSI_UFSHCD) ||
+		if (mif_pll_trial || !IS_BUILTIN(CONFIG_SCSI_UFSHCD) ||
 		    !IS_BUILTIN(CONFIG_SCSI_UFS_READ_ONLY) ||
 		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) ||
 		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM))
@@ -957,7 +1004,13 @@ static int mif_check_supply(void)
 	uv = mif_supply_read(live_buck, &vth);
 	if (uv <= 0 || (u32)uv != asv.mif[live_level] || (vth != 0 && vth != 4))
 		return uv < 0 ? uv : -EILSEQ;
-	if (mif_dvs_active && vth != (mif_levels[live_level] >= DEVFREQ_MIF_BUCK_CTRL ? 4 : 0))
+	if (!live_switches && !live_level && !trial_armed)
+		vth_boot_zero = !vth;
+	if (vth_no_echo && (!mif_pll_trial || vth ||
+			    mif_levels[live_level] < DEVFREQ_MIF_BUCK_CTRL))
+		return -EILSEQ;
+	if (mif_dvs_active && !vth_no_echo &&
+	    vth != (mif_levels[live_level] >= DEVFREQ_MIF_BUCK_CTRL ? 4 : 0))
 		return -EILSEQ;
 	live_pmic = regulator_get_regmap(live_buck);
 	if (IS_ERR_OR_NULL(live_pmic))
@@ -988,9 +1041,12 @@ static int mif_step(unsigned int to)
 	/* Samsung board floor is 421 MHz. Exclude the two lab-only rows. */
 	if (to >= MIF_OPPS)
 		return -EOPNOTSUPP;
+	if (mif_pll_trial && (to > MIF_PLL_LAST || mif_levels[MIF_PLL_LAST] != 845000 ||
+			      abs((int)to - (int)from) != 1))
+		return -EOPNOTSUPP;
 	if (trial_failed || trial_complete || to == from)
 		return -EBUSY;
-	if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) || (auto_active && !auto_full)) &&
+	if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) || (auto_active && !auto_full && !mif_pll_trial)) &&
 	    mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL)
 		return -EOPNOTSUPP;
 	if ((auto_active || IS_ENABLED(CONFIG_SCSI_UFSHCD) ||
@@ -1102,6 +1158,7 @@ put_buck:
 
 static int live_trial_set(const char *value, const struct kernel_param *kp)
 {
+	unsigned int last = mif_pll_trial ? MIF_PLL_LAST : MIF_OPPS - 1;
 	unsigned int mhz, to;
 	int ret;
 
@@ -1115,12 +1172,12 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	if (auto_active)
 		return -EBUSY;
 	ret = mif_step(to);
-	/* A new session may follow only the complete physical RAM sweep,
-	 * 0..9..0. Shadow replays and shorter trials cannot qualify it.
+	/* Require the exact physical sweep for the selected range.
+	 * Shadow replays and shorter trials cannot qualify it.
 	 */
 	if (!ret && live_switches == manual_steps + 1 &&
-	    live_switches <= 2 * (MIF_OPPS - 1) &&
-	    to == min(live_switches, 2U * (MIF_OPPS - 1) - live_switches))
+	    live_switches <= 2 * last &&
+	    to == min(live_switches, 2 * last - live_switches))
 		manual_steps++;
 	if (!ret && live_switches == 1 && to)
 		__module_get(THIS_MODULE);

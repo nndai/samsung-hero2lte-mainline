@@ -32,7 +32,10 @@ static struct mif_demand mif_demand_now(void)
 		req.cpu[0] = votes.rate[0];
 		req.cpu[1] = votes.rate[1];
 		req.floor = mif_levels[votes.level];
-		req.target = auto_full ? votes.level : min_t(int, votes.level, MIF_UPPER_LAST);
+		req.target = min_t(unsigned int, votes.level, MIF_OPPS - 1);
+		if (!auto_full)
+			req.target = min_t(unsigned int, req.target,
+					   mif_pll_trial ? MIF_PLL_LAST : MIF_UPPER_LAST);
 	}
 	if (!req.cpu[0] || !req.cpu[1] || auto_boot_hold || auto_error)
 		req.target = 0;
@@ -118,9 +121,10 @@ static int mif_auto_check_boot(void)
 	return ret;
 }
 
-static int mif_auto_start(bool full)
+static int mif_auto_start(bool full, bool pll)
 {
 	typeof(&hero2lte_mif_transition) interlock;
+	unsigned int last = full ? MIF_OPPS - 1 : pll ? MIF_PLL_LAST : MIF_UPPER_LAST;
 	bool entered = false;
 	unsigned int i;
 	int ret;
@@ -132,14 +136,18 @@ static int mif_auto_start(bool full)
 	if (!votes.active || auto_active || trial_failed || live_level ||
 	    gate_acquired || bus3_held || mif_dvs_active)
 		return -EBUSY;
-	if (full) {
-		/* Same module lifetime, both physical Vth directions and every
-		 * BUS3 row verified. Never expand a storage-enabled profile.
+	if (pll != mif_pll_trial)
+		return -EPERM;
+	if (full || pll) {
+		/* Same module lifetime, both physical Vth directions and
+		 * every selected row. Never expand a storage-enabled profile.
 		 */
 		if (IS_ENABLED(CONFIG_SCSI_UFSHCD) || !trial_complete ||
-		    live_trial_error || manual_steps != 2 * (MIF_OPPS - 1) ||
+		    live_trial_error || manual_steps != 2 * last ||
 		    live_switches != manual_steps)
 			return -EPERM;
+		if (pll && (vth_down != 1 || vth_up != 1))
+			return -EPROTO;
 	} else if (trial_armed || trial_complete || live_switches) {
 		return -EBUSY;
 	}
@@ -148,7 +156,7 @@ static int mif_auto_start(bool full)
 		ret = init_mif_tables();
 	if (ret)
 		return ret;
-	for (i = 0; i <= (full ? MIF_OPPS - 1 : MIF_UPPER_LAST); i++) {
+	for (i = 0; i <= last; i++) {
 		ret = mif_validate_source(i);
 		if (!ret)
 			ret = mif_check_cpu_caps(i);
@@ -237,16 +245,17 @@ static int mif_auto_stop(void)
 static int mif_auto_set(const char *value, const struct kernel_param *kp)
 {
 	bool full = sysfs_streq(value, "full");
-	bool enable = full;
+	bool pll = sysfs_streq(value, "pll");
+	bool enable = full || pll;
 	int ret;
 
-	if (!full) {
+	if (!enable) {
 		ret = kstrtobool(value, &enable);
 		if (ret)
 			return ret;
 	}
 	guard(mutex)(&auto_control_lock);
-	return enable ? mif_auto_start(full) : mif_auto_stop();
+	return enable ? mif_auto_start(full, pll) : mif_auto_stop();
 }
 
 static int mif_auto_get(char *buf, const struct kernel_param *kp)
@@ -270,7 +279,7 @@ static const struct kernel_param_ops mif_auto_ops = {
 	.get = mif_auto_get,
 };
 module_param_cb(mif_auto, &mif_auto_ops, NULL, 0600);
-MODULE_PARM_DESC(mif_auto, "CPU-driven MIF on isolated boots: 1 upper, full after RAM sweep, 0 stop");
+MODULE_PARM_DESC(mif_auto, "CPU-driven MIF: 1 upper, pll or full after matching RAM sweep, 0 stop");
 
 static int mif_auto_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
