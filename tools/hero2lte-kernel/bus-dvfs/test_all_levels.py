@@ -63,6 +63,7 @@ class LevelTests(unittest.TestCase):
         if set(cls.before) != set(KEYS):
             raise RuntimeError(f'missing clocks: {set(KEYS) - set(cls.before)}')
 
+    @unittest.skipUnless((PARAMS / 'int_all_levels').exists(), "INT audit is separate")
     def test_int_all_levels(self):
         levels = []
         for i, line in enumerate(read('int_all_levels').splitlines()):
