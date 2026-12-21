@@ -8,6 +8,7 @@
 / {
 	samsung,hero2lte-mif-pmic-test;
 	samsung,hero2lte-mif-auto-ubuntu;
+	samsung,hero2lte-unused-rails-off;
 
 	poweroff {
 		compatible = "syscon-poweroff";
@@ -17,4 +18,22 @@
 		mask = <0x100>;
 		value = <0>;
 	};
+};
+
+&s2mps16_buck6 {
+	/delete-property/ regulator-always-on;
+};
+
+&s2mps16_ldo11 {
+	/delete-property/ regulator-always-on;
+};
+
+&s2mps16_ldo25 {
+	/delete-property/ regulator-always-on;
+	/delete-property/ regulator-boot-on;
+};
+
+&s2mps16_ldo30 {
+	/delete-property/ regulator-always-on;
+	/delete-property/ regulator-boot-on;
 };

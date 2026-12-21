@@ -10,14 +10,17 @@
  */
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/i2c.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/ioport.h>
+#include <linux/mfd/samsung/s2mps16.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <video/mipi_display.h>
 
 #include "disp-poweroff.h"
@@ -794,6 +797,67 @@ out:
 	return ret;
 }
 
+#ifndef MODULE
+static bool headless_media_off __initdata;
+
+static int __init hero_unused_rails_off(void)
+{
+	/* SM-G935 common schematic, U7000. Keep the shared BUCK8 input on. */
+	static const struct {
+		unsigned int reg;
+		const char *name;
+	} rails[] = {
+		{ S2MPS16_REG_L11CTRL, "LDO11 G3D SRAM" },
+		{ S2MPS16_REG_B6CTRL1, "BUCK6 G3D" },
+		{ S2MPS16_REG_L25CTRL, "LDO25 GPS" },
+		{ S2MPS16_REG_L31CTRL, "LDO31 codec digital" },
+		{ S2MPS16_REG_L30CTRL, "LDO30 codec IO" },
+		{ S2MPS16_REG_L34CTRL, "LDO34 vibrator" },
+		{ S2MPS16_REG_L37CTRL, "LDO37 NFC" },
+	};
+	struct device_node *np __free(device_node) = NULL;
+	struct i2c_client *pmic;
+	struct regmap *map;
+	unsigned int value;
+	int ret = -ENODEV;
+
+	if (!headless_media_off ||
+	    !of_property_read_bool(of_root, "samsung,hero2lte-unused-rails-off"))
+		return 0;
+
+	np = of_find_compatible_node(NULL, NULL, "samsung,s2mps16-pmic");
+	if (!np)
+		return ret;
+	pmic = of_find_i2c_device_by_node(np);
+	if (!pmic)
+		return ret;
+
+	device_lock(&pmic->dev);
+	map = dev_get_regmap(&pmic->dev, NULL);
+	if (!map || pmic->addr != 0x66)
+		goto out;
+
+	for (size_t i = 0; i < ARRAY_SIZE(rails); i++) {
+		ret = regmap_update_bits(map, rails[i].reg, S2MPS16_ENABLE_MASK, 0);
+		if (!ret)
+			ret = regmap_read_bypassed(map, rails[i].reg, &value);
+		if (!ret && (value & S2MPS16_ENABLE_MASK))
+			ret = -EIO;
+		if (ret) {
+			dev_err(&pmic->dev, "could not disable %s (%d)\n",
+				rails[i].name, ret);
+			break;
+		}
+		dev_notice(&pmic->dev, "headless %s off\n", rails[i].name);
+	}
+out:
+	device_unlock(&pmic->dev);
+	put_device(&pmic->dev);
+	return ret;
+}
+late_initcall_sync(hero_unused_rails_off);
+#endif
+
 static int __init hero_idle_init(void)
 {
 	struct device_node *np;
@@ -810,6 +874,9 @@ static int __init hero_idle_init(void)
 		ret = g3d_poweroff();
 		if (!ret)
 			ret = media_poweroff();
+#ifndef MODULE
+		headless_media_off = !ret;
+#endif
 		if (ret)
 			pr_err("hero_media: headless shutdown incomplete (%d)\n", ret);
 		return ret;
