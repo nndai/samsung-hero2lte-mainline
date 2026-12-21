@@ -13,7 +13,7 @@ profile=${2:-adjacent}
 automatic=0
 stop_low=0
 case "$profile" in
-	auto|auto-full) automatic=1 ;;
+	auto|auto-pll|auto-full) automatic=1 ;;
 	low-pll|bus3-entry|lower) stop_low=1 ;;
 esac
 case "$profile" in
@@ -21,19 +21,20 @@ case "$profile" in
 	adjacent) levels='1716'; little_max=1586000; big_max=1976000 ;;
 	upper) levels='1716 1539 1716'; little_max=1170000; big_max=1456000 ;;
 	boundary) levels='1352 1539'; little_max=1170000; big_max=1456000 ;;
+	vth-pll) levels='1716 1539 1352 1539 1716'; little_max=442000; big_max=728000 ;;
 	pll) levels='1716 1539 1352 1144 1014 845 1014 1144 1352 1539 1716'
 	     little_max=1170000; big_max=1456000 ;;
-	low-pll|bus3-entry|lower|bus3|auto-full)
+	low-pll|auto-pll|bus3-entry|lower|bus3|auto-full)
 		levels='1716 1539 1352 1144 1014 845'
 		case "$profile" in
-			low-pll) ;;
+			low-pll|auto-pll) ;;
 			bus3-entry) levels="$levels 676 845" ;;
 			*) levels="$levels 676 546 421 546 676 845" ;;
 		esac
 		levels="$levels 1014 1144 1352"
 		if [ "$stop_low" = 0 ]; then levels="$levels 1539 1716"; fi
 		little_max=442000; big_max=728000 ;;
-	*) echo "Use adjacent, upper, auto, boundary, pll, low-pll, bus3-entry, lower, bus3 or auto-full"; exit 2 ;;
+	*) echo "Use adjacent, upper, auto, boundary, pll, low-pll, vth-pll, auto-pll, bus3-entry, lower, bus3 or auto-full"; exit 2 ;;
 esac
 
 case "$samples" in
@@ -72,6 +73,14 @@ else
 	test ! -e /sys/block/sda
 fi
 test ! -e /sys/block/mmcblk0
+case "$profile" in
+	vth-pll|auto-pll)
+		test "$ufs" = 0
+		test "$(cat "$param/mif_pll_trial")" = Y
+		test "$(cat "$param/mif_trial")" = 'khz=1794000 switches=0 armed=0 complete=0 error=0'
+		;;
+	*) test ! -e "$param/mif_pll_trial" || test "$(cat "$param/mif_pll_trial")" = N ;;
+esac
 test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = 400000000 || {
 	echo "Wait for the INT boot QoS release before starting MIF"
 	exit 1
@@ -185,6 +194,9 @@ read_phase() {
 		cat "$param/mif_bus3_state"
 	fi
 	cat "$param/mif_pmic_state"
+	case "$profile" in
+		vth-pll|auto-pll) cat "$param/mif_vth_trace" ;;
+	esac
 	sleep 2
 	i=0
 	lib=/sys/class/regulator
@@ -245,13 +257,20 @@ if [ "$profile" != auto ]; then
 fi
 if [ "$automatic" = 1 ]; then
 	kick
-	if [ "$profile" = auto-full ]; then
-		test "$count" = 18
+	if [ "$profile" = auto-full ] || [ "$profile" = auto-pll ]; then
+		if [ "$profile" = auto-pll ]; then
+			test "$count" = 12
+			grep -q '^MIF_VTH trial=1 up=1 down=1 ' "$param/mif_vth_trace"
+			idle=845
+			depth=6
+		else
+			test "$count" = 18
+			idle=421
+			depth=9
+		fi
 		echo 1586000 > "$a53/scaling_max_freq"
 		echo 2080000 > "$m1/scaling_max_freq"
-		echo full > "$param/mif_auto"
-		idle=421
-		depth=9
+		echo "${profile#auto-}" > "$param/mif_auto"
 	else
 		echo 1 > "$param/mif_auto"
 		idle=1539
@@ -289,6 +308,9 @@ fi
 printf 'q\n' >&7
 wait "$retention_pid"
 retention_pid=
+case "$profile" in
+	vth-pll|auto-pll) dmesg | grep 'hero_mif: Vth' ;;
+esac
 if [ "$stop_low" = 1 ]; then
 	# Stop on the low side of the unresolved Vth boundary. Keep the
 	# CPU limits and watchdog in force until firmware takes over.

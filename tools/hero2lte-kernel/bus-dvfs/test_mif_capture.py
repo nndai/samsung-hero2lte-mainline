@@ -14,24 +14,28 @@ VSEL = dict(zip(LEVELS, (100, 100, 96, 90, 77, 71, 68, 60, 60, 48)))
 BUS = {676: 1352000000, 546: 1092000000, 421: 841750000}
 
 
-def fixture(full, floor=421):
+def fixture(full, floor=421, trial=False, echo=False):
     rows = []
     descent = LEVELS[:LEVELS.index(floor) + 1]
     rates = descent + descent[-2:2:-1]
+    manual = 2 * (len(descent) - 1)
     if full:
-        rates += (1539, 1716, 1794, 421, 1716, 1716, 1716, 1794, 421, 1794)
+        rates += (1539, 1716, 1794, floor, 1716, 1716, 1716, 1794, floor, 1794)
+    up = down = 0
     for i, mhz in enumerate(rates):
-        count = i if i <= 18 else (27, 35, 35, 35, 36, 45, 54)[i - 19]
+        step = i - manual
+        auto_counts = (18, 23, 23, 23, 24, 30, 36) if trial else (27, 35, 35, 35, 36, 45, 54)
+        count = i if step <= 0 else auto_counts[step - 1]
         state = (f'khz={mhz}000 switches={count} armed={int(i > 0)} '
-                 f'complete={int(i in (18, 25))} error=0')
-        if i >= 19:
-            a53 = 1586000 if i in (20, 21) else 442000
-            m1 = {21: 1976000, 22: 1976000, 23: 2080000}.get(i, 728000)
-            rows.append(f'MIF_AUTO active={int(i != 25)} hold=0 a53={a53} m1={m1} '
+                 f'complete={int(step in (0, 7))} error=0')
+        if step > 0:
+            a53 = 1586000 if step in (2, 3) else 442000
+            m1 = {3: 1976000, 4: 1976000, 5: 2080000}.get(step, 728000)
+            rows.append(f'MIF_AUTO active={int(step != 7)} hold=0 a53={a53} m1={m1} '
                         f'floor=421000 target={mhz}000 khz={mhz}000 error=0')
         rows.append('MIF_RETENTION_OK')
-        floor = {1794: 400, 1716: 336, 1539: 336, 1352: 255, 1144: 255}.get(mhz, 200)
-        rows.append(f'MIF_SOURCE {state} int_khz={floor * 1000 if i else 0}')
+        vote = {1794: 400, 1716: 336, 1539: 336, 1352: 255, 1144: 255}.get(mhz, 200)
+        rows.append(f'MIF_SOURCE {state} int_khz={vote * 1000 if i else 0}')
         bus = int(mhz in BUS)
         rows.append(f'top_bus_sel={bus * 3} bus3_pll_hz={BUS.get(mhz, 1872000000)}')
         if mhz == 676:
@@ -41,13 +45,26 @@ def fixture(full, floor=421):
             rows.append(f'channel={ch} source={source} select={bus} status={bus + 1} '
                         f'pll_lock={1 - bus} pll_enabled={1 - bus}')
         dvs = '81' if i < 3 or mhz == 1794 else '89'
-        vth = '04' if i >= 16 and mhz >= 1539 else '00'
+        vth = '04' if i >= manual - 2 and mhz >= 1539 else '00'
+        if trial:
+            dvs = '8e'
+            if i and rates[i-1] >= 1539 > mhz:
+                down += 1
+                rows.append('hero_mif: Vth requested=00 readback=00 checks=1 changed=1')
+            if i and rates[i-1] < 1539 <= mhz:
+                up += 1
+                result = '04 checks=1' if echo else '00 checks=6'
+                rows.append(f'hero_mif: Vth requested=04 readback={result} changed=1')
+            no_echo = int(not echo and up > 0 and up == down)
+            vth = vth if echo else '00'
+            rows.append(f'MIF_VTH trial=1 up={up} down={down} '
+                        f'unconfirmed={0 if echo else up} no_echo={no_echo}')
         rows.append(f'id=02 buck1_ctrl=d8 buck1_vsel={VSEL[mhz]:02x} buck7_vsel=80 '
-                    f'ldo9=50 dvs={dvs} asv_dvs=88 selmif=ff vth={vth} buck1_ramp=1')
+                    f'ldo9=d6 dvs={dvs} asv_dvs=88 selmif=ff vth={vth} buck1_ramp=1')
         uv = 300000 + VSEL[mhz] * 6250
         rows.extend([f'mif_power {state} current_ua=100000 voltage_uv={uv} '
                      f'power_mw={uv / 10000:.3f}'] * 8)
-        if i == 18:
+        if i == manual:
             rows.append('MIF_HOLD active=1 hold=1 a53=442000 m1=728000 '
                         'floor=421000 target=1794000 khz=1794000 error=0')
     if not full:
@@ -57,6 +74,21 @@ def fixture(full, floor=421):
 
 
 class MifCapture(unittest.TestCase):
+    def test_pll_auto_requires_sweep_and_vth_commands(self):
+        for echo in (True, False):
+            data = fixture(True, 845, True, echo)
+            self.assertEqual(len(verify(data, 'auto-pll', False)), 20)
+            for before, after in ((b'up=3', b'up=2'), (b'ldo9=d6', b'ldo9=d5'),
+                                  (b'switches=36', b'switches=35'), (b'changed=1', b'changed=2'),
+                                  (b'khz=845000', b'khz=676000'), (b'vth=00', b'vth=ff')):
+                with self.subTest(marker=before), self.assertRaises(RuntimeError):
+                    self.assertIn(before, data)
+                    verify(data.replace(before, after, 1), 'auto-pll', False)
+            with self.assertRaises(RuntimeError):
+                verify(data, 'auto-pll', True)
+        with self.assertRaises(RuntimeError):
+            verify(fixture(True, 845, True), 'pll', False)
+
     @patch('time.sleep')
     def test_int_boot_release_before_mif(self, sleep):
         boot = b'~ # cat /sys/class/devfreq/hero-int/cur_freq\r\n528000000\r\nMIF_INT_END\r\n'

@@ -28,6 +28,16 @@ AUTO = {
         (442000, 728000, 1539, 6),
         (442000, 728000, 1794, 8),
     ),
+    'auto-pll': (
+        (442000, 728000, 1794, 12),
+        (442000, 728000, 845, 18),
+        (1586000, 728000, 1716, 23),
+        (1586000, 1976000, 1716, 23),
+        (442000, 1976000, 1716, 23),
+        (442000, 2080000, 1794, 24),
+        (442000, 728000, 845, 30),
+        (442000, 728000, 1794, 36),
+    ),
     'auto-full': (
         (442000, 728000, 1794, 18),
         (442000, 728000, 421, 27),
@@ -41,6 +51,7 @@ AUTO = {
 }
 SWEEP = ALL + ALL[-2::-1]
 STOP_LOW = ('low-pll', 'bus3-entry', 'lower')
+PLL_TRIAL = ('vth-pll', 'auto-pll')
 PROFILES = {
     'auto': tuple(row[2] for row in AUTO['auto']),
     'auto-full': SWEEP + tuple(row[2] for row in AUTO['auto-full'][1:]),
@@ -48,6 +59,8 @@ PROFILES = {
     'boundary': (1794, 1352, 1539, 1794),
     'upper': (1794, 1716, 1539, 1716, 1794),
     'pll': PLL + PLL[-2::-1],
+    'vth-pll': PLL[:4] + PLL[2::-1],
+    'auto-pll': PLL + PLL[-2::-1] + tuple(row[2] for row in AUTO['auto-pll'][1:]),
     'low-pll': PLL + PLL[-2:2:-1],
     'bus3-entry': PLL + (676,) + PLL[-1:2:-1],
     'lower': SWEEP[:-3],
@@ -115,11 +128,12 @@ def verify_capture(data, profile, require_ufs):
     boot = None
     calibrated = False
     crossed = False
+    up = down = missed = no_echo = 0
     for i, (start, end, rate) in enumerate(zip(starts, starts[1:] + [len(lines)], rates)):
         phase = lines[start:end]
         switches = AUTO[profile][i - auto_start][3] if i >= auto_start else i
         complete = (i == len(rates) - 1 and profile not in STOP_LOW or
-                    profile == 'auto-full' and i == auto_start)
+                    profile in ('auto-full', 'auto-pll') and i == auto_start)
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
                  f'complete={int(complete)} error=0')
         if phase[0] != f'MIF_SOURCE {state} int_khz={INT_MIN[rate] if i else 0}':
@@ -162,7 +176,23 @@ def verify_capture(data, profile, require_ufs):
         if (pmic['buck7_vsel'] != boot['buck7_vsel'] or pmic['dvs'] != expected_dvs
                 or pmic['asv_dvs'] != boot['asv_dvs']):
             raise RuntimeError(f'BUCK7 or LDO9 DVS mismatch at phase {i}')
-        if crossed and pmic['vth'] != (4 if rate >= 1539 else 0):
+        if profile in PLL_TRIAL:
+            if (pmic['buck7_vsel'], pmic['ldo9'], pmic['dvs'], pmic['asv_dvs']) != (
+                    0x80, 0xd6, 0x8e, 0x88):
+                raise RuntimeError(f'unexpected PLL trial rails at phase {i}')
+            if i and rates[i-1] >= 1539 > rate:
+                down += 1
+                no_echo = 0
+            if i and rates[i-1] < 1539 <= rate:
+                up += 1
+                no_echo = int(pmic['vth'] == 0)
+                missed += no_echo
+            marker = (f'MIF_VTH trial=1 up={up} down={down} '
+                      f'unconfirmed={missed} no_echo={no_echo}')
+            if (no_echo and boot['vth'] or
+                    [s for s in phase if s.startswith('MIF_VTH ')] != [marker]):
+                raise RuntimeError(f'wrong Vth command evidence at phase {i}')
+        if crossed and pmic['vth'] != (4 if rate >= 1539 and not no_echo else 0):
             raise RuntimeError(f'Vth readback mismatch at phase {i}')
         samples = [s for s in phase if s.startswith('mif_power ')]
         if len(samples) != 8 or any(not s.startswith(f'mif_power {state} ') for s in samples):
@@ -172,6 +202,20 @@ def verify_capture(data, profile, require_ufs):
             raise RuntimeError(f'BUCK1 selector and voltage disagree at phase {i}')
         values = [float(s.split('power_mw=')[1]) for s in samples]
         results.append((rate, mean(values)))
+    if profile in PLL_TRIAL:
+        commands = [s.split('hero_mif: Vth requested=')[1] for s in lines
+                    if 'hero_mif: Vth requested=' in s]
+        if len(commands) != up + down or up != down or not up:
+            raise RuntimeError('incomplete Vth command trace')
+        for i, line in enumerate(commands):
+            if i % 2:
+                pattern = r'04 readback=(00 checks=6|04 checks=[1-6]) changed=1'
+            else:
+                pattern = r'00 readback=00 checks=[1-6] changed=[01]'
+            if not re.fullmatch(pattern, line):
+                raise RuntimeError('wrong Vth command order or result')
+        if sum(s.startswith('04 readback=00') for s in commands) != missed:
+            raise RuntimeError('Vth echo count mismatch')
     return results
 
 
@@ -244,15 +288,10 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                 raise RuntimeError('no saved MIF console trail in this boot')
             print('\n'.join(trail[-16:]))
             return
-        for module, target, loadargs in (
-            (controller, 'hero_bus', 'inspect_only=1'),
-            (meter, 's2mps16_meter', ''),
-        ):
-            if not module:
-                continue
-            contents = module.read_bytes()
+        def upload(source, dest):
+            contents = source.read_bytes()
             encoded = base64.b64encode(contents)
-            port.write(b"base64 -d > /run/test-module.ko <<'MIF_METER_EOF'\n")
+            port.write(f"base64 -d > {dest} <<'MIF_METER_EOF'\n".encode())
             for i in range(0, len(encoded), 240):
                 port.write(encoded[i:i+240] + b"\n")
                 pending = port.read(port.in_waiting) if port.in_waiting else b''
@@ -260,8 +299,31 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                     output.write(pending)
             port.write(b"MIF_METER_EOF\n")
             hashed = hashlib.sha256(contents).hexdigest()
-            install = (f'echo "{hashed}  /run/test-module.ko" | sha256sum -c - && '
-                       f'{{ if grep -q "^{target} " /proc/modules; then rmmod {target}; fi; }} && '
+            port.write(f'echo "{hashed}  {dest}" | sha256sum -c - && /bin/echo MIF_HASH_OK\n'.encode())
+            record(8, b"\nMIF_HASH_OK\n")
+
+        args = 'inspect_only=1'
+        cycle = '/probe/mif-cycle.sh'
+        if profile in PLL_TRIAL:
+            if not controller or require_ufs or command or probe_only or repair_taskset:
+                raise ValueError('PLL trials require --controller and a fresh isolated RAM boot')
+            port.write(b'cat /proc/sys/kernel/hostname /sys/module/hero_bus/parameters/mif_trial; '
+                       b'/bin/echo MIF_PREFLIGHT_END\n')
+            pre = record(5, b'\nMIF_PREFLIGHT_END\n').replace(b'\r', b'').splitlines()
+            if (b'hero2lte-mif-ram' not in pre or
+                    b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in pre):
+                raise RuntimeError('isolated fresh RAM boot required')
+            args += ' mif_pll_trial=1'
+            cycle = '/run/mif-pll-cycle.sh'
+            upload(Path(__file__).with_name('mif-cycle.sh'), cycle)
+        for module, target, loadargs in (
+            (controller, 'hero_bus', args),
+            (meter, 's2mps16_meter', ''),
+        ):
+            if not module:
+                continue
+            upload(module, '/run/test-module.ko')
+            install = (f'{{ if grep -q "^{target} " /proc/modules; then rmmod {target}; fi; }} && '
                        f'insmod /run/test-module.ko {loadargs} && /bin/echo MIF_MODULE_READY\n')
             port.write(install.encode())
             record(8, b"\nMIF_MODULE_READY\n")
@@ -274,7 +336,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         wait_int_ready(port, record)
         if repair_taskset:
             port.write(b"sed -i '/taskset -c 4/d; s/taskset -c 0 //' /probe/mif-cycle.sh\n")
-        job = f"sh /probe/mif-cycle.sh 8 {profile} {int(require_ufs)}"
+        job = f"sh {cycle} 8 {profile} {int(require_ufs)}"
         port.write((job + " || echo MIF_RAM_TEST=FAIL\n").encode())
         data = record(60 + 22 * len(PROFILES[profile]), b"\nMIF_RAM_TEST=PASS\n")
     for stage, (rate, mw) in enumerate(verify_capture(data, profile, require_ufs)):
