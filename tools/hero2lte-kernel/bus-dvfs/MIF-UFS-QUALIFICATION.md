@@ -461,3 +461,17 @@ The follow-up package `boot-mif-selmif-usb` uses the same kernel and
 Ubuntu root with the repository's native ACM/NCM initramfs setup.
 Record the PMIC probe line and root filesystem before considering
 physical MIF changes. Both packages have matching BOOT rollback ZIPs.
+
+The follow-up passed BOOT readback and 13 protected hash comparisons.
+The native Ubuntu boot exposed COM15 and SSH over USB Ethernet. The
+root was a writable ext4 LVM volume on UFS. The regulator reported a
+verified sequence and SELMIF ff → ff, and the matched inspect-only
+module still read ff at 117 seconds. This boot inherited ff, so it
+did not exercise writing 00 → ff. Vth continued to read 00 at the boot
+frequency. The read-only MIF regression passed with all four PLLs
+at 3588 MHz and no hardware transitions. Wi-Fi and Docker became
+active after startup. The module was unloaded after verification.
+
+See `stability/mif-dvs-selmif-native-usb-first.log`,
+`stability/mif-dvs-selmif-native-regression-r2.log` and
+`stability/mif-dvs-selmif-native-final.log`.

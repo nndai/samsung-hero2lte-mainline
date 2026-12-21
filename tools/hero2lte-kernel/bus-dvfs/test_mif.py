@@ -3,6 +3,7 @@
 """Read-only SM-G935F MIF regression. Use with hero_bus loaded."""
 import argparse
 import collections
+import errno
 import itertools
 import json
 import os
@@ -28,8 +29,16 @@ def state():
         if cols and re.fullmatch('mout_mif[0-3]_mif_pll', cols[0]):
             clocks[cols[0]] = int(cols[4])
     require(len(clocks) == 4 and set(clocks.values()) == {3588000000}, clocks)
+    try:
+        interconnect = (params / 'int_state').read_text()
+    except OSError as exc:
+        if exc.errno != errno.ENODEV:
+            raise
+        # The inspect-only module leaves INT to the built-in provider.
+        interconnect = Path('/sys/class/devfreq/hero-int/cur_freq').read_text().strip()
+        require(interconnect in ('400000000', '528000000'), interconnect)
     return dict(boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
-                pll=clocks, interconnect=(params / 'int_state').read_text())
+                pll=clocks, interconnect=interconnect)
 
 
 def minlocks():
