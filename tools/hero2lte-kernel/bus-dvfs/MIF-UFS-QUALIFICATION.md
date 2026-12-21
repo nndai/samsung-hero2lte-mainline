@@ -547,3 +547,64 @@ Start the test manually with
 Keep the host collecting the output over USB or run it as a transient
 systemd service with output redirected to a log, then verify that log
 with `capture-mif-serial.py --profile auto-pll --verify-log`.
+
+## Ubuntu RAM and UFS benchmark
+
+The S7 edge ran Ubuntu from writable ext4 on UFS LVM. The RAM
+benchmark used the fixed 1794 MHz MIF state and the installed
+`ram-bandwidth` tool. Five runs per CPU used 128 MiB buffers and
+the normal schedutil CPU governor.
+
+| CPU affinity | Read MiB/s | Write MiB/s | Copy MiB/s |
+| --- | ---: | ---: | ---: |
+| CPU0 (A53) | 2557.65 | 4000.13 | 2264.29 |
+| CPU4 (Mongoose) | 8492.55 | 9026.73 | 6860.07 |
+
+UFS used a 512 MiB ext4 scratch file, direct I/O, and one libaio
+job at a time. Each measurement ran for eight seconds after a
+one-second ramp. Write jobs flushed at the end.
+
+| Job | QD1 | QD16 |
+| --- | ---: | ---: |
+| 1 MiB sequential read | 165.27 MiB/s | 220.76 MiB/s |
+| 1 MiB sequential write | 51.50 MiB/s | 59.91 MiB/s |
+| 4 KiB random read | 889 IOPS | 8743 IOPS |
+| 4 KiB random write | 738 IOPS | 673 IOPS |
+
+All eight fio jobs returned zero errors. Sequential write completion
+latency at QD16 had a p99 of 826 ms in this run. The full reports are
+`stability/dvfs-long-ram-fixed.json` and
+`stability/dvfs-long-ufs-fixed.json`.
+
+Random dependent reads over a 64 MiB working set took a median
+136.13 ns on CPU0 and 140.70 ns on CPU4 across three trials.
+The 64 KiB, 512 KiB and 4 MiB results are also in
+`stability/dvfs-long-ram-latency.log`.
+
+### Concurrent UFS and MIF stress
+
+The first attempt stopped at a test assertion that expected 12
+adjacent steps per one-way CPU request. The path has six steps.
+Its 1117 direct write and read comparisons passed. The corrected
+run finished 150 full cycles in 642.73 seconds.
+
+The controller reported 1836 successful MIF steps including setup
+and restoration. The kernel trace covered all 1800 steps in the
+stress window. Of those, 298 steps overlapped a timed write, flush,
+direct read and data comparison interval. The worker completed 3567
+one-MiB write and read comparisons. The 35 RAM retention checks and
+20 additional filesystem comparisons passed. Vth read back zero on
+all 153 upward requests. The captured trace showed no I/O error,
+oops, panic or lockup.
+
+The full 128 MiB scratch file matched SHA-256
+`4e9b3997373f03892b10886f4cfb18160ce4cc0db73d45a6654209d980b0d545`
+after a normal reboot. Ubuntu returned to UFS with Wi-Fi and Docker
+active. The test restored fixed 1794 MHz and removed the scratch
+data after verification.
+
+The logs under `stability/` are `dvfs-long-mif.log`,
+`dvfs-long-ufs-integrity.log`, `dvfs-long-kernel-live.log` and
+`dvfs-long-after-reboot.log`. Replay the host checks with
+`capture-mif-serial.py --profile auto-pll --verify-log` and
+`verify-native-stress.py`.

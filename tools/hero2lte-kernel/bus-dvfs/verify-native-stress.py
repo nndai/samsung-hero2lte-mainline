@@ -36,19 +36,28 @@ def main():
         raise RuntimeError("storage worker did not cover the full transition window")
     switches = []
     pending = None
-    for stamp, event in re.findall(
-            r"^\[\s*([\d.]+)\] hero_mif: (start|verified) ", kernel, re.M):
-        when = float(stamp)
-        if event == "start":
-            pending = when
-        elif pending is not None:
-            if first - .01 <= pending and when <= last + .01:
-                switches.append((pending, when))
+    for start in re.finditer(
+            r"^\[\s*([\d.]+)\] hero_mif: (?:start (\d+) ->|verified) (\d+) kHz",
+            kernel, re.M):
+        when, source, dest = start.groups()
+        if source:
+            pending = (float(when), int(source), int(dest))
+        elif pending is not None and pending[2] == int(dest):
+            switches.append((*pending, float(when)))
             pending = None
-    if not switches:
-        raise RuntimeError("kernel transition timestamps missing")
+    levels = (845000, 1014000, 1144000, 1352000, 1539000, 1716000, 1794000)
+    cycle = levels + levels[-2::-1]
+    expected = list(zip(cycle, cycle[1:])) * 150
+    candidates = [i for i, (begin, src, dst, _) in enumerate(switches)
+                  if abs(begin - first) < .5 and (src, dst) == expected[0]]
+    if len(candidates) != 1:
+        raise RuntimeError("could not locate the start of the stress transitions")
+    start = candidates[0]
+    switches = switches[start:start + len(expected)]
+    if [(src, dst) for _, src, dst, _ in switches] != expected:
+        raise RuntimeError("incomplete kernel trace for the 150 MIF cycles")
     overlap = 0
-    for begin, end in switches:
+    for begin, _, _, end in switches:
         index = bisect_right(ends, begin)
         overlap += index < len(starts) and starts[index] < end
     if not overlap:
