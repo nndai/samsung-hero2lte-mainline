@@ -268,7 +268,8 @@ static int samsung_pll35xx_set_rate(struct clk_hw *hw, unsigned long drate,
 
 	tmp = readl_relaxed(pll->con_reg);
 
-	if (!(samsung_pll35xx_mp_change(pll->type, rate, tmp))) {
+	if (pll->type != pll_14170_bus3 &&
+	    !samsung_pll35xx_mp_change(pll->type, rate, tmp)) {
 		/* If only s change, change just s value only*/
 		tmp &= ~(PLL35XX_SDIV_MASK << PLL35XX_SDIV_SHIFT);
 		tmp |= rate->sdiv << PLL35XX_SDIV_SHIFT;
@@ -279,7 +280,8 @@ static int samsung_pll35xx_set_rate(struct clk_hw *hw, unsigned long drate,
 
 	/* Set PLL lock time. */
 	if (pll->type == pll_142xx || pll->type == pll_1017x ||
-	    pll->type == pll_a9fracm || pll->type == pll_141xx)
+	    pll->type == pll_a9fracm || pll->type == pll_141xx ||
+	    pll->type == pll_14170_bus3)
 		writel_relaxed(rate->pdiv * PLL142XX_LOCK_FACTOR,
 			pll->lock_reg);
 	else
@@ -293,6 +295,13 @@ static int samsung_pll35xx_set_rate(struct clk_hw *hw, unsigned long drate,
 	tmp |= (rate->mdiv << mdiv_shift) |
 			(rate->pdiv << PLL35XX_PDIV_SHIFT) |
 			(rate->sdiv << PLL35XX_SDIV_SHIFT);
+	/* Samsung 57af758d S5E8890-pll.c _clk_pll141xx_set_pms().
+	 * Apply both control bits in the same write as PMS.
+	 */
+	if (pll->type == pll_14170_bus3) {
+		tmp &= ~BIT(26);
+		tmp |= BIT(5);
+	}
 	writel_relaxed(tmp, pll->con_reg);
 
 	/* Wait for PLL lock if the PLL is enabled */
@@ -1640,6 +1649,7 @@ static void __init _samsung_clk_register_pll(struct samsung_clk_provider *ctx,
 	case pll_142xx:
 	case pll_1419x:
 	case pll_141xx:
+	case pll_14170_bus3:
 	case pll_1017x:
 	case pll_a9fracm:
 		pll->enable_offs = PLL35XX_ENABLE_SHIFT;

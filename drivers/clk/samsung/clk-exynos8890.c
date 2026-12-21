@@ -1502,7 +1502,7 @@ static const struct samsung_pll_rate_table aud_pll_rates[] __initconst = {
 	PLL_36XX_RATE(26 * MHZ, 135475200U, 42, 1, 3, -20665),
 };
 
-static const struct samsung_pll_clock top_pll_clks[] __initconst = {
+static struct samsung_pll_clock top_pll_clks[] __initdata = {
 	PLL(pll_141xx, CLK_FOUT_G3D_PLL, "fout_g3d_pll", "oscclk", G3D_PLL_LOCK,
 	    G3D_PLL_CON0, g3d_pll_rates),
 	PLL(pll_141xx, CLK_FOUT_BUS0_PLL, "fout_bus0_pll", "oscclk",
@@ -2664,6 +2664,18 @@ static const struct samsung_cmu_info top_cmu_info __initconst = {
 
 static void __init exynos8890_cmu_top_init(struct device_node *np)
 {
+	unsigned int i;
+
+	/* Only use Samsung's 14170 sequence on the storage-free MIF image. */
+	if (!IS_ENABLED(CONFIG_SCSI_UFSHCD) && !IS_ENABLED(CONFIG_MMC) &&
+	    of_machine_is_compatible("samsung,hero2lte") &&
+	    of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test") &&
+	    !of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test")) {
+		for (i = 0; i < ARRAY_SIZE(top_pll_clks); i++)
+			if (top_pll_clks[i].id == CLK_FOUT_BUS3_PLL)
+				top_pll_clks[i].type = pll_14170_bus3;
+	}
+
 	exynos8890_init_clocks(np, &top_cmu_info);
 	samsung_cmu_register_one(np, &top_cmu_info);
 }

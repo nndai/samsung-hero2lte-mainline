@@ -210,7 +210,7 @@ static int mif_set_bus3(u32 khz)
 {
 	void __iomem *top = mif_register(CMU_TOP_BASE);
 	unsigned long hz = khz * 1000UL;
-	u32 val;
+	u32 val, lock, p;
 	int ret;
 
 	if (trial.completed != 1 || khz != matrix[trial.target][MIF_N - 1])
@@ -226,6 +226,15 @@ static int mif_set_bus3(u32 khz)
 						val & HERO_MIF_PLL_LOCKED, 1, 1000);
 		if (ret)
 			return ret;
+		/* Match the donor's PMS write and lock counter before PSCDC
+		 * can take DRAM off its temporary BUS0 source.
+		 */
+		lock = readl(top + 0x60);
+		p = FIELD_GET(GENMASK(13, 8), val);
+		pr_notice("hero_mif: BUS3 %u kHz con0=%08x lock=%u expected=%u\n",
+			  khz, val, lock, p * 150);
+		if (!p || lock != p * 150 || (val & (BIT(26) | BIT(5))) != BIT(5))
+			return -EIO;
 	}
 	if (!matrix[trial.target][0] && !hero2lte_bus3_pll_ok(top, hz))
 		return -EIO;
@@ -581,6 +590,41 @@ static const struct kernel_param_ops live_clock_sources_ops = {
 	.get = live_clock_sources_get,
 };
 module_param_cb(mif_clock_sources, &live_clock_sources_ops, NULL, 0400);
+
+/* Samsung 57af758d S5E8890-pll.c _clk_pll141xx_set_pms() clears
+ * bit 26 and sets bit 5. The generic CCF rate change preserves them.
+ * Inspect the boot settings without changing either clock or rail.
+ */
+static int mif_bus3_get(char *buf, const struct kernel_param *kp)
+{
+	void __iomem *top;
+	u32 con, p;
+	int ret;
+
+	if (!inspect_only)
+		return -EPERM;
+	guard(mutex)(&bus_lock);
+	ret = mif_pscdc_idle();
+	if (!ret)
+		ret = acquire_live_resources();
+	if (ret)
+		return ret;
+	top = mif_register(CMU_TOP_BASE);
+	con = readl(top + 0x160);
+	p = FIELD_GET(GENMASK(13, 8), con);
+	ret = sysfs_emit(buf, "con0=%08x lock=%u expected_lock=%u pms_flags_match=%u\n",
+			 con, readl(top + 0x60), p * 150,
+			 (con & (BIT(26) | BIT(5))) == BIT(5));
+	ret += sysfs_emit_at(buf, ret, "mux=%08x stat=%08x bus=%08x sel=%08x div=%08x gate=%08x\n",
+			     readl(top + 0x20c), readl(top + 0x50c),
+			     readl(top + HERO_MIF_BUS_SEL), readl(top + 0x688),
+			     readl(top + 0x4f8), readl(top + 0x998));
+	release_live_resources();
+	return ret;
+}
+
+static const struct kernel_param_ops mif_bus3_ops = { .get = mif_bus3_get };
+module_param_cb(mif_bus3_state, &mif_bus3_ops, NULL, 0400);
 
 static const struct kernel_param_ops live_clocks_ops = { .get = live_clocks_get };
 module_param_cb(mif_live_clocks, &live_clocks_ops, NULL, 0400);

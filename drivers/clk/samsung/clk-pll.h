@@ -56,6 +56,7 @@ enum samsung_pll_type {
 	pll_1431x,
 	pll_a9fracm,
 	pll_a9fraco,
+	pll_14170_bus3,
 };
 
 #define PLL_RATE(_fin, _m, _p, _s, _k, _ks) \
