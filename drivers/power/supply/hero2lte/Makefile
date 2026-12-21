@@ -7,6 +7,9 @@ obj-y += drivers/battery/sec_adc.o
 obj-y += drivers/battery/sec_battery.o
 obj-y += drivers/mfd/max77854-irq.o
 obj-y += drivers/mfd/max77854.o
+ifeq ($(CONFIG_LEDS_CLASS),y)
+obj-y += drivers/leds/leds-max77854-rgb.o
+endif
 obj-y += drivers/staging/samsung/sec_notifier/vbus_notifier.o
 obj-y += drivers/muic/muic-core.o
 obj-y += drivers/muic/muic_notifier.o

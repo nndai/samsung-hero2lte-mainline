@@ -65,9 +65,9 @@ static struct mfd_cell max77854_devs[] = {
 #if defined(CONFIG_MOTOR_DRV_MAX77854)
 	{ .name = "max77854-haptic", },
 #endif /* CONFIG_MAX77854_HAPTIC */
-#if defined(CONFIG_LEDS_MAX77854_RGB)
+#ifdef CONFIG_LEDS_CLASS
 	{ .name = "leds-max77854-rgb", },
-#endif /* CONFIG_LEDS_MAX77854_RGB */
+#endif
 #if defined(CONFIG_LEDS_MAX77854_FLASH)
 	{ .name = "max77854-flash", },
 #endif
