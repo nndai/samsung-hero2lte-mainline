@@ -175,15 +175,20 @@ report_error() {
 		echo 0 > /sys/class/power_supply/battery/batt_slate_mode || :
 	fi
 	dmesg | grep -E 'hero_mif:|hero_bus:|hero-int:' | tail -20 || :
-	if [ "$native_ubuntu" = 1 ] &&
-	   ! grep -q '^khz=1794000 .* error=0$' "$param/mif_trial"; then
-		# Any previous write used a dedicated file. Reboot if the
-		# clock cannot be restored within this test's watchdog window.
-		restore_limit || sync
-	else
-		restore_limit
+	if restore_limit; then
+		if [ "$native_ubuntu" = 1 ] && [ "${watchdog_open:-0}" = 1 ]; then
+			printf V >&9
+			exec 9>&-
+		fi
+	elif [ "$native_ubuntu" = 1 ]; then
+		sync
 	fi
 	if [ -n "${scratch:-}" ]; then rm -f -- "$scratch"; fi
+	if [ -n "${seed:-}" ]; then rm -f -- "$seed"; fi
+	if [ -n "${readback:-}" ]; then rm -f -- "$readback"; fi
+	if [ "$native_ubuntu" = 1 ] && [ "${fifos_ready:-0}" = 1 ]; then
+		rm -f -- /run/mif-retention-in /run/mif-retention-out
+	fi
 }
 trap report_error EXIT
 echo "$little_max" > "$a53/scaling_max_freq"
@@ -206,6 +211,7 @@ test "$(cat "$watchdog/identity")" = 'S3C2410 Watchdog'
 test -c /dev/watchdog0
 test "$(cat "$watchdog/timeout")" -ge 15
 exec 9>/dev/watchdog0
+watchdog_open=1
 kick() { printf . >&9; }
 
 board_power() {
@@ -248,6 +254,7 @@ if [ "$automatic" = 1 ]; then
 fi
 
 mkfifo /run/mif-retention-in /run/mif-retention-out
+fifos_ready=1
 exec 7<>/run/mif-retention-in
 exec 8<>/run/mif-retention-out
 "$probe/ram-retention" <&7 >&8 9>&- &
