@@ -37,3 +37,7 @@
 	/delete-property/ regulator-always-on;
 	/delete-property/ regulator-boot-on;
 };
+
+&{/battery} {
+	samsung,disable-wireless-charging;
+};

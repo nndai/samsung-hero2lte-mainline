@@ -3583,7 +3583,9 @@ static void sec_bat_monitor_work(
 	dev_dbg(battery->dev, "%s: Start\n", __func__);
 	c_ts = ktime_to_timespec64(ktime_get_boottime());
 
-	if (!battery->wc_enable) {
+	if (!battery->wc_enable &&
+	    !of_property_read_bool(battery->dev->of_node,
+				   "samsung,disable-wireless-charging")) {
 		pr_info("%s: wc_enable(%d), cnt(%d)\n",
 			__func__, battery->wc_enable, battery->wc_enable_cnt);
 		if (battery->wc_enable_cnt > battery->wc_enable_cnt_value) {
@@ -7872,6 +7874,15 @@ static int sec_battery_probe(struct platform_device *pdev)
 	battery->wc_enable = 1;
 	battery->wc_enable_cnt = 0;
 	battery->wc_enable_cnt_value = 3;
+	if (of_property_read_bool(pdev->dev.of_node,
+				  "samsung,disable-wireless-charging") &&
+	    gpio_is_valid(pdata->wpc_en)) {
+		/* Samsung WC_CONTROL=0 drives the active-low WPC_EN high. */
+		if (!gpio_direction_output(pdata->wpc_en, 1))
+			battery->wc_enable = false;
+		else
+			dev_warn(&pdev->dev, "could not disable WPC receiver\n");
+	}
 	battery->pre_chg_temp = 0;
 #if defined(CONFIG_ENG_BATTERY_CONCEPT)
 	battery->stability_test = 0;
