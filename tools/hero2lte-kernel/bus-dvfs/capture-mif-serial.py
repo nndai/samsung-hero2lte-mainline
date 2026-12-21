@@ -4,6 +4,7 @@
 import argparse
 import base64
 import hashlib
+from collections import Counter
 from pathlib import Path
 import re
 from statistics import mean
@@ -27,7 +28,7 @@ def connect(timeout, path):
     raise RuntimeError('MIF RAM test USB console did not enumerate')
 
 
-def capture(log, probe_only, path, repair_taskset, command, meter, controller, profile):
+def capture(log, probe_only, path, repair_taskset, command, meter, controller, profile, require_ufs):
     with connect(35, path) as port, log.open('xb') as output:
         def record(duration, marker):
             end = time.monotonic() + duration
@@ -116,5 +117,8 @@ if __name__ == '__main__':
     parser.add_argument('--meter', type=Path, help='install verified meter into RAM before the test')
     parser.add_argument('--controller', type=Path, help='install a verified replacement hero_bus into RAM')
     parser.add_argument('--profile', choices=('adjacent', 'upper', 'boundary', 'pll'), default='adjacent')
+    parser.add_argument('--require-ufs', action='store_true', help='check the read-only UFS trial')
     options = parser.parse_args()
-    capture(options.log, options.probe_only, options.port, options.repair_taskset, options.command, options.meter, options.controller, options.profile)
+    if options.require_ufs and options.profile != 'upper':
+        parser.error('--require-ufs requires --profile upper')
+    capture(options.log, options.probe_only, options.port, options.repair_taskset, options.command, options.meter, options.controller, options.profile, options.require_ufs)
