@@ -439,3 +439,25 @@ The current build does not port that setup. The PMIC check needs to
 hold before the seven-level profile can be used here. The test now
 rejects this state before arming the watchdog. No whole-device energy
 comparison or writable Ubuntu qualification was recorded.
+
+### Native Ubuntu PMIC initialization trial
+
+Commit `32752fe3f` adds an opt-in hero2lte device tree for the native
+Ubuntu/LVM image. It keeps the memory clock policy at its boot state.
+The 24 PWREN_MIF sequence bytes match Samsung 4.4 at `57af758d`,
+including the hero2lte BUCK11 branch and the two board LDO values.
+The trial verifies each sequence byte before changing SELMIF from
+0x00 to 0xff. If SELMIF is already 0xff and the sequence differs,
+the probe reports an error and leaves the live sequence alone.
+
+TWRP verified the BOOT readback and 13 protected-area hashes. The
+first package reused the base LVM initramfs without the composite USB
+setup. A recovery capture showed a systemd poweroff request followed
+by a failed kernel poweroff and a panic on PID 1 exit. The excerpt
+does not contain the early PMIC probe. See
+`stability/mif-selmif-ubuntu-pstore.log`.
+
+The follow-up package `boot-mif-selmif-usb` uses the same kernel and
+Ubuntu root with the repository's native ACM/NCM initramfs setup.
+Record the PMIC probe line and root filesystem before considering
+physical MIF changes. Both packages have matching BOOT rollback ZIPs.
