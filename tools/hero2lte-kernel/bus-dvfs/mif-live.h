@@ -1228,6 +1228,20 @@ static const struct kernel_param_ops live_trial_ops = {
 };
 module_param_cb(mif_trial, &live_trial_ops, NULL, 0600);
 
+static int mif_frequency_get(char *buf, const struct kernel_param *kp)
+{
+	if (!READ_ONCE(auto_active) && !READ_ONCE(trial_armed))
+		return -ENODATA;
+
+	return sysfs_emit(buf, "%u\n", mif_levels[READ_ONCE(live_level)]);
+}
+
+static const struct kernel_param_ops mif_frequency_ops = {
+	.get = mif_frequency_get,
+};
+module_param_cb(mif_frequency_khz, &mif_frequency_ops, NULL, 0444);
+MODULE_PARM_DESC(mif_frequency_khz, "Last verified DRAM operating frequency in kHz");
+
 static int live_int_floor_get(char *buf, const struct kernel_param *kp)
 {
 	guard(mutex)(&bus_lock);

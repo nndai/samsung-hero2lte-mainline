@@ -101,16 +101,64 @@ static J *processor(void) {
     }
     put(o,"cpu",cpu);put(o,"cores",freq);put(o,"residency",res);put(o,"load",text("/proc/loadavg"));
     put(o,"temp",temperatures(true));
-    J *mem=obj();f=fopen("/proc/meminfo","re");
+    return o;
+}
+
+static J *memory(void)
+{
+    char line[256], key[40], unit[8];
+    J *o = obj(), *mem = obj();
+    FILE *f = fopen("/proc/meminfo", "re");
     while(f && fgets(line,sizeof line,f)){
         long long kb;
-        if(sscanf(line,"%39[^:]: %lld",key,&kb)==2 &&
-          (!strcmp(key,"MemTotal")||!strcmp(key,"MemAvailable")||!strcmp(key,"Cached")||
-           !strcmp(key,"Buffers")||!strcmp(key,"Dirty")||!strcmp(key,"Slab")||!strcmp(key,"AnonPages")||!strcmp(key,"MemFree")||
-           !strcmp(key,"SwapTotal")||!strcmp(key,"SwapFree")))put(mem,key,num(kb));
+        if (sscanf(line, "%39[^:]: %lld %7s", key, &kb, unit) == 3 && !strcmp(unit, "kB"))
+            put(mem, key, num(kb));
     }
     if(f)fclose(f);
     put(o,"mem",mem);return o;
+}
+
+static J *memory_clock(void)
+{
+    J *o = obj();
+    put(o, "mifMHz", number("/sys/module/hero_bus/parameters/mif_frequency_khz", 1000));
+    return o;
+}
+
+static J *interconnect(void)
+{
+    J *o = obj(), *clock = obj();
+    const char *base = "/sys/class/devfreq/hero-int";
+    char path[128];
+    const char *fields[] = {"cur_freq", "min_freq", "max_freq", "governor"};
+    for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+        snprintf(path, sizeof path, "%s/%s", base, fields[i]);
+        put(clock, fields[i], i == 3 ? text(path) : number(path, 1000000));
+    }
+    put(o, "intClock", clock);
+    return o;
+}
+
+static J *cpu_policy(void)
+{
+    J *o = obj(), *policies = arr();
+    for (int cluster = 0; cluster <= 4; cluster += 4) {
+        char path[128];
+        J *policy = obj();
+        const char *fields[] = {"scaling_governor", "scaling_driver", "affected_cpus",
+                                "cpuinfo_min_freq", "cpuinfo_max_freq"};
+        for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+            snprintf(path, sizeof path, "/sys/devices/system/cpu/cpufreq/policy%d/%s",
+                     cluster, fields[i]);
+            put(policy, fields[i], i < 3 ? text(path) : number(path, 1000));
+        }
+        add(policies, policy);
+    }
+    put(o, "cpuPolicy", policies);
+    put(o, "onlineCPU", text("/sys/devices/system/cpu/online"));
+    put(o, "idleDriver", text("/sys/devices/system/cpu/cpuidle/current_driver"));
+    put(o, "idleGovernor", text("/sys/devices/system/cpu/cpuidle/current_governor"));
+    return o;
 }
 static J *identity(void){
     J *o=obj();struct utsname u;
@@ -150,7 +198,37 @@ static J *battery(void){
     put(o,"battery",b);return o;
 }
 static J *swapinfo(void){
-    J *o=obj();put(o,"swap",text("/proc/swaps"));put(o,"zram",text("/sys/block/zram0/mm_stat"));return o;
+    J *o=obj();put(o,"swap",text("/proc/swaps"));put(o,"zram",text("/sys/block/zram0/mm_stat"));
+    put(o, "zramAlgorithm", text("/sys/block/zram0/comp_algorithm"));
+    put(o, "zramCapacity", number("/sys/block/zram0/disksize", 1));
+    return o;
+}
+
+static J *storage_info(void)
+{
+    static const struct { const char *key, *path; } files[] = {
+        {"ufsModel", "/sys/block/sda/device/model"},
+        {"ufsVendor", "/sys/block/sda/device/vendor"},
+        {"ufsRevision", "/sys/block/sda/device/rev"},
+        {"ufsState", "/sys/block/sda/device/state"},
+        {"ufsSectorSize", "/sys/block/sda/queue/logical_block_size"},
+        {"ufsDiscardMax", "/sys/block/sda/queue/discard_max_bytes"},
+        {"ufsRuntime", "/sys/bus/platform/devices/155a0000.ufs/power/runtime_status"},
+        {"ufsLink", "/sys/bus/platform/devices/155a0000.ufs/power_info/link_state"},
+        {"ufsGear", "/sys/bus/platform/devices/155a0000.ufs/power_info/gear"},
+        {"ufsLanes", "/sys/bus/platform/devices/155a0000.ufs/power_info/lane"},
+        {"ufsMode", "/sys/bus/platform/devices/155a0000.ufs/power_info/mode"},
+        {"ufsRate", "/sys/bus/platform/devices/155a0000.ufs/power_info/rate"},
+        {"ufsDevicePower", "/sys/bus/platform/devices/155a0000.ufs/power_info/dev_pm"},
+        {"sdName", "/sys/block/mmcblk0/device/name"},
+        {"sdType", "/sys/block/mmcblk0/device/type"},
+        {"sdReadOnly", "/sys/block/mmcblk0/ro"},
+    };
+    J *o = obj(), *info = obj();
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++)
+        put(info, files[i].key, text(files[i].path));
+    put(o, "storageInfo", info);
+    return o;
 }
 static J *disks(void) {
     J *o=obj(),*all=obj();char path[128],line[512];
@@ -330,7 +408,7 @@ static J *display(void){
 }
 
 #define P(x) (1u<<(x))
-#define SYS (P(OVERVIEW)|P(HARDWARE))
+#define SYS (P(OVERVIEW)|P(CPU))
 static struct collector {
     unsigned pages;
     int period;
@@ -339,11 +417,14 @@ static struct collector {
     J *cache;
 } jobs[]={
     {SYS,1,processor,0,NULL},{SYS,3600,identity,0,NULL},{P(OVERVIEW)|P(POWER),2,battery,0,NULL},
-    {P(OVERVIEW)|P(STORAGE),30,rootfs,0,NULL},{P(HARDWARE)|P(STORAGE),5,swapinfo,0,NULL},
+    {P(OVERVIEW)|P(RAM),3,memory,0,NULL},{P(RAM),3,memory_clock,0,NULL},
+    {P(CPU)|P(RAM),3,interconnect,0,NULL},{P(CPU),15,cpu_policy,0,NULL},
+    {P(OVERVIEW)|P(STORAGE),30,rootfs,0,NULL},{P(RAM),5,swapinfo,0,NULL},
+    {P(STORAGE),5,storage_info,0,NULL},
     {P(STORAGE),2,disks,0,NULL},{P(NETWORK),1,traffic,0,NULL},{P(NETWORK)|P(OVERVIEW),5,wireless,0,NULL},
     {P(PROCESSES),3,processes,0,NULL},{P(SERVICES),15,services,0,NULL},
-    {P(OVERVIEW),5,display,0,NULL},{P(HARDWARE),1,cpu_idle,0,NULL},
-    {P(HARDWARE),5,other_temperatures,0,NULL}
+    {P(OVERVIEW),5,display,0,NULL},{P(CPU),1,cpu_idle,0,NULL},
+    {P(CPU),5,other_temperatures,0,NULL}
 };
 J *snapshot(enum page id,double now){
     static char boot[64];if(!*boot)readfile("/proc/sys/kernel/random/boot_id",boot,sizeof boot);

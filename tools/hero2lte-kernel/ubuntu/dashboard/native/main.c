@@ -19,9 +19,10 @@
 #include <time.h>
 
 #define LIMIT 24
-static const char *paths[]={"/events/overview","/events/hardware","/events/power","/events/storage",
-                            "/events/network","/events/services","/events/logs","/events/processes"};
-static int period[]={2,1,2,2,1,15,15,3};
+static const char *paths[NPAGES]={"/events/overview","/events/cpu","/events/power","/events/storage",
+                                 "/events/network","/events/services","/events/logs","/events/processes",
+                                 "/events/ram"};
+static const int period[NPAGES]={2,1,2,2,1,15,15,3,3};
 static struct evhttp_request *clients[LIMIT];
 static int pages[LIMIT], intervals[LIMIT];
 static int cadence(int page){
@@ -236,6 +237,10 @@ static void page_request(struct evhttp_request *req,void *arg){
     if (!strcmp(query, "?min=5")) minimum = 5;
     else if (!strcmp(query, "?min=10")) minimum = 10;
     else if (*query) goto forbidden;
+    if (length == strlen("/events/hardware") && !strncmp(url, "/events/hardware", length)) {
+        url = paths[CPU];
+        length = strlen(url);
+    }
     for(int p=0;p<NPAGES;p++)if(length==strlen(paths[p]) && !strncmp(url,paths[p],length)){
 
         /* A vanished Wi-Fi client may never send FIN. Bound unacknowledged writes. */

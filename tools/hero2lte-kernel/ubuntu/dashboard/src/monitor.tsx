@@ -132,7 +132,11 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
   const dev = s.dev
   const root = s.root
   const speed = (value: number) => units(value, prefs.bits, true)
-  const [original, compressed, physical] = (s.zram || '').trim().split(/\s+/).map(Number)
+  const [original, compressed, physical, zramLimit, zramPeak, samePages, compactedPages, hugePages] =
+    (s.zram || '').trim().split(/\s+/).filter(Boolean).map(Number)
+  const mhz = (value?: number | null) => fmt(value ?? NaN, 0, ' MHz')
+  const fieldValue = (value?: string) => value || '—'
+  const storageInfo = s.storageInfo ?? {}
   const cluster = (start: number) => {
     const loads = Array.from({ length: 4 }, (_, i) => r.load('cpu' + (start + i))).filter(Number.isFinite)
     return fmt(loads.reduce((a, b) => a + b, 0) / loads.length, 2, '%')
@@ -193,7 +197,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
       'cpu',
       'green',
       r.load('cpu'),
-      'hardware',
+      'cpu',
     ],
     [
       'Memory used',
@@ -203,7 +207,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
       'memory',
       'blue',
       ram,
-      'hardware',
+      'ram',
     ],
     [
       'Root free',
@@ -223,7 +227,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
       'temp',
       'amber',
       peak,
-      'hardware',
+      'cpu',
     ],
   ] as const
   const health = (
@@ -257,13 +261,13 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
               'storage',
               true,
             ],
-            ['usb', 'USB console', s.hostname, feed.error ? 'Stale' : 'Online', 'hardware', !feed.error],
+            ['usb', 'USB console', s.hostname, feed.error ? 'Stale' : 'Online', 'cpu', !feed.error],
             [
               'screen',
               'Framebuffer',
               'OLED console',
               s.oled === '0' ? 'Unblanked' : s.oled ? 'Blanked' : 'Unknown',
-              'hardware',
+              'cpu',
               null,
             ],
           ] as const
@@ -332,7 +336,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
             {!native && <Processes r={r} short />}
           </>
         )
-      case 'hardware':
+      case 'cpu':
         return (
           <>
             <Summary
@@ -340,32 +344,34 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 ['Total CPU', fmt(r.load('cpu'), 2, '%')],
                 ['Cortex-A53', cluster(0)],
                 ['Mongoose M1', cluster(4)],
-                ['RAM used', fmt(r.ram, 2, '%')],
+                ['INT bus', mhz(s.intClock?.cur_freq)],
               ]}
             />
             <Cores r={r} />
             <Grid>
-              <Panel title="Memory & swap">
+              <Panel title="Clock and idle policy">
                 <Facts
                   rows={[
-                    ['RAM', mb(m.MemTotal)],
-                    ['Available', mb(m.MemAvailable)],
-                    ['Cached', mb(m.Cached)],
-                    ['Free / buffers', mb(m.MemFree) + ' / ' + mb(m.Buffers)],
-                    ['Anonymous / slab', mb(m.AnonPages) + ' / ' + mb(m.Slab)],
-                    ['Dirty pages', mb(m.Dirty)],
-                    ['Swap used', mb(m.SwapTotal - m.SwapFree) + ' / ' + mb(m.SwapTotal)],
-                    ['ZRAM physical use', units(physical)],
-                    [
-                      'Swap devices',
-                      s.swap
-                        .split('\n')
-                        .slice(1)
-                        .map((x) => x.split(/\s/)[0])
-                        .join(', ') || 'None',
-                    ],
+                    ['Online CPUs', fieldValue(s.onlineCPU)],
+                    ['Idle driver', fieldValue(s.idleDriver)],
+                    ['Idle governor', fieldValue(s.idleGovernor)],
+                    ['INT governor', fieldValue(s.intClock?.governor)],
+                    ['INT minimum', mhz(s.intClock?.min_freq)],
+                    ['INT maximum', mhz(s.intClock?.max_freq)],
                   ]}
                 />
+                {s.cpuPolicy && (
+                  <Table
+                    columns={['CPUs', 'Governor', 'Driver', 'Hardware min', 'Hardware max']}
+                    rows={s.cpuPolicy.map((policy) => [
+                      policy.affected_cpus || '—',
+                      policy.scaling_governor || '—',
+                      policy.scaling_driver || '—',
+                      mhz(policy.cpuinfo_min_freq),
+                      mhz(policy.cpuinfo_max_freq),
+                    ])}
+                  />
+                )}
               </Panel>
               <Panel title="Thermal zones" note="Current readings from the kernel">
                 <Table
@@ -407,6 +413,45 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 health
               )}
             </Grid>
+          </>
+        )
+      case 'ram':
+        return (
+          <>
+            <Summary items={[
+              ['RAM total', mb(m.MemTotal)],
+              ['RAM available', mb(m.MemAvailable)],
+              ['RAM (MIF)', mhz(s.mifMHz)],
+              ['INT bus', mhz(s.intClock?.cur_freq)],
+            ]} />
+            <Grid>
+              <Panel title="Memory clocks">
+                <Facts rows={[
+                  ['RAM (MIF)', mhz(s.mifMHz)],
+                  ['INT current', mhz(s.intClock?.cur_freq)],
+                  ['INT minimum', mhz(s.intClock?.min_freq)],
+                  ['INT maximum', mhz(s.intClock?.max_freq)],
+                  ['INT governor', fieldValue(s.intClock?.governor)],
+                ]} />
+              </Panel>
+              <Panel title="Swap and ZRAM">
+                <Facts rows={[
+                  ['Swap total', mb(m.SwapTotal)], ['Swap free', mb(m.SwapFree)],
+                  ['ZRAM device size', units(s.zramCapacity ?? NaN)],
+                  ['Compression', fieldValue(s.zramAlgorithm?.match(/\[([^\]]+)\]/)?.[1])],
+                  ['Original data', units(original)], ['Compressed data', units(compressed)],
+                  ['Physical memory', units(physical)], ['Memory limit', zramLimit === 0 ? 'Unlimited' : units(zramLimit)],
+                  ['Peak physical memory', units(zramPeak)], ['Identical pages', samePages ?? '—'],
+                  ['Compacted pages', compactedPages ?? '—'], ['Incompressible pages', hugePages ?? '—'],
+                ]} />
+                {s.swap && <pre className="live-pre">{s.swap}</pre>}
+              </Panel>
+            </Grid>
+            <Panel title="Memory counters" note="Current readings from /proc/meminfo">
+              <Table columns={['Counter', 'Value']} rows={Object.entries(m).map(([key, value]) => [
+                <code>{key}</code>, <strong>{fmt(value, 0, ' KiB')}</strong>,
+              ])} />
+            </Panel>
           </>
         )
       case 'power':
@@ -483,15 +528,31 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                   ]}
                 />
               </Panel>
-              <Panel title="ZRAM compression">
+              <Panel title="UFS link and power">
                 <Facts
                   rows={[
-                    ['Original', units(original)],
-                    ['Compressed', units(compressed)],
-                    ['Physical memory', units(physical)],
-                    ['Compression ratio', compressed ? fmt(original / compressed, 2, '×') : '—'],
+                    ['Model', fieldValue(storageInfo.ufsModel)],
+                    ['Vendor', fieldValue(storageInfo.ufsVendor)],
+                    ['Revision', fieldValue(storageInfo.ufsRevision)],
+                    ['Device state', fieldValue(storageInfo.ufsState)],
+                    ['Link state', fieldValue(storageInfo.ufsLink)],
+                    ['Runtime power', fieldValue(storageInfo.ufsRuntime)],
+                    ['Link mode', fieldValue(storageInfo.ufsMode)],
+                    ['Gear', fieldValue(storageInfo.ufsGear)],
+                    ['Lanes', fieldValue(storageInfo.ufsLanes)],
+                    ['Link rate series', fieldValue(storageInfo.ufsRate)],
+                    ['Device power mode', fieldValue(storageInfo.ufsDevicePower)],
                   ]}
                 />
+              </Panel>
+              <Panel title="Block device properties">
+                <Facts rows={[
+                  ['UFS logical sector size', storageInfo.ufsSectorSize ? storageInfo.ufsSectorSize + ' B' : '—'],
+                  ['UFS maximum discard', storageInfo.ufsDiscardMax ? units(Number(storageInfo.ufsDiscardMax)) : '—'],
+                  ['microSD name', fieldValue(storageInfo.sdName)],
+                  ['microSD type', fieldValue(storageInfo.sdType)],
+                  ['microSD read-only', storageInfo.sdReadOnly === '1' ? 'Yes' : storageInfo.sdReadOnly === '0' ? 'No' : '—'],
+                ]} />
               </Panel>
             </Grid>
             <Panel title="Block devices" note="Cumulative I/O since boot">
