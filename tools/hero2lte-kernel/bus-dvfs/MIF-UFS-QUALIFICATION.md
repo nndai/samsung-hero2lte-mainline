@@ -68,9 +68,8 @@ rate. These checks support qualification of the 676, 546 and 421 MHz
 levels, whose steady clock uses BUS3. They do not report an effective
 RAM frequency from a mux alone.
 
-The physical test still requires the existing isolated boot profile.
-Ubuntu with writable UFS and the automatic MIF policy are outside this
-build.
+All physical transitions still require an isolated boot profile.
+Ubuntu with writable UFS remains excluded.
 
 ## Vth adapter
 
@@ -163,7 +162,7 @@ request from a MIF device QoS notifier could reacquire it. The vote
 spinlock is released before clock and regulator operations. The CPU
 driver independently enforces the ceiling of the current MIF level.
 
-Automatic mode limits requests to the three upper rows, walks adjacent
+The default automatic mode limits requests to the three upper rows, walks adjacent
 rows and retains the clock handles, register mappings, calibration and
 BUCK1 handle for the session. On refusal it stops tracking new requests
 and tries to restore 1794 MHz. Errors inside PSCDC still take the
@@ -177,3 +176,58 @@ two unchanged memory requests and the return on disable. Expected
 counts are eight stages, eight physical MIF steps, 64 BUCK1 samples,
 eight RAM retention checks and 16 direct reads if UFS is present.
 This profile makes no power claim for Ubuntu.
+
+## Crossing 1352 to 1539 MHz
+
+The saved `stability/mif-vth-pstore.log` shows phase one completed at
+28.036342 s on the 936 MHz switch clock. The read at 28.043414 s
+returned 0x00 after requesting 0x04. The adapter returned -EIO and
+requested a restart at 28.049412 s before retuning the PLL. This
+establishes the software stop condition. The electrical state of the
+selector cannot be inferred from that single read. Even the boot
+capture at 1794 MHz showed 0x00.
+
+The 4.4 donor at `57af758d` sets `buck_dvs_on` in
+`exynos8890-herolte_common.dtsi`. The memory path has three separate
+controls.
+
+| Samsung source | 7.3 adaptation |
+| --- | --- |
+| `S5E8890-asv.c` → `asv_get_pmic_info()` and `drivers/regulator/s2mps16.c` → `s2m_set_ldo_dvs_control()` | Decode MIF Vthr and delta from the ASV word at 0x101e9010, bits 17:16 and 19:18. Apply the BUCK1 lookup tables {4,3,5,6} and {1,0,2,3} in LDO9_DVS with mask 0xf8. Retain the three low bits. |
+| `exynos8890.dtsi` and `exynos8890_bus_mif.c` | BUCK1 supplies vdd_mif and follows the selected ASV voltage. The separate vdd_mem handle is BUCK7. Verify its PMIC, selector and voltage and keep its setting unchanged. |
+| `s2m_set_vth()` and `sec_reg_update()` | Both regulator handles resolve to the same S2MPS16 map. The donor updates register 0xff with mask 0xff after phase one up or after phase two down. It checks the update result. The qualification driver additionally requires uncached readback and records the SRAM and memory selectors in pstore. |
+
+The [Linux S2MPS16 register definitions](https://lkml.iu.edu/2509.1/05828.html)
+also give 0xff as the Vth offset. They provide no guarantee that
+reading 0xff reflects the applied threshold. Keep the mismatch guard
+until verified on this PMIC revision.
+
+The new adapter limits SRAM programming to RAM-only trials on the
+observed PMIC ID 0x02, SELMIF 0xff and ASV version 8. It applies the
+Samsung field before entering the lower range and restores the
+boot value at 1794 MHz. The relationship between this missing setup
+and the earlier Vth readback still requires hardware evidence.
+
+## Storage-free test profiles
+
+Use a fresh boot and a new file name for each capture. The ACM serial
+number is `SS7E-RAM-MIF`. A matching code revision is required for
+the new PMIC fields in the capture.
+
+| Capture option | Requested sequence | Evidence required |
+| --- | --- | --- |
+| `--profile boundary` | 1794 → 1352 → 1539 → 1794 | Both Vth directions, BUCK7 stability, LDO9 ASV and restoration |
+| `--profile lower` | 1794 down to 421, then up to 1352 | 16 observations, 15 adjacent changes. End in recovery with the CPU ceilings held. This result never qualifies an upward Vth crossing. |
+| `--profile bus3` | All ten board levels down and up | 19 observations and 18 changes, including the Vth crossing |
+| `--profile auto-full` | Complete the same manual sweep, then use CPU votes after a 40 second hold | 26 observations, 54 changes, 208 BUCK1 samples. The kernel requires the manual sweep in this module lifetime before accepting `mif_auto=full`. |
+| `--previous` | Read the preceding MIF console trail after a restart into the new RAM image | Capture the retained pstore messages before starting another trial. The helper leaves pstore intact. |
+
+If the boundary fails, preserve the log first. Use `lower` to qualify
+the low side independently. Keep `auto-full` for a successful
+bidirectional boundary. The ordinary `mif_auto=1` and read-only UFS
+profile retain the three upper levels. No new physical test or power
+measurement is recorded here.
+
+`python3 -B test_mif_capture.py` checks the parser offline using
+synthetic logs, including corrupted Vth, LDO9, BUCK7, BUCK1, clock,
+switch count and retention records. It opens no serial port.
