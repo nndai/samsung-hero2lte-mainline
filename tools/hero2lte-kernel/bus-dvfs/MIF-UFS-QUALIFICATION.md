@@ -325,6 +325,24 @@ the preceding RAM test image `2eb983ee7`. It does not restore Ubuntu.
 
 ## Seven MIF PLL levels in RAM
 
+### Samsung 4.4 Vth comparison
+
+TWRP on the same SM-G935F runs `4.4.302-gd61824a1f83f-dirty` and exposes
+Samsung's MIF devfreq. The temporary bandwidth request stepped through
+1539, 1352, 1539, 1352 and 1539 MHz from a 1014 MHz baseline. Devfreq's
+transition table confirmed both directions between 1352 and 1539 MHz.
+Closing the request returned MIF to 1014 MHz.
+
+`test-vth44.c` reads the S2MPS16 at the recovery-specific bus 9. It
+uses Samsung's single-message Exynos batcher format and checks PMIC
+ID 0x02 first. Each of the 30 reads of offset 0xff across the five
+observed phases returned 0x00. This matches the 7.3 readback. The test
+observes the register and the resulting clock. It does not instrument
+the 4.4 driver write or measure the applied analog threshold.
+See `stability/mif-vth-samsung44-batcher.log`. BOOT was unchanged.
+
+### Linux 7.3 qualification
+
 This trial uses the RAM kernel `337fdefa3` and a replacement `hero_bus.ko`
 from `62041bdbb` built against its exact kernel output. The host loads
 the controller and the matching script into volatile RAM after verifying
