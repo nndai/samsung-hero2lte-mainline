@@ -4,9 +4,11 @@
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import Mock, patch
 
 
-verify = runpy.run_path(str(Path(__file__).with_name('capture-mif-serial.py')))['verify_capture']
+capture = runpy.run_path(str(Path(__file__).with_name('capture-mif-serial.py')))
+verify = capture['verify_capture']
 LEVELS = (1794, 1716, 1539, 1352, 1144, 1014, 845, 676, 546, 421)
 VSEL = dict(zip(LEVELS, (100, 100, 96, 90, 77, 71, 68, 60, 60, 48)))
 BUS = {676: 1352000000, 546: 1092000000, 421: 841750000}
@@ -55,6 +57,18 @@ def fixture(full, floor=421):
 
 
 class MifCapture(unittest.TestCase):
+    @patch('time.sleep')
+    def test_int_boot_release_before_mif(self, sleep):
+        boot = b'~ # cat /sys/class/devfreq/hero-int/cur_freq\r\n528000000\r\nMIF_INT_END\r\n'
+        ready = boot.replace(b'528000000', b'400000000')
+        port = Mock()
+        capture['wait_int_ready'](port, Mock(side_effect=[boot, ready]), 2)
+        self.assertEqual(port.write.call_count, 2)
+        sleep.assert_called_once_with(2)
+        for bad in (boot, b'', ready + boot, b'0\n', b'I/O error\n'):
+            with self.assertRaises(RuntimeError):
+                capture['wait_int_ready'](port, Mock(return_value=bad), 1)
+
     def test_isolate_first_bus3_handoff(self):
         pll = fixture(False, 845)
         bus = fixture(False, 676)

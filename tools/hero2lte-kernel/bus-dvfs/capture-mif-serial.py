@@ -175,6 +175,21 @@ def verify_capture(data, profile, require_ufs):
     return results
 
 
+def wait_int_ready(port, record, attempts=30):
+    """Keep MIF at its boot clock through the INT boot QoS release."""
+    for n in range(attempts):
+        port.write(b'cat /sys/class/devfreq/hero-int/cur_freq; /bin/echo MIF_INT_END\n')
+        data = record(4, b'\nMIF_INT_END\n').replace(b'\r', b'')
+        rates = [line for line in data.splitlines() if line.isdigit()]
+        if rates == [b'400000000']:
+            return
+        if rates != [b'528000000']:
+            raise RuntimeError('unexpected INT clock before MIF trial')
+        if n + 1 < attempts:
+            time.sleep(2)
+    raise RuntimeError('INT still at boot frequency, MIF left untouched')
+
+
 def connect(timeout, path):
     import serial
     from serial.tools.list_ports import comports
@@ -223,7 +238,8 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         if previous:
             port.write(b'cat /run/previous-mif.log; /bin/echo MIF_PREVIOUS_END\n')
             saved = record(10, b"\nMIF_PREVIOUS_END\n").replace(b'\r', b'')
-            trail = [s for s in saved.decode(errors='replace').splitlines() if 'hero_mif:' in s]
+            trail = [s for s in saved.decode(errors='replace').splitlines()
+                     if any(k in s for k in ('hero_mif:', 'hero_bus:', 'hero-int:'))]
             if not trail:
                 raise RuntimeError('no saved MIF console trail in this boot')
             print('\n'.join(trail[-16:]))
@@ -255,6 +271,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             return
         if probe_only:
             return
+        wait_int_ready(port, record)
         if repair_taskset:
             port.write(b"sed -i '/taskset -c 4/d; s/taskset -c 0 //' /probe/mif-cycle.sh\n")
         job = f"sh /probe/mif-cycle.sh 8 {profile} {int(require_ufs)}"

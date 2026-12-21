@@ -16,7 +16,7 @@ echo 6 > /proc/sys/kernel/printk
 # Keep the original pstore entries and expose only the MIF messages.
 for log in /sys/fs/pstore/console-ramoops-*; do
 	[ -r "$log" ] || continue
-	/bin/busybox grep -a 'hero_mif:' "$log" >> /run/previous-mif.log
+	/bin/busybox grep -aE 'hero_mif:|hero_bus:|hero-int:' "$log" >> /run/previous-mif.log
 done
 
 /bin/busybox insmod /probe/hero_bus.ko inspect_only=1

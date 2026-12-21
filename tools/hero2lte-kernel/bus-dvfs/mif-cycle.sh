@@ -72,6 +72,10 @@ else
 	test ! -e /sys/block/sda
 fi
 test ! -e /sys/block/mmcblk0
+test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = 400000000 || {
+	echo "Wait for the INT boot QoS release before starting MIF"
+	exit 1
+}
 test "$(cat /sys/class/power_supply/battery/status)" = Charging
 test -r "$rails"
 cat "$param/mif_pmic_state"
@@ -107,7 +111,11 @@ restore_limit() {
 	echo "$old_little" > "$a53/scaling_max_freq"
 	echo "$old_big" > "$m1/scaling_max_freq"
 }
-trap restore_limit EXIT
+report_error() {
+	dmesg | grep -E 'hero_mif:|hero_bus:|hero-int:' | tail -20 || :
+	restore_limit
+}
+trap report_error EXIT
 echo "$little_max" > "$a53/scaling_max_freq"
 echo "$big_max" > "$m1/scaling_max_freq"
 for i in 1 2 3 4 5; do
