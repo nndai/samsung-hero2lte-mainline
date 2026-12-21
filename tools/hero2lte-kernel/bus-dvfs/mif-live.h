@@ -759,6 +759,9 @@ static int hardware_switch(void *arg)
 	if (gate_acquired != !matrix[live_level][0])
 		return -EPROTO;
 	ret = mif_verify_source(live_level);
+	if (ret)
+		pr_err("hero_mif: source %u kHz lost before switch (%d)\n",
+		       mif_levels[live_level], ret);
 	if (!ret)
 		ret = verify_ect_clocks(live_level);
 	if (ret)
@@ -784,8 +787,11 @@ static int hardware_switch(void *arg)
 	    ((!matrix[live_level][0] || !matrix[to][0]) && data.switch_freq != 528000) ||
 	    (data.switch_freq != 936000 && data.switch_freq != 528000))
 		return -ERANGE;
-	if (regulator_get_voltage(live_buck) != data.old_volt)
+	ret = regulator_get_voltage(live_buck);
+	if (ret != data.old_volt) {
+		pr_err("hero_mif: old BUCK1 %d uV, expected %u\n", ret, data.old_volt);
 		return -EIO;
+	}
 	trial.uv = data.old_volt;
 	exynos8890_devfreq_mif_get_switch_voltage(data.old_freq, data.new_freq, &data);
 	if (regulator_is_supported_voltage(live_buck, data.new_volt, data.new_volt) <= 0 ||
@@ -928,6 +934,7 @@ static int mif_step(unsigned int to)
 	typeof(&hero2lte_mif_transition) interlock;
 	unsigned int from = live_level;
 	struct drampara_config_t cfg;
+	const char *stage = "BUCK1";
 	int ret;
 
 	lockdep_assert_held(&bus_lock);
@@ -970,18 +977,23 @@ static int mif_step(unsigned int to)
 			return PTR_ERR(live_buck);
 	}
 	ret = mif_check_supply();
-	if (!ret && !mif_dvs_active && mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL)
+	if (!ret && !mif_dvs_active && mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL) {
+		stage = "BUCK7";
 		ret = mif_check_mem_supply();
+	}
 	if (ret)
 		goto put_buck;
+	stage = "interlock lookup";
 	interlock = symbol_get(hero2lte_mif_transition);
 	if (!interlock) {
 		ret = -ENODEV;
 		goto put_buck;
 	}
+	stage = "clock handles";
 	ret = acquire_live_resources();
 	if (ret)
 		goto put;
+	stage = "BUS3";
 	if (clk_round_rate(live_bus3, matrix[to][MIF_N - 1] * 1000UL) !=
 	    matrix[to][MIF_N - 1] * 1000UL) {
 		ret = -ERANGE;
@@ -1004,11 +1016,13 @@ static int mif_step(unsigned int to)
 	 * After a downshift, keep the former floor until the new
 	 * voltage, PLLs and timing bank have been verified.
 	 */
+	stage = "INT floor";
 	ret = mif_apply_int_floor(min(from, to));
 	if (ret)
 		goto disable_bus3;
 	training = cfg;
 	trial_armed = true;
+	stage = "CPU interlock or callback";
 	ret = interlock(mif_source_hz(from), mif_source_hz(to), hardware_switch, &to);
 	memzero_explicit(&training, sizeof(training));
 	memzero_explicit(&cfg, sizeof(cfg));
@@ -1034,6 +1048,9 @@ release:
 put:
 	symbol_put(hero2lte_mif_transition);
 put_buck:
+	if (ret)
+		pr_err("hero_mif: %u -> %u kHz refused at %s (%d)\n",
+		       mif_levels[from], mif_levels[to], stage, ret);
 	if (!auto_active)
 		regulator_put(live_buck);
 	return ret;
