@@ -70,5 +70,14 @@ RAM frequency from a mux alone.
 
 The physical test still requires the existing isolated boot profile.
 Ubuntu with writable UFS and the automatic MIF policy are outside this
-build. The earlier Vth readback mismatch has no correction in this
-revision.
+build.
+
+## Vth adapter
+
+The non-APM path in 4.4 `s2m_set_vth()` and `sec_reg_update()` uses
+regmap update bits with mask 0xff. The adapter now reads before writing
+and records whether the value changed. A write still requires independent
+uncached readback. The boot record already showed 0x00 at 1794 MHz, so
+the register alone cannot establish a working upshift. A mismatch still
+stops the trial before the PLL retune. The 1352 to 1539 MHz return
+remains unverified.

@@ -324,7 +324,7 @@ static int init_mif_tables(void)
 	return 0;
 }
 
-/* Only simulated regulator state is reachable from these callbacks. */
+/* The live backend uses the same voltage order as the shadow replay. */
 static void replay_voltage(u32 uv)
 {
 	if (trial.error)
@@ -339,6 +339,8 @@ static void replay_voltage(u32 uv)
 
 static int replay_vth(bool high)
 {
+	if (trial.error)
+		return trial.error;
 	if (trial.completed != (high ? 1 : 2) || trial.high_vth == high)
 		return -EPROTO;
 	if (mif_live) {
@@ -404,23 +406,29 @@ static int replay_devfreq(struct exynos_devfreq_data *data)
 	exynos8890_devfreq_mif_set_freq_prepare(data);
 	if (switch_volt > data->old_volt)
 		replay_voltage(switch_volt);
+	if (trial.error)
+		return trial.error;
 
 	ret = exynos8890_devfreq_mif_change_to_switch_freq(data);
-	if (ret)
-		return ret;
+	if (ret || trial.error)
+		return trial.error ?: ret;
 
 	if (switch_volt && switch_volt < data->old_volt)
 		replay_voltage(switch_volt);
 
 	if (switch_volt < data->new_volt)
 		replay_voltage(data->new_volt);
+	if (trial.error)
+		return trial.error;
 
 	ret = exynos8890_devfreq_mif_restore_from_switch_freq(data);
-	if (ret)
-		return ret;
+	if (ret || trial.error)
+		return trial.error ?: ret;
 
 	if (switch_volt > data->new_volt)
 		replay_voltage(data->new_volt);
+	if (trial.error)
+		return trial.error;
 
 	return exynos8890_devfreq_mif_set_freq_post(data);
 }

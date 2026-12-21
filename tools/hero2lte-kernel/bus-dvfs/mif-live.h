@@ -427,11 +427,16 @@ static int mif_live_voltage(u32 uv)
 static int mif_live_vth(bool high)
 {
 	unsigned int actual = 0, value = high ? 0x04 : 0;
+	bool changed;
 	int ret, i;
 
-	ret = regmap_write(live_pmic, S2MPS16_REG_VTH_OFFSET, value);
+	/* Samsung s2m_set_vth() -> sec_reg_update(), non-APM path.
+	 * VTH_OFFSET is volatile on this PMIC. Skip an unchanged write.
+	 */
+	ret = regmap_update_bits_check(live_pmic, S2MPS16_REG_VTH_OFFSET,
+				       0xff, value, &changed);
 	if (ret) {
-		pr_err("hero_mif: Vth write %02x failed: %d\n", value, ret);
+		pr_err("hero_mif: Vth update %02x failed: %d\n", value, ret);
 		return ret;
 	}
 	/* Do not assume the I2C ACK means this selector has latched.
@@ -447,8 +452,8 @@ static int mif_live_vth(bool high)
 	if (ret)
 		pr_err("hero_mif: Vth readback failed: %d\n", ret);
 	else
-		pr_notice("hero_mif: Vth requested=%02x readback=%02x checks=%d\n",
-			  value, actual, min(i + 1, 6));
+		pr_notice("hero_mif: Vth requested=%02x readback=%02x checks=%d changed=%u\n",
+			  value, actual, min(i + 1, 6), changed);
 	return ret ?: (actual == value ? 0 : -EIO);
 }
 
