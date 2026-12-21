@@ -43,6 +43,12 @@ The Ubuntu DT can opt into a 400 MHz INT floor with
 `samsung,hero2lte-int-400-ubuntu`. The service starts MIF at the verified
 528 MHz boot floor before releasing it. With a DT lacking the property,
 the service keeps the 528 MHz floor.
+The native traffic policy uses separate UFS and Wi-Fi throughput counters
+to request 528 MHz. The device tree sets thresholds of 128 and 40 Mbit/s
+respectively over 100 ms windows. The temporary request expires 300 ms
+after traffic last met a threshold. Samsung's UFS clock vote and Argos
+throughput policy are the references, with the thresholds adapted to the
+native two-OPP INT driver.
 Hardware faults and timing failures still log. Diagnostic tools can
 enable transition logs using the `mif_verbose` module parameter.
 The previous 10-minute write test used controlled CPU requests.

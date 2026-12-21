@@ -127,8 +127,11 @@ static int sleep_int(struct notifier_block *nb, unsigned long event, void *ptr)
 static struct notifier_block reboot_nb = { .notifier_call = reboot_int };
 static struct notifier_block sleep_nb = { .notifier_call = sleep_int };
 
+#include "int-traffic.h"
+
 static void stop_int(void)
 {
+	hero_int_traffic_stop();
 	cancel_delayed_work_sync(&boot_work);
 	mutex_lock(&bus_lock);
 	hold_boot = true;
@@ -181,6 +184,9 @@ static int __init hero_int_init(void)
 	}
 	scoped_guard(mutex, &mif_qos_lock)
 		mif_qos_ready = true;
+	ret = hero_int_traffic_start();
+	if (ret)
+		dev_warn(bus_dev, "INT traffic QoS unavailable: %d\n", ret);
 	schedule_delayed_work(&boot_work, BOOT_QOS_SECONDS * HZ);
 	dev_info(bus_dev, "INT boot QoS %us, voltage scaling %s\n",
 		 BOOT_QOS_SECONDS, scale_voltage ? "on" : "off");

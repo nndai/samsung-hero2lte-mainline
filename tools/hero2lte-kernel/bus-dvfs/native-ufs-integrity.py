@@ -15,6 +15,8 @@ SLOTS = 128
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--interval", type=float, default=0.22,
+                        help="minimum seconds between writes")
     args = parser.parse_args()
     directory = args.directory.resolve(strict=True)
     sample = directory / "stress.bin"
@@ -39,7 +41,7 @@ def main():
                 hashes[slot] = expected
                 count += 1
                 print(f"UFS_IO {count} {begin:.6f} {time.monotonic():.6f} {expected}", flush=True)
-                time.sleep(max(0, begin + .22 - time.monotonic()))
+                time.sleep(max(0, begin + args.interval - time.monotonic()))
             if count < SLOTS:
                 raise RuntimeError("insufficient samples to fill scratch file")
             for slot, expected in enumerate(hashes):

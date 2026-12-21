@@ -9,6 +9,8 @@
 	samsung,hero2lte-mif-pmic-test;
 	samsung,hero2lte-mif-auto-ubuntu;
 	samsung,hero2lte-int-400-ubuntu;
+	/* UFS and Wi-Fi thresholds in Mbit/s for the two native INT OPPs. */
+	samsung,hero2lte-int-traffic-mbps = <128 40>;
 	samsung,hero2lte-unused-rails-off;
 
 	poweroff {
