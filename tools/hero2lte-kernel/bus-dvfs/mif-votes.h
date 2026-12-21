@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Samsung 57af758d drivers/cpufreq/exynos-mp-cpufreq.c.
- * Mirror the two exynos_mif_qos votes without touching a real MIF clock.
+ * Track the two exynos_mif_qos requests even when automatic MIF is off.
  * The vendor table was descending. In cpufreq notifiers compare kHz.
  */
 static DEFINE_SPINLOCK(vote_lock);
+static void mif_auto_event(void);
 static struct {
-	u32 floor[2], increases[2], decreases[2], invalid, changes;
+	u32 rate[2], floor[2], increases[2], decreases[2], invalid, changes;
 	u64 started, last, dwell[MIF_OPPS];
 	int level;
 	bool seen[2], active;
@@ -32,24 +33,29 @@ static void mif_vote_set(unsigned int cluster, u32 rate, bool initial, bool up)
 	u64 now;
 
 	/* exynos_mp_cpufreq_parse_minlock leaves the lowest OPP at zero. */
-	invalid = exynos_mp_cpufreq_parse_minlock(cluster ? big : little, rate, &floor) ||
+	invalid = !rate || exynos_mp_cpufreq_parse_minlock(cluster ? big : little, rate, &floor) ||
 		  (!floor && rate != (cluster ? 728000 : 442000));
 	guard(spinlock)(&vote_lock);
 	/* Registration can race the initial snapshot of the other cluster. */
 	if (initial && votes.seen[cluster])
 		return;
 	if (invalid) {
-		votes.invalid++;
+		/* The ramdisk loads hero_bus before starting cpufreq. */
+		if (rate || !initial)
+			votes.invalid++;
 		floor = mif_levels[0];
 	}
-	votes.seen[cluster] = true;
+	votes.seen[cluster] = !!rate;
+	votes.rate[cluster] = rate;
 	votes.floor[cluster] = floor;
 	if (!votes.active)
 		return;
-	if (up)
-		votes.increases[cluster]++;
-	else
-		votes.decreases[cluster]++;
+	if (!initial) {
+		if (up)
+			votes.increases[cluster]++;
+		else
+			votes.decreases[cluster]++;
+	}
 	lv = mif_vote_level();
 	if (lv == votes.level)
 		return;
@@ -70,10 +76,13 @@ static int mif_cpu_event(struct notifier_block *nb, unsigned long event, void *p
 	/* Raise the request before an increase. Drop it after a decrease.
 	 * The cpufreq core sends a reverse transition on failure.
 	 */
-	if (event == CPUFREQ_PRECHANGE && freqs->new > freqs->old)
+	if (event == CPUFREQ_PRECHANGE && freqs->new > freqs->old) {
 		mif_vote_set(cluster, freqs->new, false, true);
-	if (event == CPUFREQ_POSTCHANGE && freqs->new < freqs->old)
+		mif_auto_event();
+	} else if (event == CPUFREQ_POSTCHANGE && freqs->new < freqs->old) {
 		mif_vote_set(cluster, freqs->new, false, false);
+		mif_auto_event();
+	}
 	return NOTIFY_OK;
 }
 

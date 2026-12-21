@@ -205,6 +205,7 @@ module_param_cb(policy, &policy_ops, NULL, 0400);
 #include "mif-votes.h"
 #include "mif-hardware.h"
 #include "mif-live.h"
+#include "mif-auto.h"
 
 static int __init hero_bus_init(void)
 {
@@ -219,6 +220,11 @@ static int __init hero_bus_init(void)
 	}
 	if (!ret)
 		ret = mif_vote_start();
+	if (!ret) {
+		ret = register_reboot_notifier(&mif_reboot_nb);
+		if (ret)
+			cpufreq_unregister_notifier(&mif_votes_nb, CPUFREQ_TRANSITION_NOTIFIER);
+	}
 	if (ret) {
 		int_cleanup();
 		kvfree(blob);
@@ -230,6 +236,7 @@ module_init(hero_bus_init);
 
 static void __exit hero_bus_exit(void)
 {
+	unregister_reboot_notifier(&mif_reboot_nb);
 	cpufreq_unregister_notifier(&mif_votes_nb, CPUFREQ_TRANSITION_NOTIFIER);
 	mif_release_int_floor();
 	int_cleanup();

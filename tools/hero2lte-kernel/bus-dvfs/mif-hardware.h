@@ -50,15 +50,24 @@ static int mif_timing(unsigned int ch, unsigned int level, u32 *bank,
 {
 	void __iomem *regs;
 	u32 expected[10], offset;
+	bool mapped;
 	int i;
 
-	regs = ioremap(HERO_DMC_MISC0 + ch * HERO_MIF_STRIDE, SZ_4K);
+	/* Live clocks already own these windows. Keep the standalone
+	 * diagnostic usable when no live resources have been acquired.
+	 */
+	regs = mif_register(DMC_MISC0_BASE + ch * SZ_64K);
+	mapped = !!regs;
+	if (!mapped)
+		regs = ioremap(HERO_DMC_MISC0 + ch * HERO_MIF_STRIDE, SZ_4K);
 	if (!regs)
 		return -ENOMEM;
 	*bank = readl(regs + HERO_DMC_TIMING_BANK) & 1;
-	iounmap(regs);
+	if (!mapped)
+		iounmap(regs);
 	offset = *bank ? HERO_SMC_TIMING0_B : HERO_SMC_TIMING0_A;
-	regs = ioremap(HERO_SMC0 + ch * HERO_MIF_STRIDE, SZ_4K);
+	regs = mapped ? mif_register(SMC0_BASE + ch * SZ_64K) :
+		       ioremap(HERO_SMC0 + ch * HERO_MIF_STRIDE, SZ_4K);
 	if (!regs)
 		return -ENOMEM;
 	*value = readl(regs + offset);
@@ -70,20 +79,17 @@ static int mif_timing(unsigned int ch, unsigned int level, u32 *bank,
 	for (i = 0; i < 10; i++)
 		if (readl(regs + offset + i * sizeof(u32)) == expected[i])
 			*mask |= BIT(i);
-	iounmap(regs);
+	if (!mapped)
+		iounmap(regs);
 	return 0;
 }
 
-static int mif_supply_snapshot(u32 *vth)
+static int mif_supply_read(struct regulator *buck, u32 *vth)
 {
-	struct regulator *buck;
 	struct regmap *map;
 	unsigned int reg, mask;
 	int uv, ret;
 
-	buck = regulator_get_optional(NULL, "vdd_buck1");
-	if (IS_ERR(buck))
-		return PTR_ERR(buck);
 	map = regulator_get_regmap(buck);
 	ret = regulator_get_hardware_vsel_register(buck, &reg, &mask);
 	if (!ret && (!map || IS_ERR(map) || reg != S2MPS16_REG_B1CTRL2 || mask != 0xff))
@@ -94,6 +100,18 @@ static int mif_supply_snapshot(u32 *vth)
 		if (ret)
 			uv = ret;
 	}
+	return uv;
+}
+
+static int mif_supply_snapshot(u32 *vth)
+{
+	struct regulator *buck;
+	int uv;
+
+	buck = regulator_get_optional(NULL, "vdd_buck1");
+	if (IS_ERR(buck))
+		return PTR_ERR(buck);
+	uv = mif_supply_read(buck, vth);
 	regulator_put(buck);
 	return uv;
 }
@@ -105,6 +123,9 @@ static int mif_pscdc_idle(void)
 	void __iomem *base;
 	u32 ctrl;
 
+	base = mif_register((unsigned long)PSCDC_CTRL0);
+	if (base)
+		return readl(base) & GENMASK(31, 30) ? -EBUSY : 0;
 	top = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-cmu-top");
 	if (!top || of_address_to_resource(top, 0, &res) ||
 	    res.start != 0x10570000 || resource_size(&res) < 0x1004)

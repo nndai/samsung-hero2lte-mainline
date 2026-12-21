@@ -59,6 +59,8 @@ static struct regulator *live_buck;
 static struct regmap *live_pmic;
 static unsigned int live_level;
 static bool gate_acquired, trial_armed, trial_complete, trial_failed;
+static bool auto_active;
+static struct drampara_config_t auto_training;
 /* Retain the same CCF handles and exclusive rate claim across BUS3 rows. */
 static bool bus3_held;
 static unsigned int live_switches;
@@ -75,7 +77,7 @@ static void __iomem *mif_register(u32 id)
 	for (i = 0; i < ARRAY_SIZE(mif_windows); i++) {
 		struct mif_window *w = &mif_windows[i];
 
-		if (id >= w->id && id - w->id < w->size)
+		if (w->base && id >= w->id && id - w->id < w->size)
 			return w->base + (id - w->id);
 	}
 	return NULL;
@@ -334,7 +336,7 @@ static void release_live_resources(void)
 {
 	int i;
 
-	if (bus3_held)
+	if (bus3_held || auto_active)
 		return;
 	for (i = 0; i < ARRAY_SIZE(mif_windows); i++)
 		if (mif_windows[i].base) {
@@ -366,7 +368,7 @@ static int acquire_live_resources(void)
 	int i, ret = -ENODEV;
 
 	BUILD_BUG_ON(ARRAY_SIZE(mif_clock_ids) != MIF_N - 2);
-	if (bus3_held)
+	if (bus3_held || auto_active)
 		return 0;
 	for (i = 0; i < 4; i++) {
 		char compatible[32];
@@ -769,18 +771,12 @@ static void mif_release_int_floor(void)
 	symbol_put(hero2lte_int_mif_floor);
 }
 
-static int live_trial_set(const char *value, const struct kernel_param *kp)
+static int mif_check_profile(void)
 {
-	typeof(&hero2lte_mif_transition) interlock;
-	unsigned int mhz, from, to;
-	struct drampara_config_t cfg;
-	u32 vth, ramp;
-	bool ufs_trial;
-	int ret, uv;
+	bool ufs_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test");
+	bool ram_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test");
 
-	ufs_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test");
-
-	if (!inspect_only || !IS_BUILTIN(CONFIG_WATCHDOG_NOWAYOUT) ||
+	if (ufs_trial == ram_trial || !inspect_only || !IS_BUILTIN(CONFIG_WATCHDOG_NOWAYOUT) ||
 	    IS_ENABLED(CONFIG_MMC) || IS_ENABLED(CONFIG_USB_STORAGE) ||
 	    IS_ENABLED(CONFIG_USB_UAS) || IS_ENABLED(CONFIG_BLK_DEV_NVME) ||
 	    IS_ENABLED(CONFIG_ATA))
@@ -791,61 +787,82 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) ||
 		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM))
 			return -EPERM;
-	} else if (IS_ENABLED(CONFIG_SCSI_UFSHCD) || IS_ENABLED(CONFIG_BLK_DEV_SD) ||
-		   !of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test")) {
+	} else if (IS_ENABLED(CONFIG_SCSI_UFSHCD) || IS_ENABLED(CONFIG_BLK_DEV_SD)) {
 		return -EPERM;
 	}
-	ret = kstrtouint(value, 0, &mhz);
-	if (ret || mhz > 1794)
-		return ret ?: -EINVAL;
-	for (to = 0; to < ARRAY_SIZE(mif_levels); to++)
-		if (mif_levels[to] == mhz * 1000)
-			break;
+	return 0;
+}
+
+static int mif_check_supply(void)
+{
+	u32 vth, ramp;
+	int ret, uv;
+
+	uv = mif_supply_read(live_buck, &vth);
+	if (uv <= 0 || (u32)uv != asv.mif[live_level] || (vth != 0 && vth != 4))
+		return uv < 0 ? uv : -EILSEQ;
+	live_pmic = regulator_get_regmap(live_buck);
+	if (IS_ERR_OR_NULL(live_pmic))
+		return -ENODEV;
+	ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_BUCK_RAMP, &ramp);
+	if (ret)
+		return ret;
+	if (((ramp >> S2MPS16_BUCK_RAMP_SHIFT2) & S2MPS16_BUCK_RAMP_MASK) != 1) {
+		pr_err("hero_mif: unexpected BUCK1 ramp register %02x\n", ramp);
+		return -EILSEQ;
+	}
+	return 0;
+}
+
+/* Manual and automatic clients share every hardware precondition. */
+static int mif_step(unsigned int to)
+{
+	typeof(&hero2lte_mif_transition) interlock;
+	unsigned int from = live_level;
+	struct drampara_config_t cfg;
+	int ret;
+
+	lockdep_assert_held(&bus_lock);
+	ret = mif_check_profile();
+	if (ret)
+		return ret;
 	/* Samsung board floor is 421 MHz. Exclude the two lab-only rows. */
 	if (to >= MIF_OPPS)
 		return -EOPNOTSUPP;
-	guard(mutex)(&bus_lock);
-	from = live_level;
 	if (trial_failed || trial_complete || to == from)
 		return -EBUSY;
-	if (ufs_trial && (mhz < 1539 || abs((int)to - (int)from) != 1))
+	if ((auto_active || IS_ENABLED(CONFIG_SCSI_UFSHCD)) &&
+	    (mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL || abs((int)to - (int)from) != 1))
 		return -EOPNOTSUPP;
-	if ((mhz < 845 || mif_levels[from] < 845000) && abs((int)to - (int)from) != 1)
+	if ((mif_levels[to] < 845000 || mif_levels[from] < 845000) &&
+	    abs((int)to - (int)from) != 1)
 		return -EOPNOTSUPP;
 	ret = mif_pscdc_idle();
-	if (!ret)
+	if (!ret && !auto_active)
 		ret = init_mif_tables();
 	if (!ret)
 		ret = mif_validate_source(from);
 	if (!ret)
 		ret = mif_validate_source(to);
-	if (!ret)
+	if (!ret && !auto_active)
 		ret = read_calibration(&cfg);
 	if (ret)
 		return ret;
-	uv = mif_supply_snapshot(&vth);
-	if (cfg.phy_offset.magic != PHY_OFFSET_CONFIG_MAGIC || cfg.vref.write.vref ||
-	    uv < 0 || (u32)uv != asv.mif[live_level] || (vth != 0 && vth != 4))
+	if (auto_active)
+		cfg = auto_training;
+	if (cfg.phy_offset.magic != PHY_OFFSET_CONFIG_MAGIC || cfg.vref.write.vref)
 		return -EILSEQ;
 	ret = mif_check_cpu_caps(to);
 	if (ret)
 		return ret;
-	live_buck = regulator_get_optional(NULL, "vdd_buck1");
-	if (IS_ERR(live_buck))
-		return PTR_ERR(live_buck);
-	live_pmic = regulator_get_regmap(live_buck);
-	if (IS_ERR_OR_NULL(live_pmic)) {
-		ret = -ENODEV;
-		goto put_buck;
+	if (!auto_active) {
+		live_buck = regulator_get_optional(NULL, "vdd_buck1");
+		if (IS_ERR(live_buck))
+			return PTR_ERR(live_buck);
 	}
-	ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_BUCK_RAMP, &ramp);
+	ret = mif_check_supply();
 	if (ret)
 		goto put_buck;
-	if (((ramp >> S2MPS16_BUCK_RAMP_SHIFT2) & S2MPS16_BUCK_RAMP_MASK) != 1) {
-		pr_err("hero_mif: unexpected BUCK1 ramp register %02x\n", ramp);
-		ret = -EILSEQ;
-		goto put_buck;
-	}
 	interlock = symbol_get(hero2lte_mif_transition);
 	if (!interlock) {
 		ret = -ENODEV;
@@ -886,13 +903,11 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	memzero_explicit(&cfg, sizeof(cfg));
 	if (!ret && to > from && mif_apply_int_floor(to))
 		pr_warn("hero_mif: retaining conservative INT floor after downshift\n");
-	if (!ret && live_switches == 1 && to)
-		__module_get(THIS_MODULE);
-	if (!ret && !to) {
-		trial_complete = true;
-		module_put(THIS_MODULE);
-	}
-	if (ret && (from || live_level != from)) {
+	/* The CPU interlock can reject a stale request before the first
+	 * write. Restart only if it rejected an already changed source.
+	 * hardware_switch() handles errors during PSCDC itself.
+	 */
+	if (ret && live_level != from) {
 		trial_failed = true;
 		emergency_restart();
 	}
@@ -908,13 +923,39 @@ release:
 put:
 	symbol_put(hero2lte_mif_transition);
 put_buck:
-	regulator_put(live_buck);
+	if (!auto_active)
+		regulator_put(live_buck);
+	return ret;
+}
+
+static int live_trial_set(const char *value, const struct kernel_param *kp)
+{
+	unsigned int mhz, to;
+	int ret;
+
+	ret = kstrtouint(value, 0, &mhz);
+	if (ret || mhz > 1794)
+		return ret ?: -EINVAL;
+	for (to = 0; to < MIF_OPPS; to++)
+		if (mif_levels[to] == mhz * 1000)
+			break;
+	guard(mutex)(&bus_lock);
+	if (auto_active)
+		return -EBUSY;
+	ret = mif_step(to);
+	if (!ret && live_switches == 1 && to)
+		__module_get(THIS_MODULE);
+	if (!ret && !to) {
+		trial_complete = true;
+		module_put(THIS_MODULE);
+	}
 	live_trial_error = ret;
 	return ret;
 }
 
 static int live_trial_get(char *buf, const struct kernel_param *kp)
 {
+	guard(mutex)(&bus_lock);
 	return sysfs_emit(buf, "khz=%u switches=%u armed=%u complete=%u error=%d\n",
 			  mif_levels[live_level], live_switches, trial_armed,
 			  trial_complete, live_trial_error);
