@@ -142,3 +142,38 @@ The Vth guard remains active on the way back up. Qualify the boundary
 separately before attempting the full return, and preserve pstore if
 the readback fails. The storage-enabled trial still only accepts
 1794, 1716 and 1539 MHz.
+
+## CPU-driven upper range
+
+`mif_auto` is off on load. It requires the isolated RAM or read-only
+UFS profile. A normal Ubuntu kernel, a conflicting DT profile, writable
+UFS or an ongoing manual trial blocks activation. No automatic hardware
+run has been performed. The earlier results apply to manual steps.
+
+| Samsung 4.4 donor at 57af758d | Port to 7.3 |
+| --- | --- |
+| `exynos8890.dtsi` devfreq_mif | Hold 1794 MHz for 40 seconds from activation. Use the 421 MHz board minimum and zero polling. |
+| `exynos-devfreq8890.c` and `governor_simpleexynos.c` | With `use_get_dev=false`, the active governor path uses the QoS minimum. |
+| `exynos-mp-cpufreq.c` | Combine the two ECT MINLOCK votes. Raise memory before the CPU increase and release the vote after a decrease. |
+| `exynos8890_bus_mif.c` | Reuse the INT floor, voltage and clock sequence of the manual client. |
+
+The port aggregates CPU votes inside the sleepable transition notifier.
+Linux 7.3 holds a global mutex in device PM QoS updates. A nested INT
+request from a MIF device QoS notifier could reacquire it. The vote
+spinlock is released before clock and regulator operations. The CPU
+driver independently enforces the ceiling of the current MIF level.
+
+Automatic mode limits requests to the three upper rows, walks adjacent
+rows and retains the clock handles, register mappings, calibration and
+BUCK1 handle for the session. On refusal it stops tracking new requests
+and tries to restore 1794 MHz. Errors inside PSCDC still take the
+existing emergency restart path. Disabling verifies the boot state
+before releasing resources. The reboot callback precedes INT restore.
+
+Use the matching capture tool and ramdisk with `--profile auto`.
+Add `--require-ufs` for read-only UFS. Only CPU requests change during
+the exercise. The tool checks the boot hold, both CPU policy handoffs,
+two unchanged memory requests and the return on disable. Expected
+counts are eight stages, eight physical MIF steps, 64 BUCK1 samples,
+eight RAM retention checks and 16 direct reads if UFS is present.
+This profile makes no power claim for Ubuntu.

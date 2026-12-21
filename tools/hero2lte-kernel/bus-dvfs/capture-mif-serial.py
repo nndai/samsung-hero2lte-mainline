@@ -15,16 +15,47 @@ from serial.tools.list_ports import comports
 
 PLL = (1794, 1716, 1539, 1352, 1144, 1014, 845)
 ALL = PLL + (676, 546, 421)
+MIF_KHZ = {mhz * 1000 for mhz in ALL}
 BUS3_HZ = {676: 1352000000, 546: 1092000000, 421: 841750000}
 INT_MIN = dict(zip(ALL, (400000, 336000, 336000, 255000, 255000,
                          200000, 200000, 200000, 200000, 200000)))
+# A53 kHz, M1 kHz, verified MIF MHz, number of physical transitions.
+AUTO = (
+    (442000, 728000, 1794, 0),
+    (442000, 728000, 1539, 2),
+    (1586000, 728000, 1716, 3),
+    (1586000, 1976000, 1716, 3),
+    (442000, 1976000, 1716, 3),
+    (442000, 2080000, 1794, 4),
+    (442000, 728000, 1539, 6),
+    (442000, 728000, 1794, 8),
+)
 PROFILES = {
+    'auto': tuple(row[2] for row in AUTO),
     'adjacent': (1794, 1716, 1794),
     'boundary': (1794, 1352, 1539, 1794),
     'upper': (1794, 1716, 1539, 1716, 1794),
     'pll': PLL + PLL[-2::-1],
     'bus3': ALL + ALL[-2::-1],
 }
+
+
+def check_automatic(lines):
+    events = [s for s in lines if s.startswith(('MIF_HOLD ', 'MIF_AUTO '))]
+    if len(events) != len(AUTO):
+        raise RuntimeError('incomplete automatic MIF observations')
+    for i, (line, (little, big, rate, _)) in enumerate(zip(events, AUTO)):
+        marker, fields = line.split(' ', 1)
+        active = i < len(AUTO) - 1
+        expected = dict(active=int(active), hold=int(i == 0), a53=little,
+                        m1=big, khz=rate * 1000, error=0)
+        if active:
+            expected['target'] = rate * 1000
+        values = {k: int(v) for k, v in (s.split('=') for s in fields.split())}
+        if marker != ('MIF_AUTO' if i else 'MIF_HOLD') or not expected.items() <= values.items():
+            raise RuntimeError(f'wrong automatic MIF state at phase {i}')
+        if values.get('floor') not in MIF_KHZ or values['floor'] > values['khz']:
+            raise RuntimeError(f'violated ECT minimum at phase {i}')
 
 
 def verify_capture(data, profile, require_ufs):
@@ -35,11 +66,14 @@ def verify_capture(data, profile, require_ufs):
         raise RuntimeError('RAM test failed, see saved log')
     if lines.count('MIF_RETENTION_OK') != len(rates):
         raise RuntimeError('incomplete RAM retention checks')
+    if profile == 'auto':
+        check_automatic(lines)
     reads = [line for line in lines if line.startswith('MIF_UFS_READ_OK ')]
     if require_ufs or reads or 'MIF_UFS_RO_TEST=PASS' in lines:
         expected = [f'MIF_UFS_READ_OK {rate if i else "baseline"} {part}'
                     for i, rate in enumerate(rates) for part in ('sda14', 'sda18')]
-        if profile != 'upper' or reads != expected or lines.count('MIF_UFS_RO_TEST=PASS') != 1:
+        if (profile not in ('upper', 'auto') or reads != expected or
+                lines.count('MIF_UFS_RO_TEST=PASS') != 1):
             raise RuntimeError('incomplete or unexpected read-only UFS checks')
 
     starts = [i for i, line in enumerate(lines) if line.startswith('MIF_SOURCE ')]
@@ -48,7 +82,8 @@ def verify_capture(data, profile, require_ufs):
     results = []
     for i, (start, end, rate) in enumerate(zip(starts, starts[1:] + [len(lines)], rates)):
         phase = lines[start:end]
-        state = (f'khz={rate * 1000} switches={i} armed={int(i > 0)} '
+        switches = AUTO[i][3] if profile == 'auto' else i
+        state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
                  f'complete={int(i == len(rates) - 1)} error=0')
         if phase[0] != f'MIF_SOURCE {state} int_khz={INT_MIN[rate] if i else 0}':
             raise RuntimeError(f'wrong MIF state or INT request at phase {i}')
@@ -164,6 +199,6 @@ if __name__ == '__main__':
     parser.add_argument('--profile', choices=PROFILES, default='adjacent')
     parser.add_argument('--require-ufs', action='store_true', help='check the read-only UFS trial')
     options = parser.parse_args()
-    if options.require_ufs and options.profile != 'upper':
-        parser.error('--require-ufs requires --profile upper')
+    if options.require_ufs and options.profile not in ('upper', 'auto'):
+        parser.error('--require-ufs requires --profile upper or auto')
     capture(options.log, options.probe_only, options.port, options.repair_taskset, options.command, options.meter, options.controller, options.profile, options.require_ufs)

@@ -11,6 +11,7 @@ m1=/sys/devices/system/cpu/cpufreq/policy4
 samples=${1:-8}
 profile=${2:-adjacent}
 case "$profile" in
+	auto) levels=''; little_max=1586000; big_max=2080000 ;;
 	adjacent) levels='1716'; little_max=1586000; big_max=1976000 ;;
 	upper) levels='1716 1539 1716'; little_max=1170000; big_max=1456000 ;;
 	boundary) levels='1352 1539'; little_max=1170000; big_max=1456000 ;;
@@ -18,7 +19,7 @@ case "$profile" in
 	     little_max=1170000; big_max=1456000 ;;
 	bus3) levels='1716 1539 1352 1144 1014 845 676 546 421 546 676 845 1014 1144 1352 1539 1716'
 	      little_max=442000; big_max=728000 ;;
-	*) echo "Use adjacent, upper, boundary, pll or bus3"; exit 2 ;;
+	*) echo "Use adjacent, upper, auto, boundary, pll or bus3"; exit 2 ;;
 esac
 
 case "$samples" in
@@ -28,7 +29,7 @@ esac
 ufs=0
 dt=/sys/firmware/devicetree/base
 if [ -e "$dt/samsung,hero2lte-mif-ufs-ro-test" ]; then
-	test "$profile" = upper
+	test "$profile" = upper || test "$profile" = auto
 	test ! -e "$dt/samsung,hero2lte-mif-ram-test"
 	ufs=1
 else
@@ -40,7 +41,10 @@ case "$(awk '$2 == "/" {print $3; exit}' /proc/mounts)" in
 	*) echo "Expected RAM root"; exit 1 ;;
 esac
 if [ "$ufs" -eq 1 ]; then
-	! grep -Eq '^/dev/(sd|dm-)' /proc/mounts
+	if grep -Eq '^/dev/(sd|dm-)' /proc/mounts; then
+		echo 'Unexpected UFS mount'
+		exit 1
+	fi
 	for disk in /sys/class/block/sd*; do
 		test "$(cat "$disk/ro")" = 1
 	done
@@ -67,9 +71,20 @@ test "$(cat "$param/mif_cpu_interlock")" = 'held=1 live=0'
 cat "$param/mif_calibration"
 old_little="$(cat "$a53/scaling_max_freq")"
 old_big="$(cat "$m1/scaling_max_freq")"
+if [ "$profile" = auto ]; then
+	test "$old_little" -ge "$little_max"
+	test "$old_big" -ge "$big_max"
+	old_gov0="$(cat "$a53/scaling_governor")"
+	old_gov4="$(cat "$m1/scaling_governor")"
+fi
 restore_limit() {
 	if [ -n "${retention_pid:-}" ]; then
 		kill "$retention_pid" 2>/dev/null || :
+	fi
+	if [ "$profile" = auto ]; then
+		echo 0 > "$param/mif_auto" || return 1
+		echo "$old_gov0" > "$a53/scaling_governor"
+		echo "$old_gov4" > "$m1/scaling_governor"
 	fi
 	echo "$old_little" > "$a53/scaling_max_freq"
 	echo "$old_big" > "$m1/scaling_max_freq"
@@ -94,6 +109,15 @@ test -c /dev/watchdog0
 test "$(cat "$watchdog/timeout")" -ge 15
 exec 9>/dev/watchdog0
 kick() { printf . >&9; }
+
+if [ "$profile" = auto ]; then
+	echo userspace > "$a53/scaling_governor"
+	echo userspace > "$m1/scaling_governor"
+	echo 442000 > "$a53/scaling_setspeed"
+	echo 728000 > "$m1/scaling_setspeed"
+	test "$(cat "$a53/scaling_cur_freq")" = 442000
+	test "$(cat "$m1/scaling_cur_freq")" = 728000
+fi
 
 mkfifo /run/mif-retention-in /run/mif-retention-out
 exec 7<>/run/mif-retention-in
@@ -153,20 +177,68 @@ read_phase() {
 	"$ram"
 }
 
-if [ "$ufs" -eq 1 ]; then ufs_check baseline; fi
-read_phase 'khz=1794000 switches=0 armed=0 complete=0 error=0'
-count=0
-for mhz in $levels 1794; do
-	kick
-	echo "$mhz" > "$param/mif_trial"
-	count=$((count+1))
-	complete=0
-	[ "$mhz" != 1794 ] || complete=1
+check_phase() {
+	mhz=$1
+	count=$2
+	complete=$3
 	printf 'c\n' >&7
 	retention_ok
 	if [ "$ufs" -eq 1 ]; then ufs_check "$mhz"; fi
 	read_phase "khz=${mhz}000 switches=$count armed=1 complete=$complete error=0"
-done
+}
+
+auto_phase() {
+	kick
+	state="$(cat "$param/mif_auto")"
+	echo "MIF_AUTO $state"
+	test "$(cat "$a53/scaling_cur_freq")" = "$1"
+	test "$(cat "$m1/scaling_cur_freq")" = "$2"
+	case "$state" in
+		"active=$((1-$5)) hold=0 a53=$1 m1=$2 "*" khz=${3}000 error=0") ;;
+		*) exit 1 ;;
+	esac
+	check_phase "$3" "$4" "$5"
+}
+
+if [ "$ufs" -eq 1 ]; then ufs_check baseline; fi
+read_phase 'khz=1794000 switches=0 armed=0 complete=0 error=0'
+if [ "$profile" = auto ]; then
+	kick
+	echo 1 > "$param/mif_auto"
+	echo "MIF_HOLD $(cat "$param/mif_auto")"
+	grep -q '^active=1 hold=1 .* khz=1794000 error=0$' "$param/mif_auto"
+	left=50
+	while grep -q '^active=1 hold=1 ' "$param/mif_auto"; do
+		test "$left" -gt 0
+		left=$((left-1))
+		kick
+		sleep 1
+	done
+	# Only change CPU requests. Check both policies, including two
+	# handoffs that must leave RAM at 1716 without a redundant switch.
+	auto_phase 442000 728000 1539 2 0
+	echo 1586000 > "$a53/scaling_setspeed"
+	auto_phase 1586000 728000 1716 3 0
+	echo 1976000 > "$m1/scaling_setspeed"
+	auto_phase 1586000 1976000 1716 3 0
+	echo 442000 > "$a53/scaling_setspeed"
+	auto_phase 442000 1976000 1716 3 0
+	echo 2080000 > "$m1/scaling_setspeed"
+	auto_phase 442000 2080000 1794 4 0
+	echo 728000 > "$m1/scaling_setspeed"
+	auto_phase 442000 728000 1539 6 0
+	echo 0 > "$param/mif_auto"
+	auto_phase 442000 728000 1794 8 1
+else
+	count=0
+	for mhz in $levels 1794; do
+		kick
+		echo "$mhz" > "$param/mif_trial"
+		complete=0
+		[ "$mhz" != 1794 ] || complete=1
+		check_phase "$mhz" "$((count+1))" "$complete"
+	done
+fi
 printf 'q\n' >&7
 wait "$retention_pid"
 retention_pid=
