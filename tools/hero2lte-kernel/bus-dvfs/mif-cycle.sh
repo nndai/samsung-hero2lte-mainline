@@ -51,8 +51,15 @@ else
 	test -e "$dt/samsung,hero2lte-mif-ram-test"
 fi
 test "${3:-0}" != 1 || test "$ufs" = 1
+ubuntu_overlay=0
 case "$(awk '$2 == "/" {print $3; exit}' /proc/mounts)" in
 	rootfs|ramfs|tmpfs) ;;
+	overlay)
+		test "$ufs" = 1
+		test "$profile" = auto-pll
+		test "$(cat /probe/ufs-ubuntu-overlay)" = ss7e-ubuntu-overlay
+		ubuntu_overlay=1
+		;;
 	*) echo "Expected RAM root"; exit 1 ;;
 esac
 if [ "$ufs" -eq 1 ]; then
@@ -121,6 +128,9 @@ restore_limit() {
 	echo "$old_big" > "$m1/scaling_max_freq"
 }
 report_error() {
+	if [ "${slate_changed:-0}" = 1 ]; then
+		echo 0 > /sys/class/power_supply/battery/batt_slate_mode || :
+	fi
 	dmesg | grep -E 'hero_mif:|hero_bus:|hero-int:' | tail -20 || :
 	restore_limit
 }
@@ -144,6 +154,34 @@ test -c /dev/watchdog0
 test "$(cat "$watchdog/timeout")" -ge 15
 exec 9>/dev/watchdog0
 kick() { printf . >&9; }
+
+board_power() {
+	battery=/sys/class/power_supply/battery
+	test "$(cat "$battery/capacity")" -ge 20
+	test "$(cat "$battery/batt_slate_mode")" = 0
+	slate_changed=1
+	echo 1 > "$battery/batt_slate_mode"
+	for attempt in 1 2 3 4 5 6 7 8; do
+		kick
+		sleep 1
+	done
+	for sample in $(seq 12); do
+		kick
+		test "$(cat /sys/class/power_supply/usb/online)" = 0
+		test "$(cat /sys/class/power_supply/ac/online)" = 0
+		test "$(cat "$battery/status")" = Discharging
+		read -r voltage < "$battery/voltage_now"
+		read -r current < "$battery/batt_current_ua_now"
+		read -r temperature < "$battery/temp"
+		test "$current" -lt 0
+		test "$(cat "$a53/scaling_cur_freq")" = 442000
+		test "$(cat "$m1/scaling_cur_freq")" = 728000
+		printf 'MIF_BOARD %s %s %s %s\n' "$1" "$voltage" "$current" "$temperature"
+		sleep 2
+	done
+	echo 0 > "$battery/batt_slate_mode"
+	slate_changed=0
+}
 
 if [ "$automatic" = 1 ]; then
 	echo userspace > "$a53/scaling_governor"
@@ -250,6 +288,7 @@ auto_phase() {
 }
 
 if [ "$ufs" -eq 1 ]; then ufs_check baseline; fi
+if [ "$ubuntu_overlay" = 1 ]; then board_power fixed-before; fi
 read_phase 'khz=1794000 switches=0 armed=0 complete=0 error=0'
 count=0
 if [ "$profile" != auto ]; then
@@ -297,6 +336,7 @@ if [ "$automatic" = 1 ]; then
 	# handoffs that must leave RAM at 1716 without a redundant switch.
 	count=$((count+depth))
 	auto_phase 442000 728000 "$idle" "$count" 0
+	if [ "$ubuntu_overlay" = 1 ]; then board_power auto; fi
 	echo 1586000 > "$a53/scaling_setspeed"
 	count=$((count+depth-1))
 	auto_phase 1586000 728000 1716 "$count" 0
@@ -312,6 +352,7 @@ if [ "$automatic" = 1 ]; then
 	auto_phase 442000 728000 "$idle" "$count" 0
 	echo 0 > "$param/mif_auto"
 	auto_phase 442000 728000 1794 "$((count+depth))" 1
+	if [ "$ubuntu_overlay" = 1 ]; then board_power fixed-after; fi
 fi
 printf 'q\n' >&7
 wait "$retention_pid"

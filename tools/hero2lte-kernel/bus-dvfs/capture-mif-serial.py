@@ -6,7 +6,7 @@ import base64
 import hashlib
 from pathlib import Path
 import re
-from statistics import mean
+from statistics import mean, median
 import time
 
 
@@ -346,9 +346,11 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             if not controller or command or probe_only or repair_taskset:
                 raise ValueError('PLL trials require --controller and a fresh isolated RAM boot')
             port.write(b'cat /proc/sys/kernel/hostname /sys/module/hero_bus/parameters/mif_trial; '
+                       b'if [ -r /probe/ufs-ubuntu-overlay ]; then cat /probe/ufs-ubuntu-overlay; fi; '
                        b'/bin/echo MIF_PREFLIGHT_END\n')
             pre = record(5, b'\nMIF_PREFLIGHT_END\n').replace(b'\r', b'').splitlines()
-            if (b'hero2lte-mif-ram' not in pre or
+            if ((b'hero2lte-mif-ram' not in pre and
+                 not (require_ufs and b'ss7e-ubuntu-overlay' in pre)) or
                     b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in pre):
                 raise RuntimeError('isolated fresh RAM boot required')
             args += ' mif_pll_trial=1'
@@ -387,6 +389,19 @@ def report(data, profile, require_ufs):
     if profile in PLL_TRIAL:
         missed = data.count(b'hero_mif: Vth requested=04 readback=00')
         print(f'Vth up commands without matching readback: {missed}')
+    rows = [s.split() for s in data.splitlines() if s.startswith(b'MIF_BOARD ')]
+    if rows:
+        phases = (b'fixed-before', b'auto', b'fixed-after')
+        if len(rows) != 36 or [row[1] for row in rows] != [p for p in phases for _ in range(12)]:
+            raise RuntimeError('incomplete whole-device power measurements')
+        values = []
+        for phase in phases:
+            watts = [-int(uv) * int(ua) / 10**12 for _, tag, uv, ua, _ in rows if tag == phase]
+            if min(watts) <= 0:
+                raise RuntimeError('battery was not discharging during the sample')
+            values.append(median(watts))
+            print(f'{phase.decode()} median_w={values[-1]:.3f} n=12')
+        print(f'idle delta_w={(values[0] + values[2]) / 2 - values[1]:.3f}')
     print(f'PASS {profile} observations={len(results)}')
 
 

@@ -40,6 +40,9 @@ if cd "$g"; then
 	done
 fi
 cd /
+if [ -r /probe/mif-ubuntu.sh ]; then
+	. /probe/mif-ubuntu.sh
+fi
 echo 'MIF RAM test ready. Use the USB serial console.' > /dev/console
 while true; do
 	if [ -c /dev/ttyGS0 ]; then

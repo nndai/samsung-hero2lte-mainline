@@ -68,7 +68,13 @@ for unit in ram-bandwidth ram-retention reboot-recovery; do
 done
 sh -n "$staging/init-mif-ram.sh"
 sh -n "$staging/mif-cycle.sh"
-python3 -B "$here/make-mif-initramfs.py" "$baseline_ram" "$staging" "$out/mif-initramfs.cpio.gz"
+ubuntu=()
+if [[ -n ${MIF_UBUNTU_LVM_INITRAMFS:-} ]]; then
+	[[ $profile == ufs-ro ]]
+	sh -n "$here/mif-ubuntu.sh"
+	ubuntu+=("$MIF_UBUNTU_LVM_INITRAMFS")
+fi
+python3 -B "$here/make-mif-initramfs.py" "$baseline_ram" "$staging" "$out/mif-initramfs.cpio.gz" "${ubuntu[@]}"
 printf '%s\n' "$dts" > "$out/runtime-dtb"
 git -C "$repo" rev-parse HEAD > "$out/source-commit"
 "$here/../package.sh" "$out" "$boot" "$hash" "$out/mif-initramfs.cpio.gz" G935FXXU8ETI2

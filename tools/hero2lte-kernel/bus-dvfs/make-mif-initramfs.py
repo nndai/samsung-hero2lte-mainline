@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Build a deterministic newc image containing only the RAM test."""
 import gzip
+import re
 from pathlib import Path
 import stat
 import sys
 
-def extract(archive, name):
+def contents(archive):
     data = gzip.decompress(archive.read_bytes())
     at = 0
     while data[at:at + 6] == b'070701':
@@ -14,9 +15,16 @@ def extract(archive, name):
         nlen = int(data[at + 94:at + 102], 16)
         key = data[at + 110:at + 109 + nlen].decode().lstrip('./')
         pos = (at + 110 + nlen + 3) & ~3
-        if key == name:
-            return data[pos:pos + size]
+        if key == 'TRAILER!!!':
+            break
+        yield key, data[pos:pos + size]
         at = (pos + size + 3) & ~3
+
+
+def extract(archive, name):
+    for key, payload in contents(archive):
+        if key == name:
+            return payload
     raise ValueError(name)
 
 def entry(out, name, inode, mode, data=b''):
@@ -28,7 +36,7 @@ def entry(out, name, inode, mode, data=b''):
     out.extend(bytes(-len(out) % 4))
 
 def main():
-    baseline, staging, output = map(Path, sys.argv[1:])
+    baseline, staging, output = map(Path, sys.argv[1:4])
     entries = [(p, stat.S_IFDIR | 0o755, b'') for p in
                ('bin', 'dev', 'proc', 'sys', 'run', 'probe')]
     entries.append(('bin/busybox', stat.S_IFREG | 0o755, extract(baseline, 'bin/busybox')))
@@ -42,6 +50,16 @@ def main():
         ('ram-retention', 'probe/ram-retention', 0o755),
     ):
         entries.append((dest, stat.S_IFREG | mode, (staging / disk).read_bytes()))
+    if len(sys.argv) == 5:
+        lvm = dict((name, data) for name, data in contents(Path(sys.argv[4]))
+                   if re.fullmatch(r'lvm-root/(lvm|ld-linux-aarch64\.so\.1|lib[\w.+-]+)', name))
+        if not {'lvm-root/lvm', 'lvm-root/ld-linux-aarch64.so.1'} <= lvm.keys():
+            raise ValueError('missing Ubuntu LVM stack')
+        entries.append(('lvm-root', stat.S_IFDIR | 0o755, b''))
+        for name, data in sorted(lvm.items()):
+            entries.append((name, stat.S_IFREG | 0o755, data))
+        script = Path(__file__).with_name('mif-ubuntu.sh').read_bytes()
+        entries.append(('probe/mif-ubuntu.sh', stat.S_IFREG | 0o755, script))
     data = bytearray()
     for i, (name, mode, payload) in enumerate(entries, 1):
         entry(data, name, i, mode, payload)
