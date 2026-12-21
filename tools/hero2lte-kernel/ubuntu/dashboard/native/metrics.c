@@ -204,6 +204,13 @@ static J *swapinfo(void){
     return o;
 }
 
+static J *coil_thermistor(void)
+{
+    J *o = obj();
+    put(o, "coilAdc", number("/sys/class/power_supply/battery/coil_temp_adc", 1));
+    return o;
+}
+
 static J *storage_info(void)
 {
     static const struct { const char *key, *path; } files[] = {
@@ -417,6 +424,7 @@ static struct collector {
     J *cache;
 } jobs[]={
     {SYS,1,processor,0,NULL},{SYS,3600,identity,0,NULL},{P(OVERVIEW)|P(POWER),2,battery,0,NULL},
+    {P(POWER),5,coil_thermistor,0,NULL},
     {P(OVERVIEW)|P(RAM),3,memory,0,NULL},{P(RAM),3,memory_clock,0,NULL},
     {P(CPU)|P(RAM),3,interconnect,0,NULL},{P(CPU),15,cpu_policy,0,NULL},
     {P(OVERVIEW)|P(STORAGE),30,rootfs,0,NULL},{P(RAM),5,swapinfo,0,NULL},

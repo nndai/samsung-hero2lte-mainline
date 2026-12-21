@@ -493,6 +493,16 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 />
               </Panel>
             </Grid>
+            {s.coilAdc != null && (
+              <Panel title="Wireless coil thermistor">
+                <Facts rows={[
+                  ['ADC channel', '4'],
+                  ['Raw reading', fmt(s.coilAdc, 0) + ' / 4095'],
+                  ['Signal', s.coilAdc >= 3900 ? 'Near full scale' : 'Reading available'],
+                  ['Temperature', 'Calibration unavailable'],
+                ]} />
+              </Panel>
+            )}
             <Trend points={feed.points} power />
             {native ? (
               <Snapshot r={r} power />

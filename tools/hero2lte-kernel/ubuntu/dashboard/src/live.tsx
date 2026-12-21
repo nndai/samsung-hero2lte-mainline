@@ -57,6 +57,7 @@ type Sample = {
   ip: string
   route: string
   battery: Record<string, string>
+  coilAdc?: number | null
   services: Record<string, string>
   containers: string | null
   events: [number, string, number, string][]
