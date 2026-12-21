@@ -41,3 +41,11 @@
 &{/battery} {
 	samsung,disable-wireless-charging;
 };
+
+&max77838_ldo1 {
+	/delete-property/ regulator-boot-on;
+};
+
+&max77838_ldo3 {
+	/delete-property/ regulator-boot-on;
+};

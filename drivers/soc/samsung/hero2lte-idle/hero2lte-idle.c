@@ -800,6 +800,40 @@ out:
 #ifndef MODULE
 static bool headless_media_off __initdata;
 
+static int __init hero_ddi_rails_off(void)
+{
+	struct device_node *np __free(device_node) = NULL;
+	struct i2c_client *pmic;
+	struct regmap *map;
+	unsigned int value;
+	int ret = -ENODEV;
+
+	np = of_find_compatible_node(NULL, NULL, "maxim,max77838");
+	if (!np)
+		return ret;
+	pmic = of_find_i2c_device_by_node(np);
+	if (!pmic)
+		return ret;
+
+	device_lock(&pmic->dev);
+	map = dev_get_regmap(&pmic->dev, NULL);
+	if (!map || pmic->addr != 0x60)
+		goto out;
+
+	/* EN bits for the 1.8 V and 3.0 V display IC rails. Keep DDR BUCK on. */
+	ret = regmap_update_bits(map, 0x03, BIT(0) | BIT(2), 0);
+	if (!ret)
+		ret = regmap_read(map, 0x03, &value);
+	if (!ret && (value & (BIT(0) | BIT(2))))
+		ret = -EIO;
+	if (!ret)
+		dev_notice(&pmic->dev, "headless DDI LDO1 and LDO3 off\n");
+out:
+	device_unlock(&pmic->dev);
+	put_device(&pmic->dev);
+	return ret;
+}
+
 static int __init hero_unused_rails_off(void)
 {
 	/* SM-G935 common schematic, U7000. Keep the shared BUCK8 input on. */
@@ -853,6 +887,11 @@ static int __init hero_unused_rails_off(void)
 out:
 	device_unlock(&pmic->dev);
 	put_device(&pmic->dev);
+	if (!ret) {
+		ret = hero_ddi_rails_off();
+		if (ret)
+			pr_err("hero2lte-disp: DDI rails remain on (%d)\n", ret);
+	}
 	return ret;
 }
 late_initcall_sync(hero_unused_rails_off);
