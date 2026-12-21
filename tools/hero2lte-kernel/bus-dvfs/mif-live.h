@@ -59,7 +59,8 @@ static struct regulator *live_buck;
 static struct regmap *live_pmic;
 static unsigned int live_level;
 static bool gate_acquired, trial_armed, trial_complete, trial_failed;
-static bool auto_active;
+static bool auto_active, auto_full;
+static unsigned int manual_steps;
 static struct drampara_config_t auto_training;
 /* Retain the same CCF handles and exclusive rate claim across BUS3 rows. */
 static bool bus3_held;
@@ -938,10 +939,11 @@ static int mif_step(unsigned int to)
 		return -EOPNOTSUPP;
 	if (trial_failed || trial_complete || to == from)
 		return -EBUSY;
-	if ((auto_active || IS_ENABLED(CONFIG_SCSI_UFSHCD)) &&
-	    (mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL || abs((int)to - (int)from) != 1))
+	if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) || (auto_active && !auto_full)) &&
+	    mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL)
 		return -EOPNOTSUPP;
-	if ((mif_levels[to] < 845000 || mif_levels[from] < 845000) &&
+	if ((auto_active || IS_ENABLED(CONFIG_SCSI_UFSHCD) ||
+	     mif_levels[to] < 845000 || mif_levels[from] < 845000) &&
 	    abs((int)to - (int)from) != 1)
 		return -EOPNOTSUPP;
 	ret = mif_pscdc_idle();
@@ -1052,6 +1054,13 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	if (auto_active)
 		return -EBUSY;
 	ret = mif_step(to);
+	/* A new session may follow only the complete physical RAM sweep,
+	 * 0..9..0. Shadow replays and shorter trials cannot qualify it.
+	 */
+	if (!ret && live_switches == manual_steps + 1 &&
+	    live_switches <= 2 * (MIF_OPPS - 1) &&
+	    to == min(live_switches, 2U * (MIF_OPPS - 1) - live_switches))
+		manual_steps++;
 	if (!ret && live_switches == 1 && to)
 		__module_get(THIS_MODULE);
 	if (!ret && !to) {
