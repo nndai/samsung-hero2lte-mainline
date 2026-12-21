@@ -9,6 +9,7 @@
 #include <linux/leds.h>
 #include <linux/mfd/max77854-private.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 
 struct max77854_status_led {
@@ -76,6 +77,9 @@ static int max77854_status_probe(struct platform_device *pdev)
 		if (ret)
 			return dev_err_probe(&pdev->dev, ret, "cannot register status LED\n");
 	}
+
+	if (of_property_read_bool(of_root, "samsung,hero2lte-status-led"))
+		led_set_brightness(&leds[2].cdev, 1);
 
 	return 0;
 }

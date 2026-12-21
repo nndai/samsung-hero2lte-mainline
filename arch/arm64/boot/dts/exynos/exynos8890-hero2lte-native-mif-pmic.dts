@@ -12,6 +12,7 @@
 	/* UFS and Wi-Fi thresholds in Mbit/s for the two native INT OPPs. */
 	samsung,hero2lte-int-traffic-mbps = <128 40>;
 	samsung,hero2lte-unused-rails-off;
+	samsung,hero2lte-status-led;
 
 	poweroff {
 		compatible = "samsung,hero2lte-syscon-poweroff";

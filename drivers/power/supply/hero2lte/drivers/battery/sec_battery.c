@@ -147,6 +147,7 @@ static struct device_attribute sec_battery_attrs[] = {
 #endif
 	SEC_BATTERY_ATTR(batt_wpc_temp),
 	SEC_BATTERY_ATTR(batt_wpc_temp_adc),
+	__ATTR(coil_temp_adc, 0444, sec_bat_show_attrs, NULL),
 #if defined(CONFIG_WIRELESS_FIRMWARE_UPDATE)
 	SEC_BATTERY_ATTR(batt_wireless_firmware_update),
 	SEC_BATTERY_ATTR(otp_firmware_result),
@@ -4593,6 +4594,13 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 				0);
 		}
 		break;
+	case BATT_COIL_TEMP_ADC:
+		if (battery->pdata->temp_adc_type != SEC_BATTERY_ADC_TYPE_AP)
+			return -ENODATA;
+		value.intval = adc_read(battery, SEC_BAT_ADC_CHANNEL_COIL_TEMP);
+		if (value.intval < 0)
+			return value.intval;
+		return sysfs_emit(buf, "%d\n", value.intval);
 #if defined(CONFIG_WIRELESS_FIRMWARE_UPDATE)
 	case BATT_WIRELESS_FIRMWARE_UPDATE:
 		value.intval = SEC_WIRELESS_OTP_FIRM_VERIFY;
