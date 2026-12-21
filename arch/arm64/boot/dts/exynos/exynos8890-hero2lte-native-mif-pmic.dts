@@ -3,4 +3,13 @@
 
 / {
 	samsung,hero2lte-mif-pmic-test;
+
+	poweroff {
+		compatible = "syscon-poweroff";
+		regmap = <&pmu_system_controller>;
+		/* Samsung 4.4 sec_power_off() clears PS_HOLD bit 8. */
+		offset = <0x330c>;
+		mask = <0x100>;
+		value = <0>;
+	};
 };
