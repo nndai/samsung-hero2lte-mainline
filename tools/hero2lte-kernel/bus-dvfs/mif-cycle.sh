@@ -44,7 +44,7 @@ esac
 ufs=0
 dt=/sys/firmware/devicetree/base
 if [ -e "$dt/samsung,hero2lte-mif-ufs-ro-test" ]; then
-	test "$profile" = upper || test "$profile" = auto
+	case "$profile" in upper|auto|auto-pll) ;; *) exit 1 ;; esac
 	test ! -e "$dt/samsung,hero2lte-mif-ram-test"
 	ufs=1
 else
@@ -75,7 +75,7 @@ fi
 test ! -e /sys/block/mmcblk0
 case "$profile" in
 	vth-pll|auto-pll)
-		test "$ufs" = 0
+		test "$ufs" = "${3:-0}"
 		test "$(cat "$param/mif_pll_trial")" = Y
 		test "$(cat "$param/mif_trial")" = 'khz=1794000 switches=0 armed=0 complete=0 error=0'
 		;;
@@ -168,18 +168,26 @@ retention_ok() {
 retention_ok
 
 ufs_check() {
+	stage="$1"
 	for part in sda14 sda18; do
-		kick
-		dd if="/dev/$part" of=/run/mif-ufs-sample iflag=direct \
-			bs=1048576 count=4 status=none
-		test "$(wc -c </run/mif-ufs-sample)" = 4194304
-		sum="$(sha256sum /run/mif-ufs-sample)"
-		if [ "$1" = baseline ]; then
-			printf '%s\n' "$sum" > "/run/mif-ufs-$part.sha"
-		else
-			test "$sum" = "$(cat "/run/mif-ufs-$part.sha")"
-		fi
-		printf 'MIF_UFS_READ_OK %s %s\n' "$1" "$part"
+		blocks=$(($(cat "/sys/class/block/$part/size") / 2048))
+		test "$blocks" -ge 16
+		for offset in 0 "$((blocks / 2))" "$((blocks - 4))"; do
+			kick
+			dd if="/dev/$part" of=/run/mif-ufs-sample iflag=direct \
+				bs=1048576 skip="$offset" count=4 status=none
+			test "$(wc -c </run/mif-ufs-sample)" = 4194304
+			sum="$(sha256sum /run/mif-ufs-sample)"
+			sum=${sum%% *}
+			baseline="/run/mif-ufs-$part-$offset.sha"
+			if [ "$stage" = baseline ]; then
+				printf '%s\n' "$sum" > "$baseline"
+			else
+				test "$sum" = "$(cat "$baseline")"
+			fi
+			printf 'MIF_UFS_SHA256 %s %s %s %s\n' "$stage" "$part" "$offset" "$sum"
+		done
+		printf 'MIF_UFS_READ_OK %s %s\n' "$stage" "$part"
 	done
 	rm -f /run/mif-ufs-sample
 }

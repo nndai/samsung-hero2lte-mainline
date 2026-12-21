@@ -74,6 +74,19 @@ def fixture(full, floor=421, trial=False, echo=False):
 
 
 class MifCapture(unittest.TestCase):
+    def test_ufs_samples_match_baseline(self):
+        rates = (1794, 845)
+        lines = [f'MIF_UFS_SHA256 {stage} {part} {offset} {"a" * 64}'
+                 for stage in ('baseline', '845')
+                 for part in ('sda14', 'sda18') for offset in (0, 50, 96)]
+        check = capture['verify_ufs_hashes']
+        check(lines, rates)
+        with self.assertRaises(RuntimeError):
+            check(lines[:-1], rates)
+        lines[-1] = lines[-1][:-1] + 'b'
+        with self.assertRaises(RuntimeError):
+            check(lines, rates)
+
     def test_pll_auto_requires_sweep_and_vth_commands(self):
         for echo in (True, False):
             data = fixture(True, 845, True, echo)

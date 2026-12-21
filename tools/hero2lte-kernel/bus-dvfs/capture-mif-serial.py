@@ -101,6 +101,30 @@ def read_pmic(phase, index):
     return vals
 
 
+def verify_ufs_hashes(lines, rates):
+    rows = [s.split()[1:] for s in lines if s.startswith('MIF_UFS_SHA256 ')]
+    if len(rows) != 6 * len(rates):
+        raise RuntimeError('incomplete UFS hash samples')
+    baseline = {}
+    for i, rate in enumerate(rates):
+        stage = str(rate) if i else 'baseline'
+        for j, part in enumerate(('sda14', 'sda18')):
+            group = rows[i * 6 + j * 3:i * 6 + j * 3 + 3]
+            values = []
+            for row in group:
+                if (len(row) != 4 or row[:2] != [stage, part] or
+                        not row[2].isdigit() or not re.fullmatch('[0-9a-f]{64}', row[3])):
+                    raise RuntimeError('invalid UFS hash sample')
+                values.append((int(row[2]), row[3]))
+            if not i:
+                first, middle, last = (x[0] for x in values)
+                if first or not 0 < middle < last or middle != (last + 4) // 2:
+                    raise RuntimeError('invalid UFS sample offsets')
+                baseline[part] = values
+            elif values != baseline[part]:
+                raise RuntimeError(f'UFS data mismatch at phase {i} on {part}')
+
+
 def verify_capture(data, profile, require_ufs):
     """Reject missing, repeated or reordered physical observations."""
     rates = PROFILES[profile]
@@ -118,9 +142,11 @@ def verify_capture(data, profile, require_ufs):
     if require_ufs or reads or 'MIF_UFS_RO_TEST=PASS' in lines:
         expected = [f'MIF_UFS_READ_OK {rate if i else "baseline"} {part}'
                     for i, rate in enumerate(rates) for part in ('sda14', 'sda18')]
-        if (profile not in ('upper', 'auto') or reads != expected or
+        if (profile not in ('upper', 'auto', 'auto-pll') or reads != expected or
                 lines.count('MIF_UFS_RO_TEST=PASS') != 1):
             raise RuntimeError('incomplete or unexpected read-only UFS checks')
+        if profile == 'auto-pll':
+            verify_ufs_hashes(lines, rates)
 
     starts = [i for i, line in enumerate(lines) if line.startswith('MIF_SOURCE ')]
     if len(starts) != len(rates):
@@ -139,7 +165,10 @@ def verify_capture(data, profile, require_ufs):
                     profile in ('auto-full', 'auto-pll') and i == auto_start)
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
                  f'complete={int(complete)} error=0')
-        if phase[0] != f'MIF_SOURCE {state} int_khz={INT_MIN[rate] if i else 0}':
+        floor = INT_MIN[rate]
+        if profile == 'auto-pll' and reads:
+            floor = max(floor, 255000)
+        if phase[0] != f'MIF_SOURCE {state} int_khz={floor if i else 0}':
             raise RuntimeError(f'wrong MIF state or INT request at phase {i}')
         bus = rate in BUS3_HZ
         top = f'top_bus_sel={3 if bus else 0} bus3_pll_hz={BUS3_HZ.get(rate, 1872000000)}'
@@ -314,7 +343,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         args = 'inspect_only=1'
         cycle = '/probe/mif-cycle.sh'
         if profile in PLL_TRIAL:
-            if not controller or require_ufs or command or probe_only or repair_taskset:
+            if not controller or command or probe_only or repair_taskset:
                 raise ValueError('PLL trials require --controller and a fresh isolated RAM boot')
             port.write(b'cat /proc/sys/kernel/hostname /sys/module/hero_bus/parameters/mif_trial; '
                        b'/bin/echo MIF_PREFLIGHT_END\n')
@@ -382,8 +411,8 @@ if __name__ == '__main__':
         if (options.command or options.repair_taskset or options.controller or options.meter
                 or options.require_ufs or options.probe_only):
             parser.error('--previous only reads the saved pstore trail')
-    if options.require_ufs and options.profile not in ('upper', 'auto'):
-        parser.error('--require-ufs requires --profile upper or auto')
+    if options.require_ufs and options.profile not in ('upper', 'auto', 'auto-pll'):
+        parser.error('--require-ufs requires --profile upper, auto or auto-pll')
     if options.verify_log:
         if (options.port or options.probe_only or options.previous or options.repair_taskset
                 or options.command or options.controller or options.meter):

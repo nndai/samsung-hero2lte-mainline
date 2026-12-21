@@ -142,7 +142,7 @@ static int mif_auto_start(bool full, bool pll)
 		/* Same module lifetime, both physical Vth directions and
 		 * every selected row. Never expand a storage-enabled profile.
 		 */
-		if (IS_ENABLED(CONFIG_SCSI_UFSHCD) || !trial_complete ||
+		if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) && !pll) || !trial_complete ||
 		    live_trial_error || manual_steps != 2 * last ||
 		    live_switches != manual_steps)
 			return -EPERM;

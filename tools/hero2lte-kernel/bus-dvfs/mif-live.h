@@ -692,7 +692,8 @@ static int mif_check_mem_supply(void)
 	u32 reg, mask, id, selmif;
 	int ret, uv;
 
-	if (IS_ENABLED(CONFIG_SCSI_UFSHCD) || asv.error || asv.version != 8)
+	if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) && !mif_pll_trial) ||
+	    asv.error || asv.version != 8)
 		return -EPERM;
 	mem = regulator_get_optional(NULL, "vdd_buck7");
 	if (IS_ERR(mem))
@@ -956,6 +957,8 @@ static int mif_apply_int_floor(unsigned int level)
 	unsigned int khz = int_min_table[level];
 	int ret;
 
+	if (IS_ENABLED(CONFIG_SCSI_UFSHCD))
+		khz = max(khz, FSYS_INT_FLOOR);
 	if (!set_int_floor)
 		set_int_floor = symbol_get(hero2lte_int_mif_floor);
 	if (!set_int_floor)
@@ -985,7 +988,7 @@ static int mif_check_profile(void)
 	    IS_ENABLED(CONFIG_ATA))
 		return -EPERM;
 	if (ufs_trial) {
-		if (mif_pll_trial || !IS_BUILTIN(CONFIG_SCSI_UFSHCD) ||
+		if (!IS_BUILTIN(CONFIG_SCSI_UFSHCD) ||
 		    !IS_BUILTIN(CONFIG_SCSI_UFS_READ_ONLY) ||
 		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) ||
 		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM))
@@ -1046,7 +1049,7 @@ static int mif_step(unsigned int to)
 		return -EOPNOTSUPP;
 	if (trial_failed || trial_complete || to == from)
 		return -EBUSY;
-	if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) || (auto_active && !auto_full && !mif_pll_trial)) &&
+	if (!mif_pll_trial && (IS_ENABLED(CONFIG_SCSI_UFSHCD) || (auto_active && !auto_full)) &&
 	    mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL)
 		return -EOPNOTSUPP;
 	if ((auto_active || IS_ENABLED(CONFIG_SCSI_UFSHCD) ||
