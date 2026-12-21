@@ -166,6 +166,18 @@ def verify_capture(data, profile, require_ufs):
         raise RuntimeError('incomplete physical clock observations')
     results = []
     auto_start = len(rates) - len(AUTO.get(profile, ()))
+    stress = [line.split() for line in lines if line.startswith('MIF_STRESS ')]
+    if stress:
+        if profile != 'auto-pll' or not writes or len(stress) != 300:
+            raise RuntimeError('incomplete native MIF stress transitions')
+        for i, row in enumerate(stress):
+            expected = ['MIF_STRESS', str(i // 2 + 1),
+                        '1794000' if i % 2 == 0 else '845000', str(30 + (i + 1) * 12)]
+            if row[:4] != expected or len(row) != 5:
+                raise RuntimeError('unexpected native MIF stress transition')
+        if [s for s in lines if s.startswith('MIF_STRESS_RETENTION_OK ')] != [
+                f'MIF_STRESS_RETENTION_OK {i}' for i in range(10, 151, 10)]:
+            raise RuntimeError('incomplete stress RAM retention checks')
     boot = None
     calibrated = False
     crossed = False
@@ -174,6 +186,8 @@ def verify_capture(data, profile, require_ufs):
     for i, (start, end, rate) in enumerate(zip(starts, starts[1:] + [len(lines)], rates)):
         phase = lines[start:end]
         switches = AUTO[profile][i - auto_start][3] if i >= auto_start else i
+        if stress and i == len(rates) - 1:
+            switches += len(stress) * 12
         complete = (i == len(rates) - 1 and profile not in STOP_LOW or
                     profile in ('auto-full', 'auto-pll') and i == auto_start)
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
@@ -230,6 +244,15 @@ def verify_capture(data, profile, require_ufs):
             if i and rates[i-1] >= 1539 > rate:
                 down += 1
                 no_echo = 0
+            if stress and i == len(rates) - 1:
+                stress_up = [s for s in lines if 'hero_mif: Vth requested=04 ' in s][up:-1]
+                if len(stress_up) != len(stress) // 2:
+                    raise RuntimeError('incomplete stress Vth command history')
+                extra_echoes = ['readback=04 ' in s for s in stress_up]
+                echoes.extend(extra_echoes)
+                up += len(stress_up)
+                down += len(stress_up)
+                missed += extra_echoes.count(False)
             if i and rates[i-1] < 1539 <= rate:
                 up += 1
                 no_echo = int(pmic['vth'] == 0)
@@ -413,7 +436,7 @@ def report(data, profile, require_ufs):
         missed = data.count(b'hero_mif: Vth requested=04 readback=00')
         print(f'Vth up commands without matching readback: {missed}')
     rows = [s.split() for s in data.splitlines() if s.startswith(b'MIF_BOARD ')]
-    if b'MIF_UFS_RW_TEST=PASS' in data and not rows:
+    if b'MIF_UFS_RW_TEST=PASS' in data and not rows and b'MIF_STRESS_DONE ' not in data:
         raise RuntimeError('missing native whole-device power measurement')
     if rows:
         phases = (b'fixed-before', b'auto', b'fixed-after')

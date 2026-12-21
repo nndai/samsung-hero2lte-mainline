@@ -134,7 +134,7 @@ case "$profile" in
 		esac
 		;;
 esac
-if { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; } &&
+if [ -z "${MIF_STRESS_DIR:-}" ] && { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; } &&
    [ ! -w /sys/class/power_supply/battery/batt_slate_mode ]; then
 	echo 'Slate mode is read-only on this kernel. No valid battery-only comparison.'
 	exit 1
@@ -369,7 +369,9 @@ if [ "$native_ubuntu" = 1 ]; then
 	digest=${digest%% *}
 	native_check baseline
 fi
-if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then board_power fixed-before; fi
+if [ -z "${MIF_STRESS_DIR:-}" ] && { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; }; then
+	board_power fixed-before
+fi
 read_phase 'khz=1794000 switches=0 armed=0 complete=0 error=0'
 count=0
 if [ "$profile" != auto ]; then
@@ -417,7 +419,9 @@ if [ "$automatic" = 1 ]; then
 	# handoffs that must leave RAM at 1716 without a redundant switch.
 	count=$((count+depth))
 	auto_phase 442000 728000 "$idle" "$count" 0
-	if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then board_power auto; fi
+	if [ -z "${MIF_STRESS_DIR:-}" ] && { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; }; then
+		board_power auto
+	fi
 	echo 1586000 > "$a53/scaling_setspeed"
 	count=$((count+depth-1))
 	auto_phase 1586000 728000 1716 "$count" 0
@@ -431,15 +435,48 @@ if [ "$automatic" = 1 ]; then
 	echo 728000 > "$m1/scaling_setspeed"
 	count=$((count+depth))
 	auto_phase 442000 728000 "$idle" "$count" 0
+	if [ "$native_ubuntu" = 1 ] && [ -n "${MIF_STRESS_DIR:-}" ]; then
+		test -s "$MIF_STRESS_DIR/stress.bin"
+		stress_start=$(cut -d ' ' -f1 /proc/uptime)
+		for round in $(seq 150); do
+			kill -0 "$MIF_STRESS_PID"
+			for request in 2080000 728000; do
+				kick
+				echo "$request" > "$m1/scaling_setspeed"
+				rate=1794000
+				if [ "$request" = 728000 ]; then rate=845000; fi
+				test "$(cat "$m1/scaling_cur_freq")" = "$request"
+				count=$((count+12))
+				grep -Fxq "khz=$rate switches=$count armed=1 complete=0 error=0" "$param/mif_trial"
+				printf 'MIF_STRESS %s %s %s %s\n' "$round" "$rate" "$count" "$(cut -d ' ' -f1 /proc/uptime)"
+				sleep 2
+			done
+			if [ "$((round % 10))" = 0 ]; then
+				printf 'c\n' >&7
+				read -r marker <&8
+				test "$marker" = MIF_RETENTION_OK
+				echo "MIF_STRESS_RETENTION_OK $round"
+			fi
+		done
+		echo "MIF_STRESS_DONE $stress_start $(cut -d ' ' -f1 /proc/uptime)"
+	fi
 	echo 0 > "$param/mif_auto"
 	auto_phase 442000 728000 1794 "$((count+depth))" 1
-	if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then board_power fixed-after; fi
+	if [ -z "${MIF_STRESS_DIR:-}" ] && { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; }; then
+		board_power fixed-after
+	fi
 fi
 printf 'q\n' >&7
 wait "$retention_pid"
 retention_pid=
 case "$profile" in
-	vth-pll|auto-pll) dmesg | grep 'hero_mif: Vth' ;;
+	vth-pll|auto-pll)
+		if [ -n "${MIF_VTH_LOG:-}" ]; then
+			grep 'hero_mif: Vth requested=' "$MIF_VTH_LOG"
+		else
+			dmesg | grep 'hero_mif: Vth'
+		fi
+		;;
 esac
 if [ "$stop_low" = 1 ]; then
 	# Stop on the low side of the unresolved Vth boundary. Keep the
