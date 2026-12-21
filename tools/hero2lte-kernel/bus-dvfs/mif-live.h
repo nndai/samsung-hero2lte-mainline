@@ -59,6 +59,8 @@ static struct regulator *live_buck;
 static struct regmap *live_pmic;
 static unsigned int live_level;
 static bool gate_acquired, trial_armed, trial_complete, trial_failed;
+/* Retain the same CCF handles and exclusive rate claim across BUS3 rows. */
+static bool bus3_held;
 static unsigned int live_switches;
 static int live_trial_error;
 static typeof(&hero2lte_int_mif_floor) set_int_floor;
@@ -79,6 +81,9 @@ static void __iomem *mif_register(u32 id)
 	return NULL;
 }
 
+static bool mif_parked_on_bus0(void);
+static int mif_verify_source(unsigned int row);
+
 static void mif_live_wait_pscdc(void)
 {
 	u32 val;
@@ -87,6 +92,16 @@ static void mif_live_wait_pscdc(void)
 					       val, !(val & GENMASK(31, 30)), 1, 1000);
 	if (!trial.error) {
 		trial.completed++;
+		if (trial.completed == 1 &&
+		    (!matrix[live_level][0] || !matrix[trial.target][0]) &&
+		    !mif_parked_on_bus0())
+			trial.error = -EIO;
+		if (trial.completed == 2)
+			trial.error = mif_verify_source(trial.target);
+		if (trial.error) {
+			pr_err("hero_mif: PSCDC phase %d source mismatch\n", trial.completed);
+			return;
+		}
 		pr_notice("hero_mif: PSCDC phase %d complete\n", trial.completed);
 	} else {
 		pr_err("hero_mif: PSCDC phase %d timeout ctrl=%08x\n", trial.completed + 1, val);
@@ -126,6 +141,94 @@ static void __iomem *mif_pll_reg(unsigned int channel, u32 offset)
 	return mif_register(CMU_MIF0_BASE + channel * SZ_64K + offset);
 }
 
+static unsigned long mif_source_hz(unsigned int level)
+{
+	return (matrix[level][0] ?: matrix[level][MIF_N - 1]) * 1000UL;
+}
+
+/* As in S5E8890-cmu.c, each binary mux has a one-hot status field. */
+static bool mif_channel_mux(unsigned int ch, u32 offset, bool sel)
+{
+	u32 con = readl(mif_pll_reg(ch, offset));
+	u32 stat = readl(mif_pll_reg(ch, offset + 0x400));
+
+	return FIELD_GET(BIT(12), con) == sel &&
+	       FIELD_GET(GENMASK(13, 12), stat) == BIT(sel);
+}
+
+/* Only the 528 MHz switch clock is independent of both MIF_PLL and
+ * BUS3_PLL. Check PSCDC physically parked all four channels on BUS0
+ * before touching either PLL on a BUS3 transition.
+ */
+static bool mif_parked_on_bus0(void)
+{
+	void __iomem *top = mif_register(CMU_TOP_BASE);
+	unsigned int ch;
+
+	if (trial.completed != 1 || !gate_acquired ||
+	    FIELD_GET(GENMASK(14, 12), readl(top + HERO_MIF_BUS_SEL)) ||
+	    FIELD_GET(GENMASK(19, 12), readl(top + 0x688)) != BIT(0) ||
+	    !(readl(top + 0x998) & BIT(0)))
+		return false;
+	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++)
+		if (!mif_channel_mux(ch, HERO_MIF_ACLK_SEL, true) ||
+		    !mif_channel_mux(ch, 0x204, true))
+			return false;
+	return true;
+}
+
+static int mif_disable_shared_pll(void)
+{
+	void __iomem *shared = mif_register((unsigned long)HERO_MIF_PLL_CTRL);
+	u32 val;
+	unsigned int ch;
+	int ret;
+
+	if (trial.completed != 1)
+		return -EPROTO;
+	/* PLL-backed transitions disable it in mif_broadcast_rate(). */
+	if (matrix[trial.target][0])
+		return 0;
+	if (!mif_parked_on_bus0())
+		return -EIO;
+	val = readl(shared);
+	if (val & HERO_MIF_PLL_ENABLE)
+		writel(val & ~HERO_MIF_PLL_ENABLE, shared);
+	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++) {
+		ret = readl_poll_timeout_atomic(mif_pll_reg(ch, 0x100), val,
+						!(val & HERO_MIF_PLL_ENABLE), 1, 1000);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static int mif_set_bus3(u32 khz)
+{
+	void __iomem *top = mif_register(CMU_TOP_BASE);
+	unsigned long hz = khz * 1000UL;
+	u32 val;
+	int ret;
+
+	if (trial.completed != 1 || khz != matrix[trial.target][MIF_N - 1])
+		return -EPROTO;
+	if (clk_get_rate(live_bus3) != hz) {
+		if (!bus3_held || !mif_parked_on_bus0())
+			return -EIO;
+		/* The Exynos8890 CCF driver carries the 4.4 PMS table. */
+		ret = clk_set_rate(live_bus3, hz);
+		if (ret)
+			return ret;
+		ret = readl_poll_timeout_atomic(top + 0x160, val,
+						val & HERO_MIF_PLL_LOCKED, 1, 1000);
+		if (ret)
+			return ret;
+	}
+	if (!matrix[trial.target][0] && !hero2lte_bus3_pll_ok(top, hz))
+		return -EIO;
+	return clk_get_rate(live_bus3) == hz ? 0 : -EIO;
+}
+
 static int mif_broadcast_rate(u32 khz)
 {
 	void __iomem *shared = mif_register((unsigned long)HERO_MIF_PLL_CTRL);
@@ -134,6 +237,8 @@ static int mif_broadcast_rate(u32 khz)
 
 	if (trial.completed != 1)
 		return -EPROTO;
+	if (!matrix[live_level][0] && !mif_parked_on_bus0())
+		return -EIO;
 	switch (khz) {
 	case 3588000:
 		mdiv = 207;
@@ -207,10 +312,9 @@ static int mif_live_clock(struct pwrcal_clk *c, u32 val)
 	if (c == &sw_mux)
 		return live_mux_set(live_mux, val);
 	if (c == CLK(MIF_PLL))
-		return val ? mif_broadcast_rate(val) : (trial.completed == 1 ? 0 : -EPROTO);
-	/* BUS3 is held throughout and the two allowed OPPs use 1872 MHz. */
+		return val ? mif_broadcast_rate(val) : mif_disable_shared_pll();
 	if (c == &cells[MIF_N])
-		return val == 1872000 && clk_get_rate(live_bus3) == val * 1000UL ? 0 : -ERANGE;
+		return mif_set_bus3(val);
 	i = c - cells - 2;
 	if (i < 0 || i >= ARRAY_SIZE(live_clk))
 		return -EINVAL;
@@ -230,6 +334,8 @@ static void release_live_resources(void)
 {
 	int i;
 
+	if (bus3_held)
+		return;
 	for (i = 0; i < ARRAY_SIZE(mif_windows); i++)
 		if (mif_windows[i].base) {
 			iounmap(mif_windows[i].base);
@@ -260,6 +366,8 @@ static int acquire_live_resources(void)
 	int i, ret = -ENODEV;
 
 	BUILD_BUG_ON(ARRAY_SIZE(mif_clock_ids) != MIF_N - 2);
+	if (bus3_held)
+		return 0;
 	for (i = 0; i < 4; i++) {
 		char compatible[32];
 
@@ -303,6 +411,80 @@ out:
 	return ret;
 }
 
+static int mif_validate_source(unsigned int row)
+{
+	unsigned long hz;
+
+	if (row >= MIF_OPPS)
+		return -EINVAL;
+	hz = mif_source_hz(row);
+	if (DIV_ROUND_CLOSEST(hz, 2000000UL) != mif_levels[row] / 1000)
+		return -EINVAL;
+	if (!matrix[row][0])
+		return hero2lte_mif_uses_bus3(hz) ? 0 : -ERANGE;
+	return hero2lte_mif_has_pll(hz) && matrix[row][MIF_N - 1] == 1872000 ? 0 : -ERANGE;
+}
+
+static int mif_verify_source(unsigned int row)
+{
+	void __iomem *top = mif_register(CMU_TOP_BASE);
+	bool bus = !matrix[row][0];
+	unsigned int ch;
+
+	if ((bus && !gate_acquired) ||
+	    clk_get_rate(live_bus3) != matrix[row][MIF_N - 1] * 1000UL ||
+	    (bus && !hero2lte_mif_bus3_ok(top, mif_source_hz(row))))
+		return -EIO;
+
+	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++) {
+		u32 con = readl(mif_pll_reg(ch, 0x100));
+
+		if (!mif_channel_mux(ch, HERO_MIF_ACLK_SEL, bus) ||
+		    !mif_channel_mux(ch, bus ? 0x204 : 0x200, true))
+			return -EIO;
+		if (bus) {
+			if (con & HERO_MIF_PLL_ENABLE)
+				return -EIO;
+		} else if (!(con & HERO_MIF_PLL_ENABLE) || !(con & HERO_MIF_PLL_LOCKED) ||
+			   clk_get_rate(live_pll[ch]) != mif_source_hz(row)) {
+			return -EIO;
+		}
+	}
+	return 0;
+}
+
+/* PSCDC changes the parent outside CCF. Compare the actual divider
+ * fields, even when the framework still has the former parent rate.
+ * All four CMU_MIF instances use the same local clock IDs and offsets.
+ */
+static bool mif_channel_clock_ok(unsigned int ch, unsigned int id, u32 val)
+{
+	u32 offset, mask;
+
+	switch (id) {
+	case CLK_MOUT_MIF0_PCLK_MIF:
+	case CLK_MOUT_MIF0_SCLK_HPM_MIF:
+	case CLK_MOUT_MIF0_PCLK_SMC:
+		offset = 0x210 + 4 * (id - CLK_MOUT_MIF0_PCLK_MIF);
+		return FIELD_GET(GENMASK(13, 12), readl(mif_pll_reg(ch, offset))) == val;
+	case CLK_DOUT_MIF0_PCLK_MIF:
+		offset = 0x400;
+		mask = 7;
+		break;
+	case CLK_DOUT_MIF0_SCLK_HPM_MIF:
+		offset = 0x408;
+		mask = 3;
+		break;
+	case CLK_DOUT_MIF0_PCLK_SMC:
+		offset = 0x404;
+		mask = 7;
+		break;
+	default:
+		return false;
+	}
+	return (readl(mif_pll_reg(ch, offset)) & (BIT(25) | mask)) == val;
+}
+
 static int verify_ect_clocks(unsigned int row)
 {
 	int i;
@@ -314,7 +496,10 @@ static int verify_ect_clocks(unsigned int row)
 		unsigned long rate;
 		bool ok;
 
-		if (is_mux(cell)) {
+		if (mif_clock_ids[i].provider < 4) {
+			ok = mif_channel_clock_ok(mif_clock_ids[i].provider,
+						  mif_clock_ids[i].id, val);
+		} else if (is_mux(cell)) {
 			parent = parent_clk(live_clk[i], val);
 			if (IS_ERR(parent))
 				return PTR_ERR(parent);
@@ -461,7 +646,7 @@ static int mif_live_vth(bool high)
 static int mif_check_cpu_caps(unsigned int level)
 {
 	u32 cluster, count, cpu, request;
-	unsigned long hz = matrix[level][0] * 1000UL;
+	unsigned long hz = mif_source_hz(level);
 
 	for (cluster = 0; cluster < 2; cluster++) {
 		struct ect_view v = cluster ? big : little;
@@ -485,16 +670,22 @@ static int hardware_switch(void *arg)
 	struct exynos_devfreq_data data;
 	int i, ret;
 
-	ret = verify_ect_clocks(live_level);
+	if (gate_acquired != !matrix[live_level][0])
+		return -EPROTO;
+	ret = mif_verify_source(live_level);
+	if (!ret)
+		ret = verify_ect_clocks(live_level);
 	if (ret)
 		return ret;
 	memset(&trial, 0, sizeof(trial));
 	dfsmif_paraset = 0;
 	switching_mode = false;
-	trial.bus3_refs = matrix[live_level][0] && mif_levels[live_level] > BUS3_PLL_ENABLE_THRESHOLD;
+	trial.target = to;
+	trial.bus3_refs = (mif_levels[live_level] > BUS3_PLL_ENABLE_THRESHOLD) +
+			  !matrix[live_level][0];
 	trial.high_vth = mif_levels[live_level] >= DEVFREQ_MIF_BUCK_CTRL;
 	trial.int_req = int_min_table[live_level];
-	sw_gate.val = sw_mux.val = 0;
+	sw_gate.val = sw_mux.val = gate_acquired;
 	for (i = 0; i < MIF_N; i++)
 		cells[i + 1].val = matrix[live_level][i];
 	data.old_freq = mif_levels[live_level];
@@ -504,25 +695,35 @@ static int hardware_switch(void *arg)
 	data.new_volt = asv.mif[to];
 	exynos8890_devfreq_mif_get_switch_freq(data.old_freq, data.new_freq, &data.switch_freq);
 	if (!data.old_volt || !data.new_volt ||
+	    ((!matrix[live_level][0] || !matrix[to][0]) && data.switch_freq != 528000) ||
 	    (data.switch_freq != 936000 && data.switch_freq != 528000))
 		return -ERANGE;
 	if (regulator_get_voltage(live_buck) != data.old_volt)
 		return -EIO;
 	trial.uv = data.old_volt;
 	exynos8890_devfreq_mif_get_switch_voltage(data.old_freq, data.new_freq, &data);
+	if (regulator_is_supported_voltage(live_buck, data.new_volt, data.new_volt) <= 0 ||
+	    (data.switch_volt && regulator_is_supported_voltage(live_buck, data.switch_volt,
+							       data.switch_volt) <= 0))
+		return -ERANGE;
 	pr_notice("hero_mif: start %u -> %u kHz via %u kHz\n",
 		  data.old_freq, data.new_freq, data.switch_freq);
 	mif_live = true;
 	ret = replay_devfreq(&data);
 	mif_live = false;
-	if (ret || trial.error || trial.completed != 2 || gate_acquired || dfsmif_paraset)
+	if (ret || trial.error || trial.completed != 2 || dfsmif_paraset || switching_mode ||
+	    trial.bus3_refs != (mif_levels[to] > BUS3_PLL_ENABLE_THRESHOLD) + !matrix[to][0] ||
+	    gate_acquired != !matrix[to][0] ||
+	    sw_gate.val != !matrix[to][0] || sw_mux.val != sw_gate.val)
+		goto fail;
+	ret = mif_verify_source(to);
+	if (ret)
 		goto fail;
 	for (i = 0; i < 4; i++) {
 		u32 bank, timing, mask;
 
 		ret = mif_timing(i, to, &bank, &timing, &mask);
-		if (ret || bank || mask != GENMASK(9, 0) ||
-		    clk_get_rate(live_pll[i]) != matrix[to][0] * 1000UL)
+		if (ret || bank || mask != GENMASK(9, 0))
 			goto fail;
 	}
 	ret = regulator_get_voltage(live_buck) == data.new_volt ? verify_ect_clocks(to) : -EIO;
@@ -530,6 +731,8 @@ static int hardware_switch(void *arg)
 		goto fail;
 	live_level = to;
 	live_switches++;
+	pr_notice("hero_mif: verified %u kHz via %s at %lu Hz\n",
+		  mif_levels[to], gate_acquired ? "BUS3" : "MIF_PLL", mif_source_hz(to));
 	return 0;
 fail:
 	/* No further register changes on an unknown timing bank. The RAM
@@ -596,8 +799,8 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	for (to = 0; to < ARRAY_SIZE(mif_levels); to++)
 		if (mif_levels[to] == mhz * 1000)
 			break;
-	/* BUS3 becomes the steady DRAM source below 845 MHz. */
-	if (to >= ARRAY_SIZE(mif_levels) || mif_levels[to] < 845000)
+	/* Samsung board floor is 421 MHz. Exclude the two lab-only rows. */
+	if (to >= MIF_OPPS)
 		return -EOPNOTSUPP;
 	guard(mutex)(&bus_lock);
 	from = live_level;
@@ -605,9 +808,15 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 		return -EBUSY;
 	if (ufs_trial && (mhz < 1539 || abs((int)to - (int)from) != 1))
 		return -EOPNOTSUPP;
+	if ((mhz < 845 || mif_levels[from] < 845000) && abs((int)to - (int)from) != 1)
+		return -EOPNOTSUPP;
 	ret = mif_pscdc_idle();
 	if (!ret)
 		ret = init_mif_tables();
+	if (!ret)
+		ret = mif_validate_source(from);
+	if (!ret)
+		ret = mif_validate_source(to);
 	if (!ret)
 		ret = read_calibration(&cfg);
 	if (ret)
@@ -635,9 +844,24 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	ret = acquire_live_resources();
 	if (ret)
 		goto put;
-	ret = clk_prepare_enable(live_bus3);
-	if (ret)
+	if (clk_round_rate(live_bus3, matrix[to][MIF_N - 1] * 1000UL) !=
+	    matrix[to][MIF_N - 1] * 1000UL) {
+		ret = -ERANGE;
 		goto release;
+	}
+	if (!bus3_held) {
+		ret = clk_prepare_enable(live_bus3);
+		if (ret)
+			goto release;
+		if (!matrix[to][0]) {
+			ret = clk_rate_exclusive_get(live_bus3);
+			if (ret) {
+				clk_disable_unprepare(live_bus3);
+				goto release;
+			}
+			bus3_held = true;
+		}
+	}
 	/* Raise the real INT floor before the shared CPU/MIF lock.
 	 * After a downshift, keep the former floor until the new
 	 * voltage, PLLs and timing bank have been verified.
@@ -647,8 +871,7 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 		goto disable_bus3;
 	training = cfg;
 	trial_armed = true;
-	ret = interlock(matrix[live_level][0] * 1000UL, matrix[to][0] * 1000UL,
-			hardware_switch, &to);
+	ret = interlock(mif_source_hz(from), mif_source_hz(to), hardware_switch, &to);
 	memzero_explicit(&training, sizeof(training));
 	memzero_explicit(&cfg, sizeof(cfg));
 	if (!ret && to > from && mif_apply_int_floor(to))
@@ -664,7 +887,12 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 		emergency_restart();
 	}
 disable_bus3:
-	clk_disable_unprepare(live_bus3);
+	if (bus3_held && matrix[live_level][0]) {
+		clk_rate_exclusive_put(live_bus3);
+		bus3_held = false;
+	}
+	if (!bus3_held)
+		clk_disable_unprepare(live_bus3);
 release:
 	release_live_resources();
 put:

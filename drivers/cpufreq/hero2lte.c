@@ -28,7 +28,7 @@ struct hero_dvfs {
 	void __iomem *top;
 	struct clk *mif;
 	struct clk *bus;
-	unsigned long mif_pll_hz;
+	unsigned long mif_source_hz;
 	bool attempted, limit_m1, mif_ready;
 };
 
@@ -187,11 +187,19 @@ static int set_child_div(struct hero_cluster *c, struct clk *clk, u32 offset,
 				  ratio - 1, 1, 1000);
 }
 
+static bool mif_source_ok(struct hero_dvfs *d, unsigned long hz)
+{
+	if (clk_get_rate(d->bus) != 1056000000UL)
+		return false;
+	if (hero2lte_mif_uses_bus3(hz))
+		return hero2lte_mif_bus3_ok(d->top, hz);
+	return hero2lte_mif_has_pll(hz) && clk_get_rate(d->mif) == hz;
+}
+
 static bool buses_ok(struct hero_dvfs *d)
 {
 	/* MIF0 PLL 3588 MHz corresponds to ECT MIF 1794 MHz. */
-	return clk_get_rate(d->mif) == (d->mif_pll_hz ?: HERO2LTE_MIF_BOOT_PLL) &&
-	       clk_get_rate(d->bus) == 1056000000UL;
+	return mif_source_ok(d, d->mif_source_hz ?: HERO2LTE_MIF_BOOT_PLL);
 }
 
 /*
@@ -205,13 +213,13 @@ int hero2lte_mif_transition(unsigned long from_hz, unsigned long to_hz,
 	int i, ret;
 
 	if (!switch_mif ||
-	    !hero2lte_mif_has_pll(from_hz) || !hero2lte_mif_has_pll(to_hz))
+	    (!hero2lte_mif_has_pll(to_hz) && !hero2lte_mif_uses_bus3(to_hz)))
 		return -EINVAL;
 	guard(mutex)(&transition_lock);
 	d = READ_ONCE(active);
 	if (!d || !smp_load_acquire(&d->mif_ready))
 		return -ENODEV;
-	if (!buses_ok(d) || clk_get_rate(d->mif) != from_hz ||
+	if (!buses_ok(d) || (d->mif_source_hz ?: HERO2LTE_MIF_BOOT_PLL) != from_hz ||
 	    d->cluster[0].fault || d->cluster[1].fault)
 		return -EIO;
 	for (i = 0; i < ARRAY_SIZE(d->cluster); i++)
@@ -222,12 +230,10 @@ int hero2lte_mif_transition(unsigned long from_hz, unsigned long to_hz,
 	ret = switch_mif(data);
 	if (ret)
 		return ret;
-	/* The provider verifies all four PLLs and timing banks. Also verify
-	 * the MIF0 and BUS0 clocks consumed by the CPU driver.
-	 */
-	if (clk_get_rate(d->mif) != to_hz || clk_get_rate(d->bus) != 1056000000UL)
+	/* The provider also verifies the four channel muxes and timings. */
+	if (!mif_source_ok(d, to_hz))
 		return -EIO;
-	d->mif_pll_hz = to_hz;
+	d->mif_source_hz = to_hz;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(hero2lte_mif_transition);
@@ -371,7 +377,7 @@ static int hero_target(struct cpufreq_policy *policy, unsigned int idx)
 	if (idx >= c->nr_points)
 		return -EINVAL;
 	idx += c->first;
-	if (table[idx].frequency > hero2lte_mif_cpu_cap(active->mif_pll_hz, c->id))
+	if (table[idx].frequency > hero2lte_mif_cpu_cap(active->mif_source_hz, c->id))
 		return -EBUSY;
 	/* After a fault, only accept requests that reduce frequency from a
 	 * known hardware state. Leave the other policy available.

@@ -140,6 +140,8 @@ static int mif_wait_training(int n)
 	void *id = SMC_TrnStatus_CH0 + n * 0x10000;
 	u32 state;
 
+	if (trial.error)
+		return trial.error;
 	if (mif_live) {
 		void __iomem *reg = mif_register((unsigned long)id);
 
