@@ -67,6 +67,9 @@ MODULE_PARM_DESC(mif_pll_trial, "Samsung Vth command qualification on storage-fr
 static bool mif_ubuntu_trial;
 module_param(mif_ubuntu_trial, bool, 0400);
 MODULE_PARM_DESC(mif_ubuntu_trial, "Explicit native Ubuntu UFS qualification, never enable at boot");
+static bool mif_ubuntu_enable;
+module_param(mif_ubuntu_enable, bool, 0400);
+MODULE_PARM_DESC(mif_ubuntu_enable, "Enable the hardware-qualified Ubuntu PLL range on the final device tree");
 
 static unsigned int manual_steps;
 static struct drampara_config_t auto_training;

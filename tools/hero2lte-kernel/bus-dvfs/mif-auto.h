@@ -138,7 +138,12 @@ static int mif_auto_start(bool full, bool pll)
 		return -EBUSY;
 	if (pll != mif_pll_trial)
 		return -EPERM;
-	if (full || pll) {
+	if (mif_ubuntu_enable) {
+		if (!pll || !mif_ubuntu_trial ||
+		    !of_property_read_bool(of_root, "samsung,hero2lte-mif-auto-ubuntu") ||
+		    trial_armed || trial_complete || live_switches)
+			return -EPERM;
+	} else if (full || pll) {
 		/* Same module lifetime, both physical Vth directions and
 		 * every selected row. Never expand a storage-enabled profile.
 		 */
@@ -192,6 +197,8 @@ static int mif_auto_start(bool full, bool pll)
 		ret = -EILSEQ;
 	if (!ret)
 		ret = mif_auto_check_boot();
+	if (!ret && mif_ubuntu_enable)
+		ret = mif_check_mem_supply();
 	if (!ret)
 		ret = mif_apply_int_floor(0);
 	if (ret || !try_module_get(THIS_MODULE)) {
