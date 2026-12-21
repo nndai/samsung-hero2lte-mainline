@@ -54,11 +54,18 @@ static struct {
 static struct {
 	int error, completed, training_waits, bus3_refs;
 	unsigned int records, writes, updates, bank, target;
-	u32 ccore_div, int_req, uv, mr14, mr22;
+	u32 ccore_div, int_req, uv, target_uv, mr14, mr22;
 	bool high_vth;
 } trial;
 
 static void record_mr(u32 addr, u32 value);
+static bool mif_live;
+static void __iomem *mif_register(u32 id);
+static void mif_live_wait_pscdc(void);
+static int mif_live_voltage(u32 uv);
+static int mif_live_vth(bool high);
+struct pwrcal_clk;
+static int mif_live_clock(struct pwrcal_clk *c, u32 val);
 
 static void pwrcal_writel(void *addr, u32 value)
 {
@@ -67,6 +74,15 @@ static void pwrcal_writel(void *addr, u32 value)
 
 	if (trial.error)
 		return;
+	if (mif_live) {
+		void __iomem *reg = mif_register(id);
+
+		if (reg)
+			writel(value, reg);
+		else
+			trial.error = -EINVAL;
+		return;
+	}
 	if (!IS_ALIGNED(id, 4) || !id) {
 		trial.error = -EINVAL;
 		return;
@@ -90,6 +106,14 @@ static u32 pwrcal_readl(void *addr)
 {
 	int i;
 
+	if (mif_live) {
+		void __iomem *reg = mif_register((unsigned long)addr);
+
+		if (reg)
+			return readl(reg);
+		trial.error = -EINVAL;
+		return 0;
+	}
 	for (i = 0; i < trial.records; i++)
 		if (shadow[i].id == (unsigned long)addr)
 			return shadow[i].value;
@@ -113,7 +137,18 @@ static void record_mr(u32 addr, u32 value)
 
 static int mif_wait_training(int n)
 {
-	u32 state = pwrcal_readl(SMC_TrnStatus_CH0 + n * 0x10000);
+	void *id = SMC_TrnStatus_CH0 + n * 0x10000;
+	u32 state;
+
+	if (mif_live) {
+		void __iomem *reg = mif_register((unsigned long)id);
+
+		if (!reg)
+			return trial.error = -EINVAL;
+		return trial.error = readl_poll_timeout_atomic(reg, state,
+							      state == 0 || state == 8, 1, 1000);
+	}
+	state = pwrcal_readl(id);
 
 	trial.training_waits++;
 	if (state && state != 8)
@@ -144,6 +179,10 @@ static void mif_wait_pscdc(void)
 
 	if (trial.error)
 		return;
+	if (mif_live) {
+		mif_live_wait_pscdc();
+		return;
+	}
 	if (trial.completed >= 2 || value != 0xc0000000 ||
 	    pwrcal_readl(DMC_MISC_CON0) != 0x1200000 ||
 	    pwrcal_readl(bank ? DramTiming0_1 : DramTiming0_0) !=
@@ -151,7 +190,7 @@ static void mif_wait_pscdc(void)
 	    trial.training_waits != 4 * (1 + trial.completed) ||
 	    trial.bus3_refs <= 0 || (first ^ second) >> 16 != 1 ||
 	    trial.int_req < int_min_table[trial.target] ||
-	    (!bank && (trial.uv < asv.mif[idx] ||
+	    (!bank && (trial.uv < trial.target_uv ||
 		       (mif_levels[idx] >= DEVFREQ_MIF_BUCK_CTRL && !trial.high_vth))))
 		trial.error = -EPROTO;
 
@@ -208,6 +247,12 @@ static int record_clock(struct pwrcal_clk *c, u32 value)
 {
 	if (trial.error)
 		return trial.error;
+	if (mif_live) {
+		int ret = mif_live_clock(c, value);
+
+		if (ret)
+			return trial.error = ret;
+	}
 	c->val = value;
 	trial.updates++;
 	return 0;
@@ -282,15 +327,26 @@ static int init_mif_tables(void)
 /* Only simulated regulator state is reachable from these callbacks. */
 static void replay_voltage(u32 uv)
 {
+	if (trial.error)
+		return;
 	if (!uv || uv % 6250)
 		trial.error = -ERANGE;
-	trial.uv = uv;
+	else if (mif_live && uv != trial.uv)
+		trial.error = mif_live_voltage(uv);
+	if (!trial.error)
+		trial.uv = uv;
 }
 
 static int replay_vth(bool high)
 {
 	if (trial.completed != (high ? 1 : 2) || trial.high_vth == high)
 		return -EPROTO;
+	if (mif_live) {
+		int ret = mif_live_vth(high);
+
+		if (ret)
+			return ret;
+	}
 	trial.high_vth = high;
 	return 0;
 }
@@ -369,26 +425,35 @@ static int replay_devfreq(struct exynos_devfreq_data *data)
 	return exynos8890_devfreq_mif_set_freq_post(data);
 }
 
+/* The lowest ECT voltage can be missing. The donor DTS value is used
+ * only for the shadow replay, and never passed to a regulator.
+ */
+static u32 replay_mif_uv(unsigned int level)
+{
+	return asv.mif[level] ?: (level >= MIF_OPPS ? 875000 : 0);
+}
+
 static int replay_pair(int from, int to, struct exynos_devfreq_data *data, bool busy)
 {
 	u32 old = mif_levels[from], dest = mif_levels[to], hop;
 	int i, ret;
 
-	if (!asv.mif[from] || !asv.mif[to] || !sw_volt_table[1])
+	if (!replay_mif_uv(from) || !replay_mif_uv(to) || !sw_volt_table[1])
 		return -ERANGE;
 	exynos8890_devfreq_mif_get_switch_freq(old, dest, &hop);
 	data->old_freq = old;
 	data->new_freq = dest;
 	data->new_idx = to;
 	data->switch_freq = hop;
-	data->old_volt = asv.mif[from];
-	data->new_volt = asv.mif[to];
+	data->old_volt = replay_mif_uv(from);
+	data->new_volt = replay_mif_uv(to);
 	exynos8890_devfreq_mif_get_switch_voltage(old, dest, data);
 	memset(&trial, 0, sizeof(trial));
 	trial.bus3_refs = (old > BUS3_PLL_ENABLE_THRESHOLD) + !matrix[from][0];
 	trial.target = to;
 	trial.high_vth = old >= DEVFREQ_MIF_BUCK_CTRL;
 	trial.uv = data->old_volt;
+	trial.target_uv = data->new_volt;
 	trial.int_req = int_min_table[from];
 	trial.bank = MIF_ROWS + (hop == DEVFREQ_MIF_SWITCH_FREQ);
 	switching_mode = false;
@@ -427,7 +492,7 @@ static int replay_pair(int from, int to, struct exynos_devfreq_data *data, bool 
 	return 0;
 }
 
-static int replay_get(char *buf, const struct kernel_param *kp)
+static int replay_levels(char *buf, unsigned int levels)
 {
 	struct exynos_devfreq_data data;
 	int i, j, ret, pass, count = 0, at = 0;
@@ -449,8 +514,8 @@ static int replay_get(char *buf, const struct kernel_param *kp)
 					training.vref.vref_write[i][j] = 10 + i + j;
 			}
 		}
-		for (i = 0; i < MIF_OPPS; i++) {
-			for (j = 0; j < MIF_OPPS; j++) {
+		for (i = 0; i < levels; i++) {
+			for (j = 0; j < levels; j++) {
 				if (i == j)
 					continue;
 				ret = replay_pair(i, j, &data, false);
@@ -473,6 +538,19 @@ static int replay_get(char *buf, const struct kernel_param *kp)
 		return sysfs_emit(buf, "busy check error=%d phase=%d\n", ret, trial.completed);
 	return at + sysfs_emit_at(buf, at, "simulated=%d busy=blocked live=0 training=synthetic donor_mr14_fallback=MR22\n", count);
 }
+
+static int replay_get(char *buf, const struct kernel_param *kp)
+{
+	return replay_levels(buf, MIF_OPPS);
+}
+
+static int all_mif_get(char *buf, const struct kernel_param *kp)
+{
+	return replay_levels(buf, MIF_ROWS);
+}
+
+static const struct kernel_param_ops all_mif_ops = { .get = all_mif_get };
+module_param_cb(mif_all_levels, &all_mif_ops, NULL, 0400);
 
 static const struct kernel_param_ops replay_ops = { .get = replay_get };
 module_param_cb(mif_replay, &replay_ops, NULL, 0400);

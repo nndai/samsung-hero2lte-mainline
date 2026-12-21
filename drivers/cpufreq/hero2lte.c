@@ -8,6 +8,7 @@
 #include <linux/mfd/samsung/s2mps16.h>
 #include <linux/regmap.h>
 #include <linux/io.h>
+#include <linux/hero2lte-mif.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
@@ -27,7 +28,8 @@ struct hero_dvfs {
 	void __iomem *top;
 	struct clk *mif;
 	struct clk *bus;
-	bool attempted, limit_m1;
+	unsigned long mif_pll_hz;
+	bool attempted, limit_m1, mif_ready;
 };
 
 static void report_clocks(struct hero_dvfs *d, int id)
@@ -188,9 +190,47 @@ static int set_child_div(struct hero_cluster *c, struct clk *clk, u32 offset,
 static bool buses_ok(struct hero_dvfs *d)
 {
 	/* MIF0 PLL 3588 MHz corresponds to ECT MIF 1794 MHz. */
-	return clk_get_rate(d->mif) == 3588000000UL &&
+	return clk_get_rate(d->mif) == (d->mif_pll_hz ?: HERO2LTE_MIF_BOOT_PLL) &&
 	       clk_get_rate(d->bus) == 1056000000UL;
 }
+
+/*
+ * Both CPU policies share transition_lock. The RAM trial checks its
+ * conservative cluster ceilings against the vendor ECT.
+ */
+int hero2lte_mif_transition(unsigned long from_hz, unsigned long to_hz,
+			    int (*switch_mif)(void *), void *data)
+{
+	struct hero_dvfs *d;
+	int i, ret;
+
+	if (!switch_mif ||
+	    !hero2lte_mif_has_pll(from_hz) || !hero2lte_mif_has_pll(to_hz))
+		return -EINVAL;
+	guard(mutex)(&transition_lock);
+	d = READ_ONCE(active);
+	if (!d || !smp_load_acquire(&d->mif_ready))
+		return -ENODEV;
+	if (!buses_ok(d) || clk_get_rate(d->mif) != from_hz ||
+	    d->cluster[0].fault || d->cluster[1].fault)
+		return -EIO;
+	for (i = 0; i < ARRAY_SIZE(d->cluster); i++)
+		if (clk_get_rate(d->cluster[i].core) >
+		    hero2lte_mif_cpu_cap(to_hz, i) * 1000UL)
+			return -EBUSY;
+
+	ret = switch_mif(data);
+	if (ret)
+		return ret;
+	/* The provider verifies all four PLLs and timing banks. Also verify
+	 * the MIF0 and BUS0 clocks consumed by the CPU driver.
+	 */
+	if (clk_get_rate(d->mif) != to_hz || clk_get_rate(d->bus) != 1056000000UL)
+		return -EIO;
+	d->mif_pll_hz = to_hz;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(hero2lte_mif_transition);
 
 /* ECT dvfs_little uses zero-based divider fields. Keep the existing
  * conservative PROMISE /4 at 858 MHz, including the 1056 MHz bus hop.
@@ -331,6 +371,8 @@ static int hero_target(struct cpufreq_policy *policy, unsigned int idx)
 	if (idx >= c->nr_points)
 		return -EINVAL;
 	idx += c->first;
+	if (table[idx].frequency > hero2lte_mif_cpu_cap(active->mif_pll_hz, c->id))
+		return -EBUSY;
 	/* After a fault, only accept requests that reduce frequency from a
 	 * known hardware state. Leave the other policy available.
 	 */
@@ -517,10 +559,13 @@ static ssize_t start_store(struct device *dev, struct device_attribute *attr,
 	if (d->cluster[1].sysreg &&
 	    mngs_set_ema(&d->cluster[1], points[1][0].driver_data))
 		return -EIO;
-	active = d;
+	WRITE_ONCE(active, d);
 	ret = cpufreq_register_driver(&hero_freq);
-	if (ret)
+	if (ret) {
+		WRITE_ONCE(active, NULL);
 		return ret;
+	}
+	smp_store_release(&d->mif_ready, true);
 	return count;
 }
 static DEVICE_ATTR_WO(start);

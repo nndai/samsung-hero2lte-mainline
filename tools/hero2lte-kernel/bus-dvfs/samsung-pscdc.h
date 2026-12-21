@@ -249,6 +249,9 @@ static void pscdc_trans(unsigned int sci_rate,
 	pwrcal_writel(PSCDC_SCI_FIFO_CLK_CON2,	0x80020000 | (ccore_mux_user << 12));
 	pwrcal_writel(PSCDC_SCI_FIFO_CLK_CON3,	0x00000000);
 
+	if (mif_live)
+		pr_notice("hero_mif: trigger phase %d sci=%u smc=%u\n",
+			  trial.completed + 1, sci_rate, aclk_mif_rate);
 	pwrcal_writel(PSCDC_CTRL0, 0x40000000 | (mif_pause << 31));
 	mif_wait_pscdc();
 }

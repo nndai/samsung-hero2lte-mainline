@@ -7,6 +7,10 @@
 #include <linux/cpufreq.h>
 #include "ect.h"
 
+static bool inspect_only;
+module_param(inspect_only, bool, 0400);
+MODULE_PARM_DESC(inspect_only, "Read ECT and model transitions without claiming INT clocks");
+
 static bool scale_voltage;
 module_param(scale_voltage, bool, 0400);
 MODULE_PARM_DESC(scale_voltage, "Apply rev9 ASV L10 after clock verification");
@@ -199,15 +203,18 @@ module_param_cb(policy, &policy_ops, NULL, 0400);
 
 #include "mif.h"
 #include "mif-votes.h"
+#include "mif-hardware.h"
+#include "mif-live.h"
+#include "int-levels.h"
 
 static int __init hero_bus_init(void)
 {
 	int ret;
 
 	ret = read_firmware();
-	if (!ret)
+	if (!ret && !inspect_only)
 		ret = prepare_int();
-	if (!ret) {
+	if (!ret && !inspect_only) {
 		df = devfreq_add_device(bus_dev, &profile, DEVFREQ_GOV_USERSPACE, NULL);
 		ret = PTR_ERR_OR_ZERO(df);
 	}
