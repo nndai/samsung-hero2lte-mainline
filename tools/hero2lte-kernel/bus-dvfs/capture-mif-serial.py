@@ -52,6 +52,8 @@ AUTO = {
 SWEEP = ALL + ALL[-2::-1]
 STOP_LOW = ('low-pll', 'bus3-entry', 'lower')
 PLL_TRIAL = ('vth-pll', 'auto-pll')
+# This handset's ASV v8 BUCK1 selectors, independently of the ADC log.
+PLL_VSEL = dict(zip(PLL, (100, 100, 96, 90, 77, 71, 68)))
 PROFILES = {
     'auto': tuple(row[2] for row in AUTO['auto']),
     'auto-full': SWEEP + tuple(row[2] for row in AUTO['auto-full'][1:]),
@@ -129,6 +131,7 @@ def verify_capture(data, profile, require_ufs):
     calibrated = False
     crossed = False
     up = down = missed = no_echo = 0
+    echoes = []
     for i, (start, end, rate) in enumerate(zip(starts, starts[1:] + [len(lines)], rates)):
         phase = lines[start:end]
         switches = AUTO[profile][i - auto_start][3] if i >= auto_start else i
@@ -177,6 +180,8 @@ def verify_capture(data, profile, require_ufs):
                 or pmic['asv_dvs'] != boot['asv_dvs']):
             raise RuntimeError(f'BUCK7 or LDO9 DVS mismatch at phase {i}')
         if profile in PLL_TRIAL:
+            if pmic['buck1_vsel'] != PLL_VSEL[rate]:
+                raise RuntimeError(f'wrong BUCK1 ASV voltage at phase {i}')
             if (pmic['buck7_vsel'], pmic['ldo9'], pmic['dvs'], pmic['asv_dvs']) != (
                     0x80, 0xd6, 0x8e, 0x88):
                 raise RuntimeError(f'unexpected PLL trial rails at phase {i}')
@@ -187,6 +192,7 @@ def verify_capture(data, profile, require_ufs):
                 up += 1
                 no_echo = int(pmic['vth'] == 0)
                 missed += no_echo
+                echoes.append(not no_echo)
             marker = (f'MIF_VTH trial=1 up={up} down={down} '
                       f'unconfirmed={missed} no_echo={no_echo}')
             if (no_echo and boot['vth'] or
@@ -214,8 +220,11 @@ def verify_capture(data, profile, require_ufs):
                 pattern = r'00 readback=00 checks=[1-6] changed=[01]'
             if not re.fullmatch(pattern, line):
                 raise RuntimeError('wrong Vth command order or result')
-        if sum(s.startswith('04 readback=00') for s in commands) != missed:
-            raise RuntimeError('Vth echo count mismatch')
+        if [s.startswith('04 readback=04') for s in commands[1::2]] != echoes:
+            raise RuntimeError('Vth echo history mismatch')
+        for echoed, command in zip(echoes, commands[2::2]):
+            if not echoed and not command.endswith('changed=1'):
+                raise RuntimeError('missing paired Vth down write')
     return results
 
 
@@ -339,13 +348,24 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         job = f"sh {cycle} 8 {profile} {int(require_ufs)}"
         port.write((job + " || echo MIF_RAM_TEST=FAIL\n").encode())
         data = record(60 + 22 * len(PROFILES[profile]), b"\nMIF_RAM_TEST=PASS\n")
-    for stage, (rate, mw) in enumerate(verify_capture(data, profile, require_ufs)):
+    report(data, profile, require_ufs)
+
+
+def report(data, profile, require_ufs):
+    results = verify_capture(data, profile, require_ufs)
+    for stage, (rate, mw) in enumerate(results):
         print(f'phase={stage} mif_khz={rate * 1000} mean_mw={mw:.2f} n=8')
+    if profile in PLL_TRIAL:
+        missed = data.count(b'hero_mif: Vth requested=04 readback=00')
+        print(f'Vth up commands without matching readback: {missed}')
+    print(f'PASS {profile} observations={len(results)}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)
+    parser.add_argument('--verify-log', action='store_true',
+                        help='verify a saved capture without opening a serial device')
     parser.add_argument('--probe-only', action='store_true')
     parser.add_argument('--previous', action='store_true',
                         help='save the previous pstore MIF trail without running a trial')
@@ -364,6 +384,12 @@ if __name__ == '__main__':
             parser.error('--previous only reads the saved pstore trail')
     if options.require_ufs and options.profile not in ('upper', 'auto'):
         parser.error('--require-ufs requires --profile upper or auto')
-    capture(options.log, options.probe_only, options.port, options.repair_taskset,
-            options.command, options.meter, options.controller, options.profile,
-            options.require_ufs, options.previous)
+    if options.verify_log:
+        if (options.port or options.probe_only or options.previous or options.repair_taskset
+                or options.command or options.controller or options.meter):
+            parser.error('--verify-log cannot be combined with device operations')
+        report(options.log.read_bytes(), options.profile, options.require_ufs)
+    else:
+        capture(options.log, options.probe_only, options.port, options.repair_taskset,
+                options.command, options.meter, options.controller, options.profile,
+                options.require_ufs, options.previous)

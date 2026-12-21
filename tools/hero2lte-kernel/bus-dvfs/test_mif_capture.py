@@ -89,6 +89,16 @@ class MifCapture(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify(fixture(True, 845, True), 'pll', False)
 
+    def test_no_echo_needs_paired_write_and_independent_asv(self):
+        data = fixture(True, 845, True)
+        down = b'00 readback=00 checks=1 changed=1'
+        first, rest = data.split(down, 1)
+        with self.assertRaises(RuntimeError):
+            verify(first + down + rest.replace(down, down[:-1] + b'0', 1), 'auto-pll', False)
+        wrong = data.replace(b'buck1_vsel=44', b'buck1_vsel=45')
+        with self.assertRaises(RuntimeError):
+            verify(wrong.replace(b'725000', b'731250'), 'auto-pll', False)
+
     @patch('time.sleep')
     def test_int_boot_release_before_mif(self, sleep):
         boot = b'~ # cat /sys/class/devfreq/hero-int/cur_freq\r\n528000000\r\nMIF_INT_END\r\n'
