@@ -772,7 +772,7 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	typeof(&hero2lte_mif_transition) interlock;
 	unsigned int mhz, from, to;
 	struct drampara_config_t cfg;
-	u32 vth;
+	u32 vth, ramp;
 	bool ufs_trial;
 	int ret, uv;
 
@@ -834,6 +834,14 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	live_pmic = regulator_get_regmap(live_buck);
 	if (IS_ERR_OR_NULL(live_pmic)) {
 		ret = -ENODEV;
+		goto put_buck;
+	}
+	ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_BUCK_RAMP, &ramp);
+	if (ret)
+		goto put_buck;
+	if (((ramp >> S2MPS16_BUCK_RAMP_SHIFT2) & S2MPS16_BUCK_RAMP_MASK) != 1) {
+		pr_err("hero_mif: unexpected BUCK1 ramp register %02x\n", ramp);
+		ret = -EILSEQ;
 		goto put_buck;
 	}
 	interlock = symbol_get(hero2lte_mif_transition);

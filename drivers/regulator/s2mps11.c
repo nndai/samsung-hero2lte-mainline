@@ -66,15 +66,13 @@ struct s2mpg10_regulator_desc {
 	unsigned int pctrlsel_val;
 };
 
-static int get_ramp_delay(int ramp_delay)
+static int get_ramp_code(int steps)
 {
 	unsigned char cnt = 0;
 
-	ramp_delay /= 6250;
-
 	while (true) {
-		ramp_delay = ramp_delay >> 1;
-		if (ramp_delay == 0)
+		steps = steps >> 1;
+		if (steps == 0)
 			break;
 		cnt++;
 	}
@@ -83,6 +81,11 @@ static int get_ramp_delay(int ramp_delay)
 		cnt = 3;
 
 	return cnt;
+}
+
+static int get_ramp_delay(int ramp_delay)
+{
+	return get_ramp_code(ramp_delay / 6250);
 }
 
 static int s2mps11_regulator_set_voltage_time_sel(struct regulator_dev *rdev,
@@ -1808,7 +1811,16 @@ static int s2mps16_set_ramp_delay(struct regulator_dev *rdev, int ramp_delay)
 		return 0;
 	}
 	ramp_reg = S2MPS16_REG_BUCK_RAMP;
-	ramp_val = get_ramp_delay(ramp_delay);
+	/*
+	 * Samsung 57af758d s2m_set_ramp_delay() uses mV/us divided by 6.
+	 * BUCK1 shares its field with BUCK3 and BUCK6, so use the same
+	 * encoding on all three writes. At 12000 uV/us this selects 1.
+	 */
+	if (ramp_shift == S2MPS16_BUCK_RAMP_SHIFT2 &&
+	    of_machine_is_compatible("samsung,hero2lte"))
+		ramp_val = get_ramp_code(ramp_delay / 1000 / 6);
+	else
+		ramp_val = get_ramp_delay(ramp_delay);
 
 	return regmap_update_bits(rdev->regmap, ramp_reg,
 				  S2MPS16_BUCK_RAMP_MASK << ramp_shift,
@@ -1825,6 +1837,29 @@ static const struct regulator_ops s2mps16_ldo_ops = {
 	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
 };
 
+static int s2mps16_voltage_time_sel(struct regulator_dev *rdev,
+				    unsigned int old_sel, unsigned int new_sel)
+{
+	int delay = regulator_set_voltage_time_sel(rdev, old_sel, new_sel);
+	int ramp, old_uv, new_uv;
+
+	/* Carry the MIF part of Samsung s2m_set_voltage_time_sel().
+	 * Preserve any longer delay requested by the regulator core.
+	 */
+	if (delay < 0 || new_sel <= old_sel || rdev_get_id(rdev) != S2MPS16_BUCK1 ||
+	    !of_machine_is_compatible("samsung,hero2lte"))
+		return delay;
+	ramp = rdev->constraints->ramp_delay ?: rdev->desc->ramp_delay;
+	ramp /= 2;
+	if (!ramp)
+		return delay;
+	old_uv = regulator_list_voltage_linear(rdev, old_sel);
+	new_uv = regulator_list_voltage_linear(rdev, new_sel);
+	if (old_uv < 0 || new_uv < 0)
+		return -EINVAL;
+	return max(delay, DIV_ROUND_UP(new_uv - old_uv, ramp));
+}
+
 static const struct regulator_ops s2mps16_buck_ops = {
 	.list_voltage		= regulator_list_voltage_linear,
 	.map_voltage		= regulator_map_voltage_linear,
@@ -1833,7 +1868,7 @@ static const struct regulator_ops s2mps16_buck_ops = {
 	.disable		= regulator_disable_regmap,
 	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
 	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
-	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
+	.set_voltage_time_sel	= s2mps16_voltage_time_sel,
 	.set_ramp_delay		= s2mps16_set_ramp_delay,
 };
 

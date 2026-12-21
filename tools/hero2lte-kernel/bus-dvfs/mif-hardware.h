@@ -147,7 +147,7 @@ static int mif_pmic_get(char *buf, const struct kernel_param *kp)
 {
 	struct regulator *buck;
 	struct regmap *map;
-	unsigned int id, ctrl, vsel, selmif, vth, reg, mask;
+	unsigned int id, ctrl, vsel, selmif, vth, ramp, reg, mask;
 	int ret;
 
 	if (!inspect_only)
@@ -172,8 +172,14 @@ static int mif_pmic_get(char *buf, const struct kernel_param *kp)
 	if (!ret)
 		ret = regmap_read_bypassed(map, S2MPS16_REG_VTH_OFFSET, &vth);
 	if (!ret)
-		ret = sysfs_emit(buf, "id=%02x buck1_ctrl=%02x buck1_vsel=%02x selmif=%02x vth=%02x\n",
-				 id, ctrl, vsel, selmif, vth);
+		ret = regmap_read_bypassed(map, S2MPS16_REG_BUCK_RAMP, &ramp);
+	if (!ret) {
+		ret = sysfs_emit(buf, "id=%02x buck1_ctrl=%02x buck1_vsel=%02x ",
+				 id, ctrl, vsel);
+		ramp = (ramp >> S2MPS16_BUCK_RAMP_SHIFT2) & S2MPS16_BUCK_RAMP_MASK;
+		ret += sysfs_emit_at(buf, ret, "selmif=%02x vth=%02x buck1_ramp=%u\n",
+				     selmif, vth, ramp);
+	}
 put:
 	regulator_put(buck);
 	return ret;
