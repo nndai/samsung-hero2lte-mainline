@@ -32,3 +32,4 @@ dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-power-a53-idl
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-power-c2.dtb
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-headless-display.dtb
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-headless-media.dtb
+dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-mif-pmic.dtb

@@ -2340,6 +2340,57 @@ static int s2mps11_handle_ext_control(struct s2mps11_info *s2mps11,
 	return ret;
 }
 
+static int hero2lte_s2mps16_prepare_mif(struct device *dev, struct regmap *map)
+{
+	/* Samsung 57af758d s2mps16_pmic_probe(), PWREN_MIF sequence.
+	 * hero2lte uses BUCK11 and DT values LDO8/7=05, LDO10/9=63.
+	 */
+	static const u8 seq[] = {
+		0xb4, 0x2c, 0xd4, 0x11, 0xe0, 0x27, 0x93, 0x60,
+		0x87, 0x05, 0x63, 0x50, 0x75, 0x98, 0x00, 0x00,
+		0x21, 0x3f, 0x00, 0x40, 0x40, 0x00, 0x0e, 0x00,
+	};
+	unsigned int id, sel, value;
+	int i, ret;
+
+	ret = regmap_read_bypassed(map, S2MPS16_REG_ID, &id);
+	if (ret)
+		return ret;
+	if (id != 0x02)
+		return -ENODEV;
+	ret = regmap_read_bypassed(map, S2MPS16_REG_SELMIF, &sel);
+	if (ret)
+		return ret;
+	if (sel != 0x00 && sel != 0xff)
+		return -EILSEQ;
+
+	/* Verify the order before giving PWREN_MIF control of the LDOs. */
+	for (i = 0; i < ARRAY_SIZE(seq); i++) {
+		ret = regmap_read_bypassed(map, 0x70 + i, &value);
+		if (ret)
+			return ret;
+		if (value == seq[i])
+			continue;
+		if (sel == 0xff)
+			return -EILSEQ;
+		ret = regmap_write(map, 0x70 + i, seq[i]);
+		if (!ret)
+			ret = regmap_read_bypassed(map, 0x70 + i, &value);
+		if (ret || value != seq[i])
+			return ret ?: -EIO;
+	}
+	if (!sel) {
+		ret = regmap_write(map, S2MPS16_REG_SELMIF, 0xff);
+		if (ret)
+			return ret;
+	}
+	ret = regmap_read_bypassed(map, S2MPS16_REG_SELMIF, &value);
+	if (ret || value != 0xff)
+		return ret ?: -EIO;
+	dev_info(dev, "hero2lte PWREN_MIF sequence verified, SELMIF %02x -> %02x\n", sel, value);
+	return 0;
+}
+
 static int s2mps11_pmic_probe(struct platform_device *pdev)
 {
 	struct sec_pmic_dev *iodev = dev_get_drvdata(pdev->dev.parent);
@@ -2445,6 +2496,14 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 		ret = s2mps11_handle_ext_control(s2mps11, regulator);
 		if (ret < 0)
 			return ret;
+	}
+
+	if (s2mps11->dev_type == S2MPS16X &&
+	    of_machine_is_compatible("samsung,hero2lte") &&
+	    of_property_read_bool(of_root, "samsung,hero2lte-mif-pmic-test")) {
+		ret = hero2lte_s2mps16_prepare_mif(&pdev->dev, config.regmap);
+		if (ret)
+			dev_warn(&pdev->dev, "hero2lte MIF PMIC setup failed: %d\n", ret);
 	}
 
 	return 0;
