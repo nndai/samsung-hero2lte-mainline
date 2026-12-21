@@ -52,6 +52,13 @@ def fixture(full):
 
 
 class MifCapture(unittest.TestCase):
+    def test_initial_unused_bus_parent(self):
+        data = fixture(False)
+        boot = data.replace(b'top_bus_sel=0', b'top_bus_sel=2', 1)
+        self.assertEqual(len(verify(boot, 'lower', False)), 16)
+        with self.assertRaises(RuntimeError):
+            verify(boot.replace(b'top_bus_sel=0', b'top_bus_sel=2', 1), 'lower', False)
+
     def test_lower_stops_before_crossing(self):
         data = fixture(False)
         phases = verify(data, 'lower', False)

@@ -122,7 +122,11 @@ def verify_capture(data, profile, require_ufs):
             raise RuntimeError(f'wrong MIF state or INT request at phase {i}')
         bus = rate in BUS3_HZ
         top = f'top_bus_sel={3 if bus else 0} bus3_pll_hz={BUS3_HZ.get(rate, 1872000000)}'
-        if [s for s in phase if s.startswith('top_bus_sel=')] != [top]:
+        # S-Boot can leave the unused bus parent at 2. Only the boot
+        # phase permits this, with all four channels on the locked MIF PLL.
+        observed = [s for s in phase if s.startswith('top_bus_sel=')]
+        boot_parent = i == 0 and observed == ['top_bus_sel=2 bus3_pll_hz=1872000000']
+        if observed != [top] and not boot_parent:
             raise RuntimeError(f'wrong BUS3 frequency or TOP mux at phase {i}')
         channels = [s for s in phase if s.startswith('channel=')]
         if len(channels) != 4:
