@@ -24,7 +24,8 @@ def show(state):
     for color in COLORS:
         led = LEDS / f"{color}:status"
         (led / "trigger").write_text("none\n")
-        (led / "brightness").write_text(f"{int(color in indicators[state])}\n")
+        level = {"red": 2, "green": 4, "blue": 4}[color] if color in indicators[state] else 0
+        (led / "brightness").write_text(f"{level}\n")
         if color in indicators[state] and state in ("wifi", "low"):
             (led / "trigger").write_text("timer\n")
             (led / "delay_on").write_text("500\n")

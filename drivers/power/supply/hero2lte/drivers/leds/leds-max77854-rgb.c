@@ -18,6 +18,24 @@ struct max77854_status_led {
 	unsigned int channel;
 };
 
+static enum led_brightness max77854_status_get(struct led_classdev *cdev)
+{
+	struct max77854_status_led *led =
+		container_of(cdev, struct max77854_status_led, cdev);
+	u8 value;
+	int ret;
+
+	ret = max77854_read_reg(led->i2c, MAX77854_RGBLED_REG_LEDEN, &value);
+	if (ret)
+		return ret;
+	if (!(value & (3 << (led->channel * 2))))
+		return LED_OFF;
+
+	ret = max77854_read_reg(led->i2c,
+				MAX77854_RGBLED_REG_LED0BRT + led->channel, &value);
+	return ret ? ret : value;
+}
+
 static int max77854_status_set(struct led_classdev *cdev,
 			       enum led_brightness brightness)
 {
@@ -50,8 +68,8 @@ static int max77854_status_probe(struct platform_device *pdev)
 	static const char * const names[] = {
 		"red:status", "green:status", "blue:status",
 	};
-	/* Samsung hero2lte low-power current 2, with ratios 100/40/210. */
-	static const unsigned int limits[] = { 2, 1, 4 };
+	/* Samsung hero2lte normal current 10, with ratios 100/40/210. */
+	static const unsigned int limits[] = { 10, 4, 21 };
 	struct max77854_dev *chip = dev_get_drvdata(pdev->dev.parent);
 	struct max77854_status_led *leds;
 	unsigned int i;
@@ -64,6 +82,8 @@ static int max77854_status_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	ret = max77854_status_off(chip->i2c);
+	if (!ret)
+		ret = max77854_write_reg(chip->i2c, MAX77854_RGBLED_REG_LEDRMP, 0);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "cannot disable status LEDs\n");
 
@@ -72,6 +92,7 @@ static int max77854_status_probe(struct platform_device *pdev)
 		leds[i].channel = i + 1;
 		leds[i].cdev.name = names[i];
 		leds[i].cdev.max_brightness = limits[i];
+		leds[i].cdev.brightness_get = max77854_status_get;
 		leds[i].cdev.brightness_set_blocking = max77854_status_set;
 		ret = devm_led_classdev_register(&pdev->dev, &leds[i].cdev);
 		if (ret)
@@ -79,7 +100,7 @@ static int max77854_status_probe(struct platform_device *pdev)
 	}
 
 	if (of_property_read_bool(of_root, "samsung,hero2lte-status-led"))
-		led_set_brightness(&leds[2].cdev, 1);
+		led_set_brightness(&leds[2].cdev, 4);
 
 	return 0;
 }
