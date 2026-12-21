@@ -81,3 +81,64 @@ uncached readback. The boot record already showed 0x00 at 1794 MHz, so
 the register alone cannot establish a working upshift. A mismatch still
 stops the trial before the PLL retune. The 1352 to 1539 MHz return
 remains unverified.
+
+## RAM-only BUS3 port
+
+This is source and build work. The hardware results above apply to
+`1d752a323` only. There is no measured power result for the three new
+rows, and the port does not enable automatic scaling on Ubuntu.
+
+| MIF (MHz) | ECT MIF_PLL (kHz) | ECT BUS3_PLL (kHz) | BUCK1 on this handset (µV) |
+| ---: | ---: | ---: | ---: |
+| 845 | 1690000 | 1872000 | 725000 |
+| 676 | 0 | 1352000 | 675000 |
+| 546 | 0 | 1092000 | 675000 |
+| 421 | 0 | 841750 | 600000 |
+
+The rate and ASV values are from the handset ECT capture in
+`stability/mif-ect-replay.json`. The driver reads them from the
+bootloader ECT each boot. The 421 MHz label rounds 420.875 MHz.
+The 286 and 208 MHz rows stay outside the board limit.
+
+* Samsung 4.4 `pscdc_switch()` and `pscdc_trasition()` retain their
+  original FIFO sequence. On entry to or exit from a BUS3 row, phase
+  one must select BUS0 at the 528 MHz switch rate on all four channels.
+  The adapter checks the one-hot status and gate before disabling the
+  shared MIF PLL or asking CCF to retune BUS3. The existing Samsung
+  clock provider supplies the PMS table.
+* The module holds the gate, BUS3 enable and exclusive rate request
+  for the entire low interval. The CPU interlock checks the physical
+  TOP mux, PLL settings and gate. The module checks each channel's
+  mux, divider fields, SMC timing bank and BUCK1 setting. The switch
+  cannot complete from a cached parent rate alone.
+* The board-specific part of `s2m_set_ramp_delay()` and
+  `s2m_set_voltage_time_sel()` in donor `drivers/regulator/s2mps16.c`
+  maps 12000 µV/µs to code 1 and doubles the BUCK1 settling allowance
+  for rising voltages. The field at bits 5:4 is shared with BUCK3
+  and BUCK6. The port changes the encoder for this group on hero2lte.
+  A different readback blocks a trial. Voltage targets still come
+  from ASV, including the Samsung CMOS switch offset.
+
+For a future isolated build, use a separate kernel output directory
+with `CONFIG_SCSI_UFSHCD` and `CONFIG_BLK_DEV_SD` disabled. The
+`--ram-only` option must precede the four positional arguments to
+`package-mif-ufs-ro.sh`. It checks the kernel config and sets just the
+RAM test DT property. The default packaging profile still requires
+read-only UFS and excludes both write windows. Both require the
+watchdog and the built-in INT provider. Keep the kernel, module,
+initramfs and capture tool at the same revision.
+
+The new `--profile bus3` in `capture-mif-serial.py` requests 19 phases
+from 1794 to 421 MHz and back, using adjacent steps only. It holds the
+A53 at 442 MHz and M1 at 728 MHz to isolate memory changes. These caps
+are specific to the experiment. The upper UFS profile now holds both
+clusters within the 1539 MHz interlock caps. The checker requires a
+retention check, four source observations, a ramp readback and eight
+power samples per phase. With `--require-ufs`, the upper profile must
+also report both partition checks at every phase. The new verifier
+expects the expanded console format and cannot certify earlier logs.
+
+The Vth guard remains active on the way back up. Qualify the boundary
+separately before attempting the full return, and preserve pstore if
+the readback fails. The storage-enabled trial still only accepts
+1794, 1716 and 1539 MHz.

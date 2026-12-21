@@ -3,7 +3,12 @@
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 repo=$(git -C "$here" rev-parse --show-toplevel)
-out=$(realpath "${1:?build output with verified read-only UFS kernel}")
+profile=ufs-ro
+if [[ ${1:-} == --ram-only ]]; then
+	profile=ram
+	shift
+fi
+out=$(realpath "${1:?build output for the chosen MIF kernel}")
 boot=$(realpath "${2:?known full BOOT backup}")
 hash=${3:?known full BOOT SHA-256}
 baseline_ram=$(realpath "${4:?known initramfs with static BusyBox}")
@@ -11,13 +16,21 @@ kout="$out/linux"
 conf="$kout/.config"
 export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
 
-for key in SCSI_UFSHCD SCSI_UFS_EXYNOS SCSI_UFS_READ_ONLY BLK_DEV_SD \
-		USB_CONFIGFS USB_CONFIGFS_ACM DEVTMPFS S3C2410_WATCHDOG WATCHDOG_NOWAYOUT MODULES; do
+required=(USB_CONFIGFS USB_CONFIGFS_ACM DEVTMPFS S3C2410_WATCHDOG WATCHDOG_NOWAYOUT
+	  EXYNOS8890_HERO2LTE_INT REGULATOR_S2MPS11 MODULES)
+excluded=(SCSI_UFS_HERO2LTE_USERDATA SCSI_UFS_HERO2LTE_SYSTEM MMC
+	  USB_STORAGE USB_UAS ATA BLK_DEV_NVME)
+if [[ $profile == ram ]]; then
+	excluded+=(SCSI_UFSHCD BLK_DEV_SD)
+else
+	required+=(SCSI_UFSHCD SCSI_UFS_EXYNOS SCSI_UFS_READ_ONLY BLK_DEV_SD)
+fi
+for key in "${required[@]}"; do
 	grep -Fxq "CONFIG_$key=y" "$conf"
 done
-for key in SCSI_UFS_HERO2LTE_USERDATA SCSI_UFS_HERO2LTE_SYSTEM MMC USB_STORAGE USB_UAS ATA BLK_DEV_NVME; do
+for key in "${excluded[@]}"; do
 	if grep -Eq "^CONFIG_$key=[ym]$" "$conf"; then
-		echo "Unsafe configuration for the read-only UFS trial ($key)" >&2
+		echo "Unsafe configuration for the $profile trial ($key)" >&2
 		exit 1
 	fi
 done
@@ -29,9 +42,16 @@ dt="$kout/arch/arm64/boot/dts/exynos/$dts"
 backup=$(mktemp "$out/stock-dtb.XXXXXX")
 cp "$dt" "$backup"
 trap 'mv -f "$backup" "$dt"' EXIT
-fdtput -d "$dt" / samsung,hero2lte-mif-ram-test 2>/dev/null || :
-fdtput "$dt" / samsung,hero2lte-mif-ufs-ro-test
-fdtget -p "$dt" / | grep -Fxq samsung,hero2lte-mif-ufs-ro-test
+for mode in ram ufs-ro; do
+	property="samsung,hero2lte-mif-$mode-test"
+	if [[ $mode == "$profile" ]]; then
+		fdtput "$dt" / "$property"
+	elif fdtget -p "$dt" / | grep -Fxq "$property"; then
+		fdtput -d "$dt" / "$property"
+	fi
+done
+mode_property=$(fdtget -p "$dt" / | grep '^samsung,hero2lte-mif-.*-test$')
+[[ $mode_property == "samsung,hero2lte-mif-$profile-test" ]]
 if [[ $(fdtget -t x "$dt" /reserved-memory/ramoops@92000000 reg) == '0 92000000 8000' ]]; then
 	fdtput -t x "$dt" /reserved-memory/ramoops@92000000 record-size 2000
 	fdtput -t x "$dt" /reserved-memory/ramoops@92000000 console-size 2000

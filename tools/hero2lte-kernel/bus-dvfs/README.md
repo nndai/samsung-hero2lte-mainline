@@ -282,6 +282,10 @@ for review. Its presence in the donor does not establish hardware safety.
 
 ## Physical PSCDC RAM test
 
+The results below record successive historical builds. The current
+RAM-only BUS3 path, UFS restrictions and outstanding Vth issue are
+documented in [MIF qualification](MIF-UFS-QUALIFICATION.md).
+
 The standalone image adds a USB ACM shell and omits UFS, MMC, USB storage,
 ATA, NVMe and SCSI disks. Linux must expose the RAM-only DT property and
 the storage drivers must be absent before the module accepts a MIF write.
@@ -290,8 +294,8 @@ available, serial. Do not select an unrelated COM port.
 
 The test holds the M1 limit at 1976 MHz, verifies the CPU interlock,
 holds the Samsung watchdog and measures BUCK1 in three eight-sample
-intervals. It verifies RAM read/write/copy data at each point. The only
-allowed cycle is 1794 to 1716 MHz and back. The hardware backend uses
+intervals. It verifies RAM read/write/copy data at each point. The first
+build allowed 1794 to 1716 MHz and back. The hardware backend uses
 4.4 SFR windows and PSCDC FIFO ordering. Linux CCF retains PLL references
 during the alternate-clock phase. If either phase fails after hardware
 writes, the test restarts from the bootloader configuration. The phone

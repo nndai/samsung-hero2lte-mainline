@@ -565,8 +565,10 @@ static int live_clock_sources_get(char *buf, const struct kernel_param *kp)
 		u32 stat = (u32)FIELD_GET(GENMASK(13, HERO_MIF_MUX_SHIFT), status);
 		const char *source = stat == BIT(sel) ? (sel ? "bus" : "mif-pll") : "unsettled";
 
-		at += sysfs_emit_at(buf, at, "channel=%u source=%s select=%u status=%u pll_lock=%u\n",
-				    ch, source, sel, stat, !!(pll & HERO_MIF_PLL_LOCKED));
+		at += sysfs_emit_at(buf, at, "channel=%u source=%s select=%u status=%u ",
+				    ch, source, sel, stat);
+		at += sysfs_emit_at(buf, at, "pll_lock=%u pll_enabled=%u\n",
+				    !!(pll & HERO_MIF_PLL_LOCKED), !!(pll & HERO_MIF_PLL_ENABLE));
 	}
 	release_live_resources();
 	return at;
@@ -778,7 +780,8 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 
 	ufs_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test");
 
-	if (!inspect_only || IS_ENABLED(CONFIG_MMC) || IS_ENABLED(CONFIG_USB_STORAGE) ||
+	if (!inspect_only || !IS_BUILTIN(CONFIG_WATCHDOG_NOWAYOUT) ||
+	    IS_ENABLED(CONFIG_MMC) || IS_ENABLED(CONFIG_USB_STORAGE) ||
 	    IS_ENABLED(CONFIG_USB_UAS) || IS_ENABLED(CONFIG_BLK_DEV_NVME) ||
 	    IS_ENABLED(CONFIG_ATA))
 		return -EPERM;
@@ -786,8 +789,7 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 		if (!IS_BUILTIN(CONFIG_SCSI_UFSHCD) ||
 		    !IS_BUILTIN(CONFIG_SCSI_UFS_READ_ONLY) ||
 		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) ||
-		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM) ||
-		    !IS_BUILTIN(CONFIG_WATCHDOG_NOWAYOUT))
+		    IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM))
 			return -EPERM;
 	} else if (IS_ENABLED(CONFIG_SCSI_UFSHCD) || IS_ENABLED(CONFIG_BLK_DEV_SD) ||
 		   !of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test")) {

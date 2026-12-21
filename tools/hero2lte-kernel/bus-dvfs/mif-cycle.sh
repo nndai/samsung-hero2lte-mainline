@@ -12,11 +12,13 @@ samples=${1:-8}
 profile=${2:-adjacent}
 case "$profile" in
 	adjacent) levels='1716'; little_max=1586000; big_max=1976000 ;;
-	upper) levels='1716 1539 1716'; little_max=1586000; big_max=1976000 ;;
+	upper) levels='1716 1539 1716'; little_max=1170000; big_max=1456000 ;;
 	boundary) levels='1352 1539'; little_max=1170000; big_max=1456000 ;;
 	pll) levels='1716 1539 1352 1144 1014 845 1014 1144 1352 1539 1716'
 	     little_max=1170000; big_max=1456000 ;;
-	*) echo "Use adjacent, upper, boundary or pll"; exit 2 ;;
+	bus3) levels='1716 1539 1352 1144 1014 845 676 546 421 546 676 845 1014 1144 1352 1539 1716'
+	      little_max=442000; big_max=728000 ;;
+	*) echo "Use adjacent, upper, boundary, pll or bus3"; exit 2 ;;
 esac
 
 case "$samples" in
@@ -27,10 +29,12 @@ ufs=0
 dt=/sys/firmware/devicetree/base
 if [ -e "$dt/samsung,hero2lte-mif-ufs-ro-test" ]; then
 	test "$profile" = upper
+	test ! -e "$dt/samsung,hero2lte-mif-ram-test"
 	ufs=1
 else
 	test -e "$dt/samsung,hero2lte-mif-ram-test"
 fi
+test "${3:-0}" != 1 || test "$ufs" = 1
 case "$(awk '$2 == "/" {print $3; exit}' /proc/mounts)" in
 	rootfs|ramfs|tmpfs) ;;
 	*) echo "Expected RAM root"; exit 1 ;;
@@ -52,6 +56,8 @@ fi
 test ! -e /sys/block/mmcblk0
 test "$(cat /sys/class/power_supply/battery/status)" = Charging
 test -r "$rails"
+cat "$param/mif_pmic_state"
+grep -q 'buck1_ramp=1$' "$param/mif_pmic_state"
 test "$(cat "$param/mif_live_clocks")" = 'ccf_match=1 error=0'
 
 if [ ! -e "$m1/scaling_max_freq" ]; then
@@ -123,6 +129,9 @@ read_phase() {
 	active="$1"
 	cat "$param/mif_trial"
 	grep -Fxq "$active" "$param/mif_trial"
+	echo "MIF_SOURCE $active int_khz=$(cat "$param/mif_int_floor_khz")"
+	cat "$param/mif_clock_sources"
+	cat "$param/mif_pmic_state"
 	sleep 2
 	i=0
 	lib=/sys/class/regulator
