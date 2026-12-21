@@ -198,6 +198,8 @@ test "$(cat "$m1/scaling_max_freq")" = "$big_max"
 test "$(cat "$a53/scaling_cur_freq")" -le "$little_max"
 test "$(cat "$m1/scaling_cur_freq")" -le "$big_max"
 
+test -x "$ram"
+test -x "$probe/ram-retention"
 # Open and service the hardware watchdog in the test process itself.
 # If a blocking MMIO operation hangs, no other process will feed it.
 test "$(cat "$watchdog/identity")" = 'S3C2410 Watchdog'

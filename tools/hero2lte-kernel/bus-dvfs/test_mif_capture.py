@@ -74,6 +74,18 @@ def fixture(full, floor=421, trial=False, echo=False):
 
 
 class MifCapture(unittest.TestCase):
+    def test_native_ufs_checks_every_phase(self):
+        rates = capture['PROFILES']['auto-pll']
+        markers = [f'MIF_UFS_RW_OK {rate if i else "baseline"} {"a" * 64}'.encode()
+                   for i, rate in enumerate(rates)]
+        data = fixture(True, 845, True).replace(b'int_khz=200000', b'int_khz=255000')
+        data += b'\n' + b'\n'.join(markers) + b'\nMIF_UFS_RW_TEST=PASS\n'
+        self.assertEqual(len(verify(data, 'auto-pll', False)), len(rates))
+        for invalid in (data.replace(markers[2], b'MIF_UFS_RW_OK 999 a'),
+                        data.replace(markers[-1], b'MIF_UFS_RW_OK 1794 ' + b'b' * 64)):
+            with self.assertRaises(RuntimeError):
+                verify(invalid, 'auto-pll', False)
+
     def test_ufs_samples_match_baseline(self):
         rates = (1794, 845)
         lines = [f'MIF_UFS_SHA256 {stage} {part} {offset} {"a" * 64}'
