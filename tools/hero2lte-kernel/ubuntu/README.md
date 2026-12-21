@@ -58,6 +58,13 @@ Gói `rollback-ufs-to-debian-BOOT-only.zip` chỉ chấp nhận đúng hash BOOT
 - Hai bước chuẩn bị kiểm dữ liệu UFS và volume qua reboot đã PASS trong lượt `20261217-233509-80ff2e`. Sau khi tắt hẳn và bật lại, lượt `20261217-234659-7a37d1` xác nhận COM12, Ubuntu trên UFS, Wi-Fi tự kết nối, Docker tự bật, tệp UFS và volume Docker còn đúng dữ liệu. Kiểm log kernel cũng PASS.
 - Lượt `20261217-234727-12ac95` đạt `wifi.cold`, `oled.visual` và `wifi.ap-cycle`. Sau khi tắt và bật điểm phát, S7 edge tự kết nối lại và nhận DHCP trong cùng phiên boot.
 
+## Nút nguồn và chế độ chờ sạc
+
+- Khi Ubuntu đang chạy, `60-ss7e-power-key.conf` đặt bấm ngắn thành bỏ qua và giữ khoảng 5 giây thành tắt máy qua systemd.
+- Khi S-Boot báo `charger`, initramfs đợi giữ nút khoảng 5 giây rồi thả trước khi mở root Ubuntu. Khi cả ba nguồn báo offline và pin báo xả trong khoảng 8 giây, chương trình yêu cầu tắt nguồn.
+- Trên bản `77ad34841`, journal ghi hai lượt đợi nút khoảng 17 và 164 giây trước khi Ubuntu boot. Journal cũng ghi nhận bấm ngắn không tắt máy và nhấn giữ bắt đầu tắt máy.
+- Chưa xác minh kết quả rút cáp trong chế độ chờ sạc hoặc nguyên nhân TWRP quay lại recovery sau khi chọn Power Off.
+
 ## Dashboard
 
 See the [Ubuntu dashboard](dashboard/README.md) for the separate build and install steps.
