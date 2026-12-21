@@ -10,6 +10,11 @@
 #include <time.h>
 #include <unistd.h>
 
+enum {
+	POWER_KEY_POLL_NS = 100000000,
+	POWER_KEY_HOLD_TICKS = 50,
+};
+
 static int key_device(void)
 {
 	glob_t paths = {0};
@@ -61,7 +66,7 @@ static int disconnected(void)
 
 int main(void)
 {
-	const struct timespec tick = { .tv_nsec = 100000000 };
+	const struct timespec tick = { .tv_nsec = POWER_KEY_POLL_NS };
 	unsigned int held = 0, unplugged = 0;
 	int fd = -1;
 
@@ -77,13 +82,13 @@ int main(void)
 				fd = -1;
 			} else {
 				pressed = keys[KEY_POWER / 8] & (1U << (KEY_POWER % 8));
-				if (!pressed && held >= 20) {
+				if (!pressed && held >= POWER_KEY_HOLD_TICKS) {
 					close(fd);
 					return 0;
 				}
 			}
 		}
-		held = pressed ? held + (held < 20) : 0;
+		held = pressed ? held + (held < POWER_KEY_HOLD_TICKS) : 0;
 		if (i % 10 == 0) {
 			unplugged = disconnected() ? unplugged + 1 : 0;
 			if (unplugged >= 8) {
