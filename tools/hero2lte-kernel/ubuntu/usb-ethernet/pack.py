@@ -22,6 +22,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--charger-key", type=Path,
+                        help="static ARM64 power-key gate for S-Boot charger mode")
     args = parser.parse_args()
     raw = gzip.decompress(args.baseline.read_bytes())
     contents = list(records(raw))
@@ -37,11 +39,26 @@ def main():
             if payload.count(marker) != 1:
                 raise ValueError("Initramfs has an unexpected BusyBox setup")
             setup = b"/ss7e-usb-gadget || log_usb_failure=1\n"
+            if args.charger_key:
+                setup = (
+                    b'mode=$(tr "\\000" "\\n" < /sys/firmware/devicetree/base/chosen/dream2lte,sboot-mode 2>/dev/null | head -n 1)\n'
+                    b'if [ "$mode" = charger ]; then\n'
+                    b'    printf "<6>HERO73_CHARGER waiting for a held power key\\n" > /dev/kmsg\n'
+                    b'    /ss7e-charger-key || exec /request-recovery\n'
+                    b'    printf "<6>HERO73_CHARGER power key accepted\\n" > /dev/kmsg\n'
+                    b'fi\n'
+                ) + setup
             warning = b'[ -z "${log_usb_failure:-}" ] || printf "<3>SS7E USB gadget setup failed\\n" > /dev/kmsg\n'
             chunks.append(entry(name, payload.replace(marker, marker + setup + warning), 0o100755, inode))
         elif name == "TRAILER!!!":
             script = Path(__file__).with_name("gadget.sh").read_bytes()
-            chunks.extend((entry("ss7e-usb-gadget", script, 0o100755, inode + 1), raw[start:]))
+            chunks.append(entry("ss7e-usb-gadget", script, 0o100755, inode + 1))
+            if args.charger_key:
+                binary = args.charger_key.read_bytes()
+                if binary[:4] != b"\x7fELF" or binary[18:20] != b"\xb7\x00":
+                    raise ValueError("Expected an ARM64 ELF for charger mode")
+                chunks.append(entry("ss7e-charger-key", binary, 0o100755, inode + 2))
+            chunks.append(raw[start:])
         else:
             chunks.append(raw[start:end])
     with args.output.open("xb") as output:
