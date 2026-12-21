@@ -200,7 +200,8 @@ controls.
 The [Linux S2MPS16 register definitions](https://lkml.iu.edu/2509.1/05828.html)
 also give 0xff as the Vth offset. They provide no guarantee that
 reading 0xff reflects the applied threshold. Keep the mismatch guard
-until verified on this PMIC revision.
+for normal operation. The optional seven-level RAM qualification below
+records command completion and readback as separate observations.
 
 The new adapter limits SRAM programming to RAM-only trials on the
 observed PMIC ID 0x02, SELMIF 0xff and ASV version 8. It applies the
@@ -226,6 +227,8 @@ the new PMIC fields in the capture.
 | Capture option | Requested sequence | Evidence required |
 | --- | --- | --- |
 | `--profile boundary` | 1794 → 1352 → 1539 → 1794 | Both Vth directions, BUCK7 stability, LDO9 ASV and restoration |
+| `--profile vth-pll` | 1794 → 1716 → 1539 → 1352 and back | Seven phases, one pair of Vth commands in RAM |
+| `--profile auto-pll` | 1794 down to 845 and back, then CPU requests | Twenty phases, 36 changes, three Vth command pairs and 160 BUCK1 samples in RAM |
 | `--profile low-pll` | 1794 down to 845, then up to 1352 | 10 observations and 9 changes using the MIF PLL at every steady state |
 | `--profile bus3-entry` | 1794 down to 676, then up to 1352 | 12 observations, BUS3 at 1352 MHz, PMS 156/3/0, lock count 450 and both control bits checked |
 | `--profile lower` | 1794 down to 421, then up to 1352 | 16 observations, 15 adjacent changes. End in recovery with the CPU ceilings held. This result never qualifies an upward Vth crossing. |
@@ -319,3 +322,78 @@ directory. The subsequent RAM boot recovered the preceding trail
 via `capture-mif-serial.py LOG --previous`. Its boot state is recorded
 in `mif-dvs-pms-final.log`. The rollback in `boot-mif-bus3-pms` restores
 the preceding RAM test image `2eb983ee7`. It does not restore Ubuntu.
+
+## Seven MIF PLL levels in RAM
+
+This trial uses the RAM kernel `337fdefa3` and a replacement `hero_bus.ko`
+from `62041bdbb` built against its exact kernel output. The host loads
+the controller and the matching script into volatile RAM after verifying
+their SHA-256 hashes. Reboot discards the replacement. The UFS, SD and
+BUS3 paths are excluded. The ordinary automatic mode remains limited
+to the upper three levels.
+
+The 4.4 donor `57af758d` uses `s2m_set_vth()` and `sec_reg_update()`
+after switching to 936 MHz on the way up and after the target switch
+on the way down. The donor checks the masked PMIC update result. It
+does not require an echo of the requested value. The previous strict
+7.3 test restarted on that additional requirement.
+
+The load-time parameter `mif_pll_trial=1` permits one narrowly scoped
+observation on SM-G935F. A successful 0x04 update with six zero reads
+can proceed only on the 1352 → 1539 MHz step, with an observed zero at
+boot, the preceding down command, matching ASV, voltage and rail
+checks, and the primary PSCDC phase complete. The driver records this
+as `unconfirmed`. It forces the matching 0x00 write on the next descent
+so a previously observed zero cannot suppress that write. Unexpected
+bytes, transfer errors and clock, rail or timing mismatches still
+fail. Successful retention checks cannot establish the physical Vth.
+
+Run from this tools directory on the host with the matched controller,
+identified RAM console and a fresh boot. The battery must be charging.
+Use a new capture name for each run. The following example uses COM16.
+
+```text
+python -B capture-mif-serial.py run.log --port COM16 --controller hero_bus.ko --profile auto-pll
+python -B capture-mif-serial.py run.log --profile auto-pll --verify-log
+python -B test_mif_capture.py
+```
+
+The offline verifier opens no serial port. It checks the recorded
+hardware clocks, ASV selectors, PMIC command counts, sample counts,
+retention, CPU requests and final restoration. The automatic mode
+requires all 12 adjacent manual steps and a pair of Vth commands in the
+same module lifetime. The 40 second boot hold precedes CPU-driven
+changes. A successful run requests recovery after returning to 1794 MHz.
+
+### SM-G935F hardware result
+
+The physical run `stability/mif-dvs-pll-auto-a.log` passed live capture
+with `29f321233` and offline verification with `f83ce4f2c`. The log
+SHA-256 is `2070be55178947e1e6e25fc0ebf66801874552e3734cedca6931c185aa353a0e`.
+The BOOT hash remained
+`1645cea3cbf0d7bafe4f499ba1dbc26604a31b2931754c8850dd54a2f867d4f2`.
+The replacement controller hash was
+`83d7c28f860846135e5c4a67951576b0d040703fbfdabe8b7285e160ee59f766`.
+
+The first 12 transitions exercised 1794, 1716, 1539, 1352, 1144,
+1014 and 845 MHz in descending and ascending order. Next, CPU
+requests drove MIF without further manual MIF targets. The last row
+is the explicit stop restoring the boot clock.
+
+| A53 MHz | M1 MHz | Observed MIF MHz | Cumulative switches | Mean BUCK1 mW |
+| ---: | ---: | ---: | ---: | ---: |
+| 442 | 728 | 845 | 18 | 110.45 |
+| 1586 | 728 | 1716 | 23 | 346.87 |
+| 1586 | 1976 | 1716 | 23 | 350.49 |
+| 442 | 1976 | 1716 | 23 | 339.65 |
+| 442 | 2080 | 1794 | 24 | 343.26 |
+| 442 | 728 | 845 | 30 | 107.62 |
+| 442 | 728 | 1794 | 36 | 361.33 |
+
+All 20 retention checks passed with 160 BUCK1 samples. The two CPU
+handoffs at 1716 MHz caused no redundant switch. All three upward
+Vth commands reported a successful update but six zero reads each.
+Both subsequent descents recorded an explicit down write. This confirms
+the functional RAM round trip with the donor command semantics only.
+The physical Vth, long-term stability, mounted UFS, Ubuntu workloads
+and whole-device power remain unverified. Keep this mode opt-in.
