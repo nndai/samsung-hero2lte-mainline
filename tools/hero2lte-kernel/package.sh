@@ -15,7 +15,7 @@ recovery=$(realpath "${TWRP_IMAGE:-"$repo/../../assets/rom/TWRP_hero2lte-origin-
 dtb=$(cat "$out/runtime-dtb")
 case "$dtb" in
 	exynos8890-hero2lte-native-power-c2.dtb) ;;
-	exynos8890-hero2lte-native-headless-display.dtb)
+	exynos8890-hero2lte-native-headless-display.dtb|exynos8890-hero2lte-native-headless-media.dtb)
 		grep -Fxq 'CONFIG_EXYNOS8890_HERO2LTE_IDLE=y' "$out/linux/.config"
 		;;
 	*) exit 1 ;;

@@ -3,6 +3,7 @@ Description=Stop the Galaxy S7 edge display pipeline after boot
 Requires=systemd-logind.service
 After=systemd-logind.service
 ConditionPathExists=/dev/tty0
+ConditionPathExists=!/proc/device-tree/samsung,hero2lte-display-poweroff
 
 [Service]
 Type=exec

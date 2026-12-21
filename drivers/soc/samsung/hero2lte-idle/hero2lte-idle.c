@@ -21,6 +21,8 @@
 #include <video/mipi_display.h>
 
 #include "disp-poweroff.h"
+#include "gpu-poweroff.h"
+#include "media-poweroff.h"
 
 #define DECON_CONTROL			0x0000
 #define DECON_ENABLE			(BIT(1) | BIT(0))
@@ -801,8 +803,17 @@ static int __init hero_idle_init(void)
 
 	if (!of_device_is_compatible(of_root, "samsung,hero2lte"))
 		return -ENODEV;
-	if (of_property_read_bool(of_root, "samsung,hero2lte-display-poweroff"))
-		return hero_display_poweroff();
+	if (of_property_read_bool(of_root, "samsung,hero2lte-display-poweroff")) {
+		ret = hero_display_poweroff();
+		if (ret || !of_property_read_bool(of_root, "samsung,hero2lte-media-poweroff"))
+			return ret;
+		ret = g3d_poweroff();
+		if (!ret)
+			ret = media_poweroff();
+		if (ret)
+			pr_err("hero_media: headless shutdown incomplete (%d)\n", ret);
+		return ret;
+	}
 	if (IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_IDLE))
 		return 0;
 	np = of_find_compatible_node(NULL, NULL, "samsung,hero2lte-panel-handoff");
