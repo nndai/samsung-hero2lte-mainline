@@ -99,8 +99,21 @@ test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = "$int_expected" || {
 }
 test "$(cat /sys/class/power_supply/battery/status)" = Charging
 test -r "$rails"
-cat "$param/mif_pmic_state"
-grep -q 'buck1_ramp=1$' "$param/mif_pmic_state"
+pmic_state="$(cat "$param/mif_pmic_state")"
+printf '%s\n' "$pmic_state"
+printf '%s\n' "$pmic_state" | grep -q 'buck1_ramp=1$'
+case "$profile" in
+	vth-pll|auto-pll)
+		case "$pmic_state" in
+			*' selmif=ff '*) ;;
+			*) echo 'PMIC SELMIF differs from the qualified configuration'; exit 1 ;;
+		esac
+		;;
+esac
+if [ "$ubuntu_overlay" = 1 ] && [ ! -w /sys/class/power_supply/battery/batt_slate_mode ]; then
+	echo 'Slate mode is read-only on this kernel. No valid battery-only comparison.'
+	exit 1
+fi
 test "$(cat "$param/mif_live_clocks")" = 'ccf_match=1 error=0'
 
 if [ ! -e "$m1/scaling_max_freq" ]; then

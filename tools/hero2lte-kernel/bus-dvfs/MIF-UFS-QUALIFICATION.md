@@ -417,3 +417,25 @@ that run's first reads. Three Vth up commands still read back zero.
 The two automatic idle phases at 845 MHz measured 118.94 and 121.78 mW
 on BUCK1. Baseline and restored 1794 MHz measured 424.56 and 426.37 mW
 on the same rail.
+
+### Ubuntu read-only overlay
+
+Ubuntu 24.04.5 booted with systemd over the verified read-only UFS
+logical volume. The six baseline UFS samples matched the RAM boot.
+The first Ubuntu image cycled because the existing Wi-Fi startup
+helper tried to disable a watchdog compiled with nowayout. The
+second overlay masks that helper and its dependent Wi-Fi units.
+COM16 responded after fixing line parsing for Bash bracketed paste.
+INT was held at 528 MHz on the live test to remove an unrelated
+transition from the comparison.
+
+The Ubuntu capture `stability/mif-dvs-ufs-ubuntu-power-r4.log` stopped
+before the first MIF step. This kernel exposes `batt_slate_mode` as
+0444, so the comparison could not establish a battery-only input over
+the USB console. Ubuntu also reported SELMIF 0x00 on two reads, while
+the qualified UFS run reported 0xff. Samsung 4.4 writes 0xff during
+`s2mps16_pmic_probe()` alongside its board PWREN_MIF sequencing setup.
+The current build does not port that setup. The PMIC check needs to
+hold before the seven-level profile can be used here. The test now
+rejects this state before arming the watchdog. No whole-device energy
+comparison or writable Ubuntu qualification was recorded.

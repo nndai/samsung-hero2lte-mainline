@@ -364,12 +364,12 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                     b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in pre):
                 raise RuntimeError('isolated fresh RAM boot required')
             args += ' mif_pll_trial=1'
+            if not packaged or ubuntu_overlay:
+                cycle = '/run/mif-pll-cycle.sh'
+                upload(Path(__file__).with_name('mif-cycle.sh'), cycle)
             if packaged:
                 port.write(b'rmmod hero_bus && insmod /probe/hero_bus.ko inspect_only=1 mif_pll_trial=1 && /bin/echo MIF_MODULE_READY\n')
                 record(8, b'\nMIF_MODULE_READY\n')
-            else:
-                cycle = '/run/mif-pll-cycle.sh'
-                upload(Path(__file__).with_name('mif-cycle.sh'), cycle)
         for module, target, loadargs in (
             (controller, 'hero_bus', args),
             (meter, 's2mps16_meter', ''),
