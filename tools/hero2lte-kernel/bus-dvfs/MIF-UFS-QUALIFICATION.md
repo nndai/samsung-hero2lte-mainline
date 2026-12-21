@@ -48,3 +48,27 @@ The bypass and lower levels remain outside this trial.
 Reproduce with `capture-mif-serial.py LOG --port COM16 --profile upper --require-ufs`
 after identifying the physical ACM port. The raw PC log is
 `stability/mif-ufs-ro-cycle-com16.log`.
+
+## INT vote and physical source readback
+
+The next source revision connects the donor MIF-to-INT minimum table to
+a real devfreq PM QoS request. The INT provider owns the request and
+verifies its effective clock after updates. The transition client
+applies the higher of the two INT floors before taking the shared CPU
+transition lock. After a verified MIF downshift it releases the higher
+floor. If that release fails, the previous conservative floor remains
+in effect. The existing physical MIF self-reference keeps the client
+loaded until it returns to the S-Boot boot level.
+
+With the diagnostic module in inspect-only mode, `mif_int_floor_khz`
+shows the last successfully applied request. `mif_clock_sources` reads
+the hardware ACLK mux selection and status and the PLL lock bit for
+each channel. It also reports the TOP bus mux selection and BUS3 PLL
+rate. These checks support qualification of the 676, 546 and 421 MHz
+levels, whose steady clock uses BUS3. They do not report an effective
+RAM frequency from a mux alone.
+
+The physical test still requires the existing isolated boot profile.
+Ubuntu with writable UFS and the automatic MIF policy are outside this
+build. The earlier Vth readback mismatch has no correction in this
+revision.

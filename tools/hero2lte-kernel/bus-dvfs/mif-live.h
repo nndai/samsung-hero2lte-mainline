@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Physical SFR map from Samsung 57af758d S5E8890-sfrbase.h. */
 #include <linux/reboot.h>
+#include <linux/bitfield.h>
 
 static struct mif_window {
 	u32 id, phys, size;
@@ -60,6 +61,8 @@ static unsigned int live_level;
 static bool gate_acquired, trial_armed, trial_complete, trial_failed;
 static unsigned int live_switches;
 static int live_trial_error;
+static typeof(&hero2lte_int_mif_floor) set_int_floor;
+static unsigned int live_int_floor;
 
 static void __iomem *mif_register(u32 id)
 {
@@ -110,6 +113,10 @@ static int live_mux_set(struct clk *clk, u32 val)
  * mirrors the per-channel state. Program their lock counters separately.
  */
 #define HERO_MIF_PLL_CTRL	((void *)(CMU_TOP_BASE + 0x1080))
+#define HERO_MIF_BUS_SEL	0x0388 /* TOP SCLK_BUS_PLL_MIF */
+#define HERO_MIF_ACLK_SEL	0x0208 /* Same offset on all four CMUs */
+#define HERO_MIF_ACLK_STAT	0x0608
+#define HERO_MIF_MUX_SHIFT	12
 #define HERO_MIF_PLL_ENABLE	BIT(31)
 #define HERO_MIF_PLL_LOCKED	BIT(29)
 #define HERO_MIF_PLL_PMS		(GENMASK(25, 16) | GENMASK(13, 8) | GENMASK(2, 0))
@@ -343,6 +350,48 @@ static int live_clocks_get(char *buf, const struct kernel_param *kp)
 	return sysfs_emit(buf, "ccf_match=%u error=%d\n", !ret, ret);
 }
 
+/*
+ * PSCDC can bypass CCF when switching the physical ACLK source.
+ * Expose its selectors and status before attempting the BUS3-backed
+ * 676/546/421 MHz rows. A bus selection alone is not a DRAM rate.
+ */
+static int live_clock_sources_get(char *buf, const struct kernel_param *kp)
+{
+	int ret, at = 0;
+	unsigned int ch;
+	u32 top;
+
+	if (!inspect_only)
+		return -EPERM;
+	guard(mutex)(&bus_lock);
+	ret = mif_pscdc_idle();
+	if (!ret)
+		ret = acquire_live_resources();
+	if (ret)
+		return ret;
+	top = readl(mif_register(CMU_TOP_BASE + HERO_MIF_BUS_SEL));
+	at += sysfs_emit_at(buf, at, "top_bus_sel=%u bus3_pll_hz=%lu\n",
+			    (u32)FIELD_GET(GENMASK(14, HERO_MIF_MUX_SHIFT), top), clk_get_rate(live_bus3));
+	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++) {
+		u32 mux = readl(mif_pll_reg(ch, HERO_MIF_ACLK_SEL));
+		u32 status = readl(mif_pll_reg(ch, HERO_MIF_ACLK_STAT));
+		u32 pll = readl(mif_pll_reg(ch, 0x0100));
+		u32 sel = (u32)FIELD_GET(BIT(HERO_MIF_MUX_SHIFT), mux);
+		u32 stat = (u32)FIELD_GET(GENMASK(13, HERO_MIF_MUX_SHIFT), status);
+		const char *source = stat == BIT(sel) ? (sel ? "bus" : "mif-pll") : "unsettled";
+
+		at += sysfs_emit_at(buf, at, "channel=%u source=%s select=%u status=%u pll_lock=%u\n",
+				    ch, source, sel, stat, !!(pll & HERO_MIF_PLL_LOCKED));
+	}
+	release_live_resources();
+	return at;
+}
+
+static const struct kernel_param_ops live_clock_sources_ops = {
+	.get = live_clock_sources_get,
+};
+module_param_cb(mif_clock_sources, &live_clock_sources_ops, NULL, 0400);
+
 static const struct kernel_param_ops live_clocks_ops = { .get = live_clocks_get };
 module_param_cb(mif_live_clocks, &live_clocks_ops, NULL, 0400);
 
@@ -487,10 +536,33 @@ fail:
 	return -EIO;
 }
 
+static int mif_apply_int_floor(unsigned int level)
+{
+	unsigned int khz = int_min_table[level];
+	int ret;
+
+	if (!set_int_floor)
+		set_int_floor = symbol_get(hero2lte_int_mif_floor);
+	if (!set_int_floor)
+		return -ENODEV;
+	ret = set_int_floor(khz);
+	if (!ret)
+		live_int_floor = khz;
+	return ret;
+}
+
+static void mif_release_int_floor(void)
+{
+	if (!set_int_floor)
+		return;
+	set_int_floor(0);
+	symbol_put(hero2lte_int_mif_floor);
+}
+
 static int live_trial_set(const char *value, const struct kernel_param *kp)
 {
 	typeof(&hero2lte_mif_transition) interlock;
-	unsigned int mhz, to;
+	unsigned int mhz, from, to;
 	struct drampara_config_t cfg;
 	u32 vth;
 	bool ufs_trial;
@@ -523,9 +595,10 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	if (to >= ARRAY_SIZE(mif_levels) || mif_levels[to] < 845000)
 		return -EOPNOTSUPP;
 	guard(mutex)(&bus_lock);
-	if (trial_failed || trial_complete || to == live_level)
+	from = live_level;
+	if (trial_failed || trial_complete || to == from)
 		return -EBUSY;
-	if (ufs_trial && (mhz < 1539 || abs((int)to - (int)live_level) != 1))
+	if (ufs_trial && (mhz < 1539 || abs((int)to - (int)from) != 1))
 		return -EOPNOTSUPP;
 	ret = mif_pscdc_idle();
 	if (!ret)
@@ -560,23 +633,33 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	ret = clk_prepare_enable(live_bus3);
 	if (ret)
 		goto release;
+	/* Raise the real INT floor before the shared CPU/MIF lock.
+	 * After a downshift, keep the former floor until the new
+	 * voltage, PLLs and timing bank have been verified.
+	 */
+	ret = mif_apply_int_floor(min(from, to));
+	if (ret)
+		goto disable_bus3;
 	training = cfg;
 	trial_armed = true;
 	ret = interlock(matrix[live_level][0] * 1000UL, matrix[to][0] * 1000UL,
 			hardware_switch, &to);
 	memzero_explicit(&training, sizeof(training));
 	memzero_explicit(&cfg, sizeof(cfg));
-	clk_disable_unprepare(live_bus3);
+	if (!ret && to > from && mif_apply_int_floor(to))
+		pr_warn("hero_mif: retaining conservative INT floor after downshift\n");
 	if (!ret && live_switches == 1 && to)
 		__module_get(THIS_MODULE);
 	if (!ret && !to) {
 		trial_complete = true;
 		module_put(THIS_MODULE);
 	}
-	if (ret && live_level) {
+	if (ret && (from || live_level != from)) {
 		trial_failed = true;
 		emergency_restart();
 	}
+disable_bus3:
+	clk_disable_unprepare(live_bus3);
 release:
 	release_live_resources();
 put:
@@ -598,3 +681,14 @@ static const struct kernel_param_ops live_trial_ops = {
 	.set = live_trial_set, .get = live_trial_get,
 };
 module_param_cb(mif_trial, &live_trial_ops, NULL, 0600);
+
+static int live_int_floor_get(char *buf, const struct kernel_param *kp)
+{
+	guard(mutex)(&bus_lock);
+	return sysfs_emit(buf, "%u\n", live_int_floor);
+}
+
+static const struct kernel_param_ops live_int_floor_ops = {
+	.get = live_int_floor_get,
+};
+module_param_cb(mif_int_floor_khz, &live_int_floor_ops, NULL, 0400);

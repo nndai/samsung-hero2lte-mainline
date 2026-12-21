@@ -231,6 +231,7 @@ module_init(hero_bus_init);
 static void __exit hero_bus_exit(void)
 {
 	cpufreq_unregister_notifier(&mif_votes_nb, CPUFREQ_TRANSITION_NOTIFIER);
+	mif_release_int_floor();
 	int_cleanup();
 	kvfree(blob);
 }

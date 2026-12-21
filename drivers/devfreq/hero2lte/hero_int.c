@@ -4,6 +4,7 @@
  * exynos8890.dtsi. The INT client uses timed boot QoS and zero polling.
  * The two supported rates already cover the highest MIF and FSYS votes.
  */
+#include <linux/hero2lte-mif.h>
 #include <linux/pm_qos.h>
 #include <linux/reboot.h>
 #include <linux/suspend.h>
@@ -23,9 +24,50 @@ MODULE_PARM_DESC(enabled, "Enable SM-G935F INT DVFS");
 
 #define BOOT_QOS_SECONDS	40
 
-static struct dev_pm_qos_request boot_qos;
+static struct dev_pm_qos_request boot_qos, mif_qos;
+static DEFINE_MUTEX(mif_qos_lock);
+static bool mif_qos_ready;
+static u32 mif_qos_khz;
 static void release_boot(struct work_struct *work);
 static DECLARE_DELAYED_WORK(boot_work, release_boot);
+
+/*
+ * Samsung exynos8890_bus_mif.c votes for an INT floor. The provider
+ * owns the QoS request for its lifetime. MIN_FREQUENCY uses kHz.
+ * Updating it can call int_target(), so keep bus_lock out of this path.
+ */
+int hero2lte_int_mif_floor(u32 khz)
+{
+	unsigned long actual;
+	int ret;
+
+	if (khz > INT_LOW / HZ_PER_KHZ)
+		return -ERANGE;
+
+	guard(mutex)(&mif_qos_lock);
+	if (!mif_qos_ready)
+		return -ENODEV;
+
+	ret = dev_pm_qos_update_request(&mif_qos, khz);
+	if (ret < 0)
+		return ret;
+	if (!khz) {
+		mif_qos_khz = 0;
+		return 0;
+	}
+
+	ret = int_get_freq(bus_dev, &actual);
+	if (!ret && actual < khz * HZ_PER_KHZ)
+		ret = -ERANGE;
+	if (ret) {
+		if (dev_pm_qos_update_request(&mif_qos, mif_qos_khz) < 0)
+			dev_err(bus_dev, "cannot restore the previous MIF INT floor\n");
+	} else {
+		mif_qos_khz = khz;
+	}
+	return ret;
+}
+EXPORT_SYMBOL_GPL(hero2lte_int_mif_floor);
 
 static void release_boot(struct work_struct *work)
 {
@@ -91,6 +133,11 @@ static void stop_int(void)
 	mutex_lock(&bus_lock);
 	hold_boot = true;
 	mutex_unlock(&bus_lock);
+	scoped_guard(mutex, &mif_qos_lock) {
+		mif_qos_ready = false;
+		if (dev_pm_qos_request_active(&mif_qos))
+			dev_pm_qos_remove_request(&mif_qos);
+	}
 	if (dev_pm_qos_request_active(&boot_qos))
 		dev_pm_qos_remove_request(&boot_qos);
 	int_cleanup();
@@ -116,6 +163,9 @@ static int __init hero_int_init(void)
 				     INT_BOOT / HZ_PER_KHZ);
 	if (ret < 0)
 		goto fail;
+	ret = dev_pm_qos_add_request(bus_dev, &mif_qos, DEV_PM_QOS_MIN_FREQUENCY, 0);
+	if (ret < 0)
+		goto fail;
 	df = devfreq_add_device(bus_dev, &profile, DEVFREQ_GOV_POWERSAVE, NULL);
 	if (IS_ERR(df)) {
 		ret = PTR_ERR(df);
@@ -129,6 +179,8 @@ static int __init hero_int_init(void)
 		unregister_reboot_notifier(&reboot_nb);
 		goto fail;
 	}
+	scoped_guard(mutex, &mif_qos_lock)
+		mif_qos_ready = true;
 	schedule_delayed_work(&boot_work, BOOT_QOS_SECONDS * HZ);
 	dev_info(bus_dev, "INT boot QoS %us, voltage scaling %s\n",
 		 BOOT_QOS_SECONDS, scale_voltage ? "on" : "off");

@@ -2,6 +2,8 @@
 #ifndef _LINUX_HERO2LTE_MIF_H
 #define _LINUX_HERO2LTE_MIF_H
 
+#include <linux/types.h>
+
 #define HERO2LTE_MIF_BOOT_PLL		3588000000UL
 #define HERO2LTE_MIF_TRIAL_PLL		3432000000UL
 #define HERO2LTE_MIF_TRIAL_M1_KHZ	1976000U
@@ -43,4 +45,7 @@ static inline unsigned int hero2lte_mif_cpu_cap(unsigned long hz,
  */
 int hero2lte_mif_transition(unsigned long from_hz, unsigned long to_hz,
 			    int (*switch_mif)(void *), void *data);
+
+/* Apply and verify the running INT floor. Zero releases the MIF vote. */
+int hero2lte_int_mif_floor(u32 khz);
 #endif
