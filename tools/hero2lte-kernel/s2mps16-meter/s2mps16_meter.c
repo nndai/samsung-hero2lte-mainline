@@ -12,6 +12,9 @@
 
 #define S2MPS16_MAX_ADC_CHANNEL 8
 #define S2MPS16_ADCEN_MASK 0x80
+#define S2MPS16_ADC_MUX_PROGRAM 0x50
+#define S2MPS16_ADC_MUX_READ 0x5f
+#define S2MPS16_ADC_SAMPLE_STREAM 0xcf
 #define S2MPS16_BS 15625
 #define S2MPS16_BT 46875
 #define S2MPS16_BV 15625
@@ -26,6 +29,10 @@ static const unsigned int s2mps16_buck_coeffs[12] = {
 static const u8 adc_reg[S2MPS16_MAX_ADC_CHANNEL] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 static u8 saved_mux[S2MPS16_MAX_ADC_CHANNEL];
 static unsigned int saved_ctrl;
+static bool mux_changed;
+static bool initialize_empty_mux;
+module_param(initialize_empty_mux, bool, 0400);
+MODULE_PARM_DESC(initialize_empty_mux, "Temporarily initialize the Samsung BUCK map when the ADC is disabled and empty");
 static struct device *pmic;
 static struct regmap *map;
 static DEFINE_MUTEX(adc_lock);
@@ -34,10 +41,10 @@ static int s2m_adc_read_data(u8 *adc_val)
 {
 	int ret;
 
-	ret = regmap_write(map, S2MPS16_REG_ADC_CTRL2, 0xcf);
+	ret = regmap_write(map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_SAMPLE_STREAM);
 	if (ret)
 		return ret;
-	return regmap_raw_read(map, S2MPS16_REG_ADC_DATA, adc_val,
+	return regmap_noinc_read(map, S2MPS16_REG_ADC_DATA, adc_val,
 			       S2MPS16_MAX_ADC_CHANNEL);
 }
 
@@ -60,14 +67,42 @@ static ssize_t rails_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(rails);
 
+/* Samsung 4.4 adc_init(): enable mux programming, then send one burst.
+ * ADC_DATA is a single port with an internal pointer, not a register range.
+ */
+static int program_mux(const u8 *mux)
+{
+	int ret;
+
+	ret = regmap_write(map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_MUX_PROGRAM);
+	if (ret)
+		return ret;
+	return regmap_noinc_write(map, S2MPS16_REG_ADC_DATA,
+				  mux, S2MPS16_MAX_ADC_CHANNEL);
+}
+
+static int read_mux(u8 *mux)
+{
+	int ret;
+
+	ret = regmap_write(map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADC_MUX_READ);
+	if (ret)
+		return ret;
+	return regmap_noinc_read(map, S2MPS16_REG_ADC_DATA,
+				 mux, S2MPS16_MAX_ADC_CHANNEL);
+}
+
 static void restore_adc(void)
 {
+	if (mux_changed && program_mux(saved_mux))
+		dev_err(pmic, "ADC channel restore failed\n");
 	if (regmap_write(map, S2MPS16_REG_ADC_CTRL2, saved_ctrl))
 		dev_err(pmic, "ADC control restore failed\n");
 }
 
 static int __init meter_init(void)
 {
+	u8 observed[S2MPS16_MAX_ADC_CHANNEL];
 	unsigned int ctrl1;
 	int ret;
 
@@ -89,31 +124,43 @@ static int __init meter_init(void)
 		goto put;
 	dev_info(pmic, "ADC control before sampling: %02x %02x\n",
 		 ctrl1, saved_ctrl);
-	if (saved_ctrl && saved_ctrl != S2MPS16_ADCEN_MASK) {
+	if (saved_ctrl && saved_ctrl != S2MPS16_ADCEN_MASK &&
+	    !((saved_ctrl & 0xf8) == (S2MPS16_ADC_SAMPLE_STREAM & 0xf8) &&
+	      (of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test") ||
+	       of_property_read_bool(of_root, "samsung,hero2lte-g3d-ram-test")))) {
 		ret = -EBUSY;
 		goto put;
 	}
-	/* Read pointer increments before the first byte, as for 0xcf. */
-	ret = regmap_write(map, S2MPS16_REG_ADC_CTRL2, 0x5f);
-	if (!ret)
-		ret = regmap_raw_read(map, S2MPS16_REG_ADC_DATA, saved_mux,
-				      sizeof(saved_mux));
-	if (ret) {
-		restore_adc();
-		goto put;
-	}
+	ret = read_mux(saved_mux);
+	if (ret)
+		goto restore;
 	dev_info(pmic, "ADC mux: %*ph\n", (int)sizeof(saved_mux), saved_mux);
-	/* Never reprogram the mux. Reject non-stock firmware mappings. */
 	if (memcmp(saved_mux, adc_reg, sizeof(saved_mux))) {
-		restore_adc();
 		ret = -EINVAL;
-		goto put;
+		if (!initialize_empty_mux || ctrl1 || saved_ctrl ||
+		    memchr_inv(saved_mux, 0, sizeof(saved_mux)))
+			goto restore;
+
+		mux_changed = true;
+		ret = program_mux(adc_reg);
+		if (!ret)
+			ret = read_mux(observed);
+		if (ret)
+			goto restore;
+		if (memcmp(observed, adc_reg, sizeof(observed))) {
+			dev_err(pmic, "ADC mux readback: %*ph\n",
+				(int)sizeof(observed), observed);
+			ret = -EIO;
+			goto restore;
+		}
+		dev_info(pmic, "Using temporary Samsung BUCK1-8 ADC map\n");
 	}
 	ret = regmap_write(map, S2MPS16_REG_ADC_CTRL2, S2MPS16_ADCEN_MASK);
 	if (!ret)
 		ret = device_create_file(pmic, &dev_attr_rails);
 	if (!ret)
 		return 0;
+restore:
 	restore_adc();
 put:
 	put_device(pmic);
