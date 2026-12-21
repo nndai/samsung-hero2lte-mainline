@@ -88,7 +88,12 @@ case "$profile" in
 		;;
 	*) test ! -e "$param/mif_pll_trial" || test "$(cat "$param/mif_pll_trial")" = N ;;
 esac
-test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = 400000000 || {
+int_expected=400000000
+if [ "$ubuntu_overlay" = 1 ]; then
+	int_expected=528000000
+	test "$(cat /sys/class/devfreq/hero-int/min_freq)" = "$int_expected"
+fi
+test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = "$int_expected" || {
 	echo "Wait for the INT boot QoS release before starting MIF"
 	exit 1
 }
@@ -176,6 +181,7 @@ board_power() {
 		test "$current" -lt 0
 		test "$(cat "$a53/scaling_cur_freq")" = 442000
 		test "$(cat "$m1/scaling_cur_freq")" = 728000
+		test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = "$int_expected"
 		test ! -d /sys/class/net/wlp1s0
 		printf 'MIF_BOARD %s %s %s %s\n' "$1" "$voltage" "$current" "$temperature"
 		sleep 2

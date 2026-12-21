@@ -261,15 +261,19 @@ def verify_capture(data, profile, require_ufs):
     return results
 
 
-def wait_int_ready(port, record, attempts=30):
+def wait_int_ready(port, record, attempts=30, fixed=False):
     """Keep MIF at its boot clock through the INT boot QoS release."""
     for n in range(attempts):
-        port.write(b'cat /sys/class/devfreq/hero-int/cur_freq; /bin/echo MIF_INT_END\n')
+        path = b'/sys/class/devfreq/hero-int/'
+        files = path + b'cur_freq'
+        if fixed:
+            files += b' ' + path + b'min_freq'
+        port.write(b'cat ' + files + b'; /bin/echo MIF_INT_END\n')
         data = record(4, b'\nMIF_INT_END\n').replace(b'\r', b'')
         rates = [line for line in data.splitlines() if line.isdigit()]
-        if rates == [b'400000000']:
+        if rates == ([b'528000000'] * 2 if fixed else [b'400000000']):
             return
-        if rates != [b'528000000']:
+        if fixed or rates != [b'528000000']:
             raise RuntimeError('unexpected INT clock before MIF trial')
         if n + 1 < attempts:
             time.sleep(2)
@@ -345,6 +349,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             record(8, b"\nMIF_HASH_OK\n")
 
         args = 'inspect_only=1'
+        ubuntu_overlay = False
         cycle = '/probe/mif-cycle.sh'
         if profile in PLL_TRIAL:
             if (not controller and not packaged) or command or probe_only or repair_taskset:
@@ -353,6 +358,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                        b'if [ -r /probe/ufs-ubuntu-overlay ]; then cat /probe/ufs-ubuntu-overlay; fi; '
                        b'/bin/echo MIF_PREFLIGHT_END\n')
             pre = record(5, b'\nMIF_PREFLIGHT_END\n').replace(b'\r', b'').splitlines()
+            ubuntu_overlay = require_ufs and b'ss7e-ubuntu-overlay' in pre
             if ((b'hero2lte-mif-ram' not in pre and
                  not (require_ufs and b'ss7e-ubuntu-overlay' in pre)) or
                     b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in pre):
@@ -381,7 +387,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             return
         if probe_only:
             return
-        wait_int_ready(port, record)
+        wait_int_ready(port, record, fixed=ubuntu_overlay)
         if repair_taskset:
             port.write(b"sed -i '/taskset -c 4/d; s/taskset -c 0 //' /probe/mif-cycle.sh\n")
         job = f"sh {cycle} 8 {profile} {int(require_ufs)}"

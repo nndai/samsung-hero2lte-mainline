@@ -11,6 +11,10 @@ boot_ubuntu_overlay() {
 		test "$(cat "/sys/class/block/$part/ro")" = 1 || return 1
 	done
 	test "$(cat /sys/class/block/sda/ro)" = 1 || return 1
+	# Hold INT at the donor boot point for all three power phases.
+	# The existing CCF verification still checks the applied INT rate.
+	printf '528000000\n' > /sys/class/devfreq/hero-int/min_freq || return 1
+	test "$(cat /sys/class/devfreq/hero-int/min_freq)" = 528000000 || return 1
 	mkdir -p /etc/lvm /lower /writable /newroot || return 1
 	/lvm-root/ld-linux-aarch64.so.1 --library-path /lvm-root /lvm-root/lvm \
 		vgchange --sysinit -ay --activationmode complete --devices /dev/sda14,/dev/sda18 \
