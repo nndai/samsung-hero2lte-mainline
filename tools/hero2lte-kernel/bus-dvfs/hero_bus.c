@@ -201,6 +201,16 @@ static const struct kernel_param_ops policy_ops = {
 };
 module_param_cb(policy, &policy_ops, NULL, 0400);
 
+static bool mif_verbose;
+module_param(mif_verbose, bool, 0600);
+MODULE_PARM_DESC(mif_verbose, "Log MIF transitions for diagnostic runs");
+
+#define mif_trace(fmt, ...) \
+	do { \
+		if (unlikely(mif_verbose)) \
+			pr_notice(fmt, ##__VA_ARGS__); \
+	} while (0)
+
 #include "mif.h"
 #include "mif-votes.h"
 #include "mif-hardware.h"

@@ -116,7 +116,7 @@ static void mif_live_wait_pscdc(void)
 			pr_err("hero_mif: PSCDC phase %d source mismatch\n", trial.completed);
 			return;
 		}
-		pr_notice("hero_mif: PSCDC phase %d complete\n", trial.completed);
+		mif_trace("hero_mif: PSCDC phase %d complete\n", trial.completed);
 	} else {
 		pr_err("hero_mif: PSCDC phase %d timeout ctrl=%08x\n", trial.completed + 1, val);
 	}
@@ -242,8 +242,8 @@ static int mif_set_bus3(u32 khz)
 		 */
 		lock = readl(top + 0x60);
 		p = FIELD_GET(GENMASK(13, 8), val);
-		pr_notice("hero_mif: BUS3 %u kHz con0=%08x lock=%u expected=%u\n",
-			  khz, val, lock, p * 150);
+		mif_trace("hero_mif: BUS3 %u kHz con0=%08x lock=%u expected=%u\n",
+			 khz, val, lock, p * 150);
 		if (!p || lock != p * 150 || (val & (BIT(26) | BIT(5))) != BIT(5))
 			return -EIO;
 	}
@@ -291,7 +291,7 @@ static int mif_broadcast_rate(u32 khz)
 	}
 	pms = (mdiv << 16) | (pdiv << 8) | sdiv;
 	val = readl(shared);
-	pr_notice("hero_mif: shared PLL before=%08x target_pms=%08x\n", val, pms);
+	mif_trace("hero_mif: shared PLL before=%08x target_pms=%08x\n", val, pms);
 
 	writel(val & ~HERO_MIF_PLL_ENABLE, shared);
 	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++)
@@ -303,9 +303,11 @@ static int mif_broadcast_rate(u32 khz)
 		ret = readl_poll_timeout_atomic(mif_pll_reg(ch, 0x100), val,
 						(val & HERO_MIF_PLL_LOCKED) &&
 						(val & HERO_MIF_PLL_PMS) == pms, 1, 1000);
-		pr_notice("hero_mif: PLL %d con0=%08x result=%d\n", ch, val, ret);
-		if (ret)
+		if (ret) {
+			pr_err("hero_mif: PLL %d con0=%08x result=%d\n", ch, val, ret);
 			return ret;
+		}
+		mif_trace("hero_mif: PLL %d con0=%08x result=%d\n", ch, val, ret);
 		/* GET_RATE_NOCACHE recalculates the CCF tree from the mirror. */
 		if (clk_get_rate(live_pll[ch]) != khz * 1000UL)
 			return -EIO;
@@ -738,8 +740,8 @@ static int mif_set_ldo_dvs_control(u32 value)
 		ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_LDO9_DVS, &raw);
 	if (ret)
 		return ret;
-	pr_notice("hero_mif: LDO9 DVS boot=%02x requested=%02x readback=%02x\n",
-		  boot_mem.dvs, expected, raw);
+	mif_trace("hero_mif: LDO9 DVS boot=%02x requested=%02x readback=%02x\n",
+		 boot_mem.dvs, expected, raw);
 	return raw == expected ? 0 : -EIO;
 }
 
@@ -753,8 +755,11 @@ static int mif_check_mem_state(bool trace)
 	if (mem.vsel != boot_mem.vsel || (mif_pll_trial && mem.ldo != boot_mem.ldo) ||
 	    mem.dvs != ((boot_mem.dvs & ~MIF_DVS_MASK) | asv.mif_dvs))
 		ret = -EILSEQ;
-	if (ret || trace)
-		pr_notice("hero_mif: BUCK7=%02x LDO9=%02x DVS=%02x ASV=%02x result=%d\n",
+	if (ret)
+		pr_err("hero_mif: BUCK7=%02x LDO9=%02x DVS=%02x ASV=%02x result=%d\n",
+		       mem.vsel, mem.ldo, mem.dvs, asv.mif_dvs, ret);
+	else if (trace)
+		mif_trace("hero_mif: BUCK7=%02x LDO9=%02x DVS=%02x ASV=%02x result=%d\n",
 			  mem.vsel, mem.ldo, mem.dvs, asv.mif_dvs, ret);
 	return ret;
 }
@@ -796,8 +801,8 @@ static int mif_live_vth(bool high)
 	if (ret)
 		pr_err("hero_mif: Vth readback failed: %d\n", ret);
 	else
-		pr_notice("hero_mif: Vth requested=%02x readback=%02x checks=%d changed=%u\n",
-			  value, actual, min(i + 1, 6), changed);
+		mif_trace("hero_mif: Vth requested=%02x readback=%02x checks=%d changed=%u\n",
+			 value, actual, min(i + 1, 6), changed);
 	/* Capture the independent SRAM and memory selectors even on a
 	 * Vth mismatch, before the isolated kernel restarts.
 	 */
@@ -815,7 +820,7 @@ static int mif_live_vth(bool high)
 		    trial.completed != 1 || vth_down != vth_up + 1 ||
 		    regulator_get_voltage(live_buck) != trial.uv)
 			return -EIO;
-		pr_notice("hero_mif: Vth command accepted, threshold unconfirmed on RAM trial\n");
+		mif_trace("hero_mif: Vth command accepted, threshold unconfirmed on RAM trial\n");
 		vth_unconfirmed++;
 	}
 	vth_no_echo = actual != value;
@@ -911,8 +916,8 @@ static int hardware_switch(void *arg)
 		}
 		mif_dvs_active = true;
 	}
-	pr_notice("hero_mif: start %u -> %u kHz via %u kHz\n",
-		  data.old_freq, data.new_freq, data.switch_freq);
+	mif_trace("hero_mif: start %u -> %u kHz via %u kHz\n",
+		 data.old_freq, data.new_freq, data.switch_freq);
 	mif_live = true;
 	ret = replay_devfreq(&data);
 	mif_live = false;
@@ -945,8 +950,8 @@ static int hardware_switch(void *arg)
 	}
 	live_level = to;
 	live_switches++;
-	pr_notice("hero_mif: verified %u kHz via %s at %lu Hz\n",
-		  mif_levels[to], gate_acquired ? "BUS3" : "MIF_PLL", mif_source_hz(to));
+	mif_trace("hero_mif: verified %u kHz via %s at %lu Hz\n",
+		 mif_levels[to], gate_acquired ? "BUS3" : "MIF_PLL", mif_source_hz(to));
 	return 0;
 fail:
 	/* No further register changes on an unknown timing bank. The RAM

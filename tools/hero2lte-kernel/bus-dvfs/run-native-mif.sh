@@ -26,6 +26,9 @@ cleanup() {
 }
 insmod ./hero_bus.ko inspect_only=1 mif_pll_trial=1 mif_ubuntu_trial=1
 trap cleanup EXIT
+if [ -w "$params/mif_verbose" ]; then
+	echo 1 > "$params/mif_verbose"
+fi
 insmod ./s2mps16_meter.ko initialize_empty_mux=1
 echo 528000000 > "$dev/min_freq"
 test "$(cat "$dev/cur_freq")" = 528000000

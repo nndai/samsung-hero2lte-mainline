@@ -413,6 +413,8 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                        f'insmod /run/test-module.ko {loadargs} && /bin/echo MIF_MODULE_READY\n')
             port.write(install.encode())
             record(8, b"\nMIF_MODULE_READY\n")
+        port.write(b'p=/sys/module/hero_bus/parameters/mif_verbose; '
+                   b'if [ -w "$p" ]; then echo 1 > "$p"; fi\n')
         if command:
             port.write((command + "; /bin/echo MIF_CMD_END\n").encode())
             print(record(10, b"\nMIF_CMD_END\n").decode(errors="replace"))

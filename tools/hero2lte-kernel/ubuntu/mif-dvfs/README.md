@@ -38,7 +38,7 @@ Log files are `stability/mif-release-power-before.jsonl`,
 `stability/mif-release-power-rails.jsonl`. The ADC module was unloaded
 and Slate mode restored to off at the end.
 
-The first production boot logged about 2000 MIF steps within a few
-minutes under ordinary schedutil policy. Steps include intermediate
-levels. Keep watching clock churn and boot stability in 24/7 use.
+Production keeps successful MIF transitions out of the kernel journal.
+Hardware faults and timing failures still log. Diagnostic tools can
+enable transition logs using the `mif_verbose` module parameter.
 The previous 10-minute write test used controlled CPU requests.

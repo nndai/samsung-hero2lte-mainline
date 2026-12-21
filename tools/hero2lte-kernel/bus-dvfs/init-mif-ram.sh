@@ -19,7 +19,7 @@ for log in /sys/fs/pstore/console-ramoops-*; do
 	/bin/busybox grep -aE 'hero_mif:|hero_bus:|hero-int:' "$log" >> /run/previous-mif.log
 done
 
-/bin/busybox insmod /probe/hero_bus.ko inspect_only=1
+/bin/busybox insmod /probe/hero_bus.ko inspect_only=1 mif_verbose=1
 /bin/busybox insmod /probe/s2mps16_meter.ko initialize_empty_mux=1
 
 g=/sys/kernel/config/usb_gadget/mif-ram
