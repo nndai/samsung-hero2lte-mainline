@@ -143,6 +143,15 @@ def verify_capture(data, profile, require_ufs):
     if stops != (['MIF_LOWER_ONLY_END=1352'] if profile in STOP_LOW else []):
         raise RuntimeError('wrong Vth boundary stop marker')
     reads = [line for line in lines if line.startswith('MIF_UFS_READ_OK ')]
+    writes = [line.split() for line in lines if line.startswith('MIF_UFS_RW_OK ')]
+    if writes or 'MIF_UFS_RW_TEST=PASS' in lines:
+        stages = ['baseline'] + [str(rate) for rate in rates[1:]]
+        if (profile != 'auto-pll' or reads or len(writes) != len(stages) or
+                lines.count('MIF_UFS_RW_TEST=PASS') != 1 or
+                any(len(row) != 3 or row[1] != stage or row[2] != writes[0][2] or
+                    not re.fullmatch('[0-9a-f]{64}', row[2])
+                    for row, stage in zip(writes, stages))):
+            raise RuntimeError('invalid writable UFS integrity trace')
     if require_ufs or reads or 'MIF_UFS_RO_TEST=PASS' in lines:
         expected = [f'MIF_UFS_READ_OK {rate if i else "baseline"} {part}'
                     for i, rate in enumerate(rates) for part in ('sda14', 'sda18')]
@@ -170,7 +179,7 @@ def verify_capture(data, profile, require_ufs):
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
                  f'complete={int(complete)} error=0')
         floor = INT_MIN[rate]
-        if profile == 'auto-pll' and reads:
+        if profile == 'auto-pll' and (reads or writes):
             floor = max(floor, 255000)
         if phase[0] != f'MIF_SOURCE {state} int_khz={floor if i else 0}':
             raise RuntimeError(f'wrong MIF state or INT request at phase {i}')
@@ -404,6 +413,8 @@ def report(data, profile, require_ufs):
         missed = data.count(b'hero_mif: Vth requested=04 readback=00')
         print(f'Vth up commands without matching readback: {missed}')
     rows = [s.split() for s in data.splitlines() if s.startswith(b'MIF_BOARD ')]
+    if b'MIF_UFS_RW_TEST=PASS' in data and not rows:
+        raise RuntimeError('missing native whole-device power measurement')
     if rows:
         phases = (b'fixed-before', b'auto', b'fixed-after')
         if len(rows) != 36 or [row[1] for row in rows] != [p for p in phases for _ in range(12)]:

@@ -4,7 +4,8 @@ set -eu
 
 param=/sys/module/hero_bus/parameters
 watchdog=/sys/class/watchdog/watchdog0
-ram=/probe/ram-bandwidth
+probe=${MIF_PROBE_DIR:-/probe}
+ram=$probe/ram-bandwidth
 rails=/sys/bus/i2c/devices/2-0066/rails
 a53=/sys/devices/system/cpu/cpufreq/policy0
 m1=/sys/devices/system/cpu/cpufreq/policy4
@@ -42,11 +43,16 @@ case "$samples" in
 	*) echo "Use 4, 8 or 12 samples per phase"; exit 2 ;;
 esac
 ufs=0
+native_ubuntu=0
 dt=/sys/firmware/devicetree/base
 if [ -e "$dt/samsung,hero2lte-mif-ufs-ro-test" ]; then
 	case "$profile" in upper|auto|auto-pll) ;; *) exit 1 ;; esac
 	test ! -e "$dt/samsung,hero2lte-mif-ram-test"
 	ufs=1
+elif [ -e "$dt/samsung,hero2lte-mif-pmic-test" ]; then
+	test "$profile" = auto-pll
+	test "$(cat "$param/mif_ubuntu_trial")" = Y
+	native_ubuntu=1
 else
 	test -e "$dt/samsung,hero2lte-mif-ram-test"
 fi
@@ -54,6 +60,20 @@ test "${3:-0}" != 1 || test "$ufs" = 1
 ubuntu_overlay=0
 case "$(awk '$2 == "/" {print $3; exit}' /proc/mounts)" in
 	rootfs|ramfs|tmpfs) ;;
+	ext4)
+		test "$native_ubuntu" = 1
+		test "$(cat /etc/ss7e-lvm-root)" = ss7e-ufs-ubuntu-v1
+		root=$(findmnt -n -o SOURCE /)
+		dm=$(basename "$(readlink -f "$root")")
+		test "$(cat "/sys/class/block/$dm/dm/name")" = ss7e--ufs-ubuntu
+		for part in sda14 sda18; do
+			test -e "/sys/class/block/$dm/slaves/$part"
+			case "$(readlink -f "/sys/class/block/$part")" in
+				*/155a0000.ufs/*/block/sda/"$part") ;;
+				*) exit 1 ;;
+			esac
+		done
+		;;
 	overlay)
 		test "$ufs" = 1
 		test "$profile" = auto-pll
@@ -76,10 +96,14 @@ if [ "$ufs" -eq 1 ]; then
 			*) echo "Unexpected UFS partition $part"; exit 1 ;;
 		esac
 	done
-else
+elif [ "$native_ubuntu" = 0 ]; then
 	test ! -e /sys/block/sda
 fi
-test ! -e /sys/block/mmcblk0
+if [ "$native_ubuntu" = 1 ]; then
+	! grep -q '^/dev/mmc' /proc/mounts
+else
+	test ! -e /sys/block/mmcblk0
+fi
 case "$profile" in
 	vth-pll|auto-pll)
 		test "$ufs" = "${3:-0}"
@@ -89,7 +113,7 @@ case "$profile" in
 	*) test ! -e "$param/mif_pll_trial" || test "$(cat "$param/mif_pll_trial")" = N ;;
 esac
 int_expected=400000000
-if [ "$ubuntu_overlay" = 1 ]; then
+if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then
 	int_expected=528000000
 	test "$(cat /sys/class/devfreq/hero-int/min_freq)" = "$int_expected"
 fi
@@ -110,7 +134,8 @@ case "$profile" in
 		esac
 		;;
 esac
-if [ "$ubuntu_overlay" = 1 ] && [ ! -w /sys/class/power_supply/battery/batt_slate_mode ]; then
+if { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; } &&
+   [ ! -w /sys/class/power_supply/battery/batt_slate_mode ]; then
 	echo 'Slate mode is read-only on this kernel. No valid battery-only comparison.'
 	exit 1
 fi
@@ -150,7 +175,15 @@ report_error() {
 		echo 0 > /sys/class/power_supply/battery/batt_slate_mode || :
 	fi
 	dmesg | grep -E 'hero_mif:|hero_bus:|hero-int:' | tail -20 || :
-	restore_limit
+	if [ "$native_ubuntu" = 1 ] &&
+	   ! grep -q '^khz=1794000 .* error=0$' "$param/mif_trial"; then
+		# Any previous write used a dedicated file. Reboot if the
+		# clock cannot be restored within this test's watchdog window.
+		restore_limit || sync
+	else
+		restore_limit
+	fi
+	if [ -n "${scratch:-}" ]; then rm -f -- "$scratch"; fi
 }
 trap report_error EXIT
 echo "$little_max" > "$a53/scaling_max_freq"
@@ -195,7 +228,7 @@ board_power() {
 		test "$(cat "$a53/scaling_cur_freq")" = 442000
 		test "$(cat "$m1/scaling_cur_freq")" = 728000
 		test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = "$int_expected"
-		test ! -d /sys/class/net/wlp1s0
+		if [ "$ubuntu_overlay" = 1 ]; then test ! -d /sys/class/net/wlp1s0; fi
 		printf 'MIF_BOARD %s %s %s %s\n' "$1" "$voltage" "$current" "$temperature"
 		sleep 2
 	done
@@ -215,7 +248,7 @@ fi
 mkfifo /run/mif-retention-in /run/mif-retention-out
 exec 7<>/run/mif-retention-in
 exec 8<>/run/mif-retention-out
-/probe/ram-retention <&7 >&8 9>&- &
+"$probe/ram-retention" <&7 >&8 9>&- &
 retention_pid=$!
 retention_ok() {
 	# The watchdog remains active if the reader cannot finish.
@@ -248,6 +281,15 @@ ufs_check() {
 		printf 'MIF_UFS_READ_OK %s %s\n' "$stage" "$part"
 	done
 	rm -f /run/mif-ufs-sample
+}
+
+native_check() {
+	kick
+	dd if="$seed" of="$scratch" bs=1M count=4 conv=fdatasync,notrunc status=none
+	dd if="$scratch" of="$readback" bs=1M count=4 iflag=direct status=none
+	test "$(wc -c < "$readback")" = 4194304
+	cmp "$seed" "$readback"
+	printf 'MIF_UFS_RW_OK %s %s\n' "$1" "$digest"
 }
 
 read_phase() {
@@ -291,6 +333,7 @@ check_phase() {
 	printf 'c\n' >&7
 	retention_ok
 	if [ "$ufs" -eq 1 ]; then ufs_check "$mhz"; fi
+	if [ "$native_ubuntu" = 1 ]; then native_check "$mhz"; fi
 	read_phase "khz=${mhz}000 switches=$count armed=1 complete=$complete error=0"
 }
 
@@ -308,7 +351,16 @@ auto_phase() {
 }
 
 if [ "$ufs" -eq 1 ]; then ufs_check baseline; fi
-if [ "$ubuntu_overlay" = 1 ]; then board_power fixed-before; fi
+if [ "$native_ubuntu" = 1 ]; then
+	scratch=$(mktemp /var/tmp/ss7e-mif.XXXXXXXX)
+	seed=$(mktemp /run/ss7e-mif-seed.XXXXXXXX)
+	readback=$(mktemp /run/ss7e-mif-read.XXXXXXXX)
+	dd if=/dev/urandom of="$seed" bs=1M count=4 status=none
+	digest="$(sha256sum "$seed")"
+	digest=${digest%% *}
+	native_check baseline
+fi
+if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then board_power fixed-before; fi
 read_phase 'khz=1794000 switches=0 armed=0 complete=0 error=0'
 count=0
 if [ "$profile" != auto ]; then
@@ -356,7 +408,7 @@ if [ "$automatic" = 1 ]; then
 	# handoffs that must leave RAM at 1716 without a redundant switch.
 	count=$((count+depth))
 	auto_phase 442000 728000 "$idle" "$count" 0
-	if [ "$ubuntu_overlay" = 1 ]; then board_power auto; fi
+	if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then board_power auto; fi
 	echo 1586000 > "$a53/scaling_setspeed"
 	count=$((count+depth-1))
 	auto_phase 1586000 728000 1716 "$count" 0
@@ -372,7 +424,7 @@ if [ "$automatic" = 1 ]; then
 	auto_phase 442000 728000 "$idle" "$count" 0
 	echo 0 > "$param/mif_auto"
 	auto_phase 442000 728000 1794 "$((count+depth))" 1
-	if [ "$ubuntu_overlay" = 1 ]; then board_power fixed-after; fi
+	if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then board_power fixed-after; fi
 fi
 printf 'q\n' >&7
 wait "$retention_pid"
@@ -389,5 +441,13 @@ else
 fi
 trap - EXIT
 if [ "$ufs" -eq 1 ]; then echo 'MIF_UFS_RO_TEST=PASS'; fi
+if [ "$native_ubuntu" = 1 ]; then
+	rm -f -- "$scratch" "$seed" "$readback" /run/mif-retention-in /run/mif-retention-out
+	printf V >&9
+	exec 9>&-
+	echo 'MIF_UFS_RW_TEST=PASS'
+	echo 'MIF_RAM_TEST=PASS'
+	exit 0
+fi
 echo 'MIF_RAM_TEST=PASS'
 /probe/reboot-recovery

@@ -10,6 +10,8 @@
  * published by the Free Software Foundation.
  */
 #include <linux/battery/sec_battery.h>
+#include <linux/of.h>
+#include <linux/sysfs.h>
 
 #ifdef CONFIG_CCIC_NOTIFIER
 #include <linux/ccic/ccic_notifier.h>
@@ -8057,6 +8059,14 @@ static int sec_battery_probe(struct platform_device *pdev)
 		dev_err(battery->dev,
 			"%s : Failed to create_attrs\n", __func__);
 		goto err_req_irq;
+	}
+
+	if (of_machine_is_compatible("samsung,hero2lte") &&
+	    of_property_read_bool(of_root, "samsung,hero2lte-mif-pmic-test")) {
+		ret = sysfs_chmod_file(&battery->psy_bat->dev.kobj,
+				     &sec_battery_attrs[BATT_SLATE_MODE].attr, 0644);
+		if (ret)
+			dev_warn(battery->dev, "could not expose Slate mode for MIF measurements: %d\n", ret);
 	}
 
 	value.intval = POWER_SUPPLY_TYPE_MAINS;

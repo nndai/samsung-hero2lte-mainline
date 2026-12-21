@@ -64,6 +64,9 @@ static bool auto_active, auto_full;
 static bool mif_pll_trial;
 module_param(mif_pll_trial, bool, 0400);
 MODULE_PARM_DESC(mif_pll_trial, "Samsung Vth command qualification on storage-free 845-1794 MHz boots");
+static bool mif_ubuntu_trial;
+module_param(mif_ubuntu_trial, bool, 0400);
+MODULE_PARM_DESC(mif_ubuntu_trial, "Explicit native Ubuntu UFS qualification, never enable at boot");
 
 static unsigned int manual_steps;
 static struct drampara_config_t auto_training;
@@ -981,6 +984,18 @@ static int mif_check_profile(void)
 {
 	bool ufs_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test");
 	bool ram_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test");
+
+	if (mif_ubuntu_trial) {
+		if (!inspect_only || !mif_pll_trial || ufs_trial || ram_trial ||
+		    !of_machine_is_compatible("samsung,hero2lte") ||
+		    !of_property_read_bool(of_root, "samsung,hero2lte-mif-pmic-test") ||
+		    !IS_BUILTIN(CONFIG_SCSI_UFSHCD) ||
+		    !IS_BUILTIN(CONFIG_SCSI_UFS_READ_ONLY) ||
+		    !IS_BUILTIN(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) ||
+		    !IS_BUILTIN(CONFIG_S3C2410_WATCHDOG))
+			return -EPERM;
+		return 0;
+	}
 
 	if (ufs_trial == ram_trial || !inspect_only || !IS_BUILTIN(CONFIG_WATCHDOG_NOWAYOUT) ||
 	    IS_ENABLED(CONFIG_MMC) || IS_ENABLED(CONFIG_USB_STORAGE) ||
