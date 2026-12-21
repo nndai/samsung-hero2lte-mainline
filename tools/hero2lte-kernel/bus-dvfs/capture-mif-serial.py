@@ -54,6 +54,10 @@ STOP_LOW = ('low-pll', 'bus3-entry', 'lower')
 PLL_TRIAL = ('vth-pll', 'auto-pll')
 # This handset's ASV v8 BUCK1 selectors, independently of the ADC log.
 PLL_VSEL = dict(zip(PLL, (100, 100, 96, 90, 77, 71, 68)))
+
+
+def console_bytes(data):
+    return data.replace(b'\r', b'').replace(b'\x1b[?2004h', b'').replace(b'\x1b[?2004l', b'')
 PROFILES = {
     'auto': tuple(row[2] for row in AUTO['auto']),
     'auto-full': SWEEP + tuple(row[2] for row in AUTO['auto-full'][1:]),
@@ -128,7 +132,7 @@ def verify_ufs_hashes(lines, rates):
 def verify_capture(data, profile, require_ufs):
     """Reject missing, repeated or reordered physical observations."""
     rates = PROFILES[profile]
-    lines = data.replace(b'\r', b'').decode(errors='replace').splitlines()
+    lines = console_bytes(data).decode(errors='replace').splitlines()
     if lines.count('MIF_RAM_TEST=PASS') != 1 or 'MIF_RAM_TEST=FAIL' in lines:
         raise RuntimeError('RAM test failed, see saved log')
     if lines.count('MIF_RETENTION_OK') != len(rates):
@@ -290,7 +294,7 @@ def connect(timeout, path):
 
 
 def capture(log, probe_only, path, repair_taskset, command, meter, controller,
-            profile, require_ufs, previous=False):
+            profile, require_ufs, previous=False, packaged=False):
     import serial
 
     with connect(35, path) as port, log.open('xb') as output:
@@ -303,14 +307,14 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                     output.write(pending)
                     output.flush()
                     received.extend(pending)
-                    clean = received.replace(b'\r', b'')
+                    clean = console_bytes(received)
                     if marker in clean or b"\nMIF_RAM_TEST=FAIL\n" in clean:
-                        return received
+                        return clean
             raise RuntimeError('console timed out, see saved log')
 
         for _ in range(3):
             try:
-                port.write(b"\n/bin/echo MIF_USB_OK\n")
+                port.write(b"\x03\n/bin/echo MIF_USB_OK\n")
                 record(3, b"\nMIF_USB_OK\n")
                 break
             except (serial.SerialTimeoutException, RuntimeError):
@@ -343,7 +347,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         args = 'inspect_only=1'
         cycle = '/probe/mif-cycle.sh'
         if profile in PLL_TRIAL:
-            if not controller or command or probe_only or repair_taskset:
+            if (not controller and not packaged) or command or probe_only or repair_taskset:
                 raise ValueError('PLL trials require --controller and a fresh isolated RAM boot')
             port.write(b'cat /proc/sys/kernel/hostname /sys/module/hero_bus/parameters/mif_trial; '
                        b'if [ -r /probe/ufs-ubuntu-overlay ]; then cat /probe/ufs-ubuntu-overlay; fi; '
@@ -354,8 +358,12 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                     b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in pre):
                 raise RuntimeError('isolated fresh RAM boot required')
             args += ' mif_pll_trial=1'
-            cycle = '/run/mif-pll-cycle.sh'
-            upload(Path(__file__).with_name('mif-cycle.sh'), cycle)
+            if packaged:
+                port.write(b'rmmod hero_bus && insmod /probe/hero_bus.ko inspect_only=1 mif_pll_trial=1 && /bin/echo MIF_MODULE_READY\n')
+                record(8, b'\nMIF_MODULE_READY\n')
+            else:
+                cycle = '/run/mif-pll-cycle.sh'
+                upload(Path(__file__).with_name('mif-cycle.sh'), cycle)
         for module, target, loadargs in (
             (controller, 'hero_bus', args),
             (meter, 's2mps16_meter', ''),
@@ -419,9 +427,14 @@ if __name__ == '__main__':
     parser.add_argument('--command', help='run one diagnostic command on the isolated test shell')
     parser.add_argument('--meter', type=Path, help='install verified meter into RAM before the test')
     parser.add_argument('--controller', type=Path, help='install a verified replacement hero_bus into RAM')
+    parser.add_argument('--packaged-controller', action='store_true',
+                        help='load the controller and test from the verified BOOT package')
     parser.add_argument('--profile', choices=PROFILES, default='adjacent')
     parser.add_argument('--require-ufs', action='store_true', help='check the read-only UFS trial')
     options = parser.parse_args()
+    if options.packaged_controller and (options.profile not in PLL_TRIAL or options.controller
+                                        or options.previous or options.verify_log):
+        parser.error('--packaged-controller requires a live PLL trial without --controller')
     if options.previous:
         if (options.command or options.repair_taskset or options.controller or options.meter
                 or options.require_ufs or options.probe_only):
@@ -436,4 +449,4 @@ if __name__ == '__main__':
     else:
         capture(options.log, options.probe_only, options.port, options.repair_taskset,
                 options.command, options.meter, options.controller, options.profile,
-                options.require_ufs, options.previous)
+                options.require_ufs, options.previous, options.packaged_controller)

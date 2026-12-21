@@ -397,3 +397,23 @@ Both subsequent descents recorded an explicit down write. This confirms
 the functional RAM round trip with the donor command semantics only.
 The physical Vth, long-term stability, mounted UFS, Ubuntu workloads
 and whole-device power remain unverified. Keep this mode opt-in.
+
+### Seven-level qualification with read-only UFS
+
+Commit `2f624a30f` retains the Samsung UFS INT floor of 255 MHz and
+enables the seven-level trial only under the existing read-only UFS
+device tree and build configuration. Both partition write windows are
+disabled. UFS reads use direct I/O into RAM while the filesystem stays
+unmounted. At each phase, three 4 MiB samples per partition cover the
+start, midpoint and end of SYSTEM and USERDATA.
+
+The machine passed all 36 transitions and all 20 RAM retention checks.
+The 114 follow-up reads matched the six baseline SHA-256 samples. The
+sample test covers 24 MiB of on-disk locations across the two partitions.
+The full capture is `stability/mif-dvs-ufs-seven-auto.log`. Offline
+verification checks the offsets, phase sequence and digests against
+that run's first reads. Three Vth up commands still read back zero.
+
+The two automatic idle phases at 845 MHz measured 118.94 and 121.78 mW
+on BUCK1. Baseline and restored 1794 MHz measured 424.56 and 426.37 mW
+on the same rail.

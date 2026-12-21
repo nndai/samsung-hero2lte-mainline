@@ -33,6 +33,11 @@ boot_ubuntu_overlay() {
 	printf '%s\n' ss7e-ubuntu-overlay > /newroot/probe/ufs-ubuntu-overlay || return 1
 	test -r /newroot/etc/systemd/system/ss7e-usb-console.service || return 1
 	mkdir -p /newroot/etc/systemd/system/multi-user.target.wants || return 1
+	# ss7e-wifi-pcie opens and tries to disable the same nowayout watchdog.
+	# Keep the board offline and reserve the watchdog for the MIF test.
+	for unit in ss7e-wifi-pcie ss7e-wifi ss7e-wifi-recovery; do
+		ln -sf /dev/null "/newroot/etc/systemd/system/$unit.service" || return 1
+	done
 	ln -sf ../ss7e-usb-console.service /newroot/etc/systemd/system/multi-user.target.wants/ss7e-usb-console.service || return 1
 	for fs in dev proc sys run; do
 		mount --move "/$fs" "/newroot/$fs" || exec /probe/reboot-recovery
