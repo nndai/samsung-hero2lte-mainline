@@ -12,9 +12,10 @@ VSEL = dict(zip(LEVELS, (100, 100, 96, 90, 77, 71, 68, 60, 60, 48)))
 BUS = {676: 1352000000, 546: 1092000000, 421: 841750000}
 
 
-def fixture(full):
+def fixture(full, floor=421):
     rows = []
-    rates = LEVELS + LEVELS[-2:2:-1]
+    descent = LEVELS[:LEVELS.index(floor) + 1]
+    rates = descent + descent[-2:2:-1]
     if full:
         rates += (1539, 1716, 1794, 421, 1716, 1716, 1716, 1794, 421, 1794)
     for i, mhz in enumerate(rates):
@@ -31,6 +32,8 @@ def fixture(full):
         rows.append(f'MIF_SOURCE {state} int_khz={floor * 1000 if i else 0}')
         bus = int(mhz in BUS)
         rows.append(f'top_bus_sel={bus * 3} bus3_pll_hz={BUS.get(mhz, 1872000000)}')
+        if mhz == 676:
+            rows.append('con0=a09c0320 lock=450 expected_lock=450 pms_flags_match=1')
         for ch in range(4):
             source = 'bus' if bus else 'mif-pll'
             rows.append(f'channel={ch} source={source} select={bus} status={bus + 1} '
@@ -52,6 +55,22 @@ def fixture(full):
 
 
 class MifCapture(unittest.TestCase):
+    def test_isolate_first_bus3_handoff(self):
+        pll = fixture(False, 845)
+        bus = fixture(False, 676)
+        for data, profile, count, minimum in (
+                (pll, 'low-pll', 10, 845), (bus, 'bus3-entry', 12, 676)):
+            rates = [rate for rate, _ in verify(data, profile, False)]
+            self.assertEqual((len(rates), min(rates), rates[-1]), (count, minimum, 1352))
+            with self.assertRaises(RuntimeError):
+                verify(data.replace(b'END=1352', b'END=1539'), profile, False)
+        with self.assertRaises(RuntimeError):
+            verify(pll, 'bus3-entry', False)
+        for before, after in ((b'a09c0320', b'a09c0300'), (b'lock=450', b'lock=600'),
+                              (b'pms_flags_match=1', b'pms_flags_match=0')):
+            with self.assertRaises(RuntimeError):
+                verify(bus.replace(before, after, 1), 'bus3-entry', False)
+
     def test_initial_unused_bus_parent(self):
         data = fixture(False)
         boot = data.replace(b'top_bus_sel=0', b'top_bus_sel=2', 1)

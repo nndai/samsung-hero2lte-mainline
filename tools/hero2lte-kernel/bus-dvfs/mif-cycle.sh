@@ -11,8 +11,10 @@ m1=/sys/devices/system/cpu/cpufreq/policy4
 samples=${1:-8}
 profile=${2:-adjacent}
 automatic=0
+stop_low=0
 case "$profile" in
 	auto|auto-full) automatic=1 ;;
+	low-pll|bus3-entry|lower) stop_low=1 ;;
 esac
 case "$profile" in
 	auto) levels=''; little_max=1586000; big_max=2080000 ;;
@@ -21,11 +23,17 @@ case "$profile" in
 	boundary) levels='1352 1539'; little_max=1170000; big_max=1456000 ;;
 	pll) levels='1716 1539 1352 1144 1014 845 1014 1144 1352 1539 1716'
 	     little_max=1170000; big_max=1456000 ;;
-	lower|bus3|auto-full)
-		levels='1716 1539 1352 1144 1014 845 676 546 421 546 676 845 1014 1144 1352'
-		if [ "$profile" != lower ]; then levels="$levels 1539 1716"; fi
+	low-pll|bus3-entry|lower|bus3|auto-full)
+		levels='1716 1539 1352 1144 1014 845'
+		case "$profile" in
+			low-pll) ;;
+			bus3-entry) levels="$levels 676 845" ;;
+			*) levels="$levels 676 546 421 546 676 845" ;;
+		esac
+		levels="$levels 1014 1144 1352"
+		if [ "$stop_low" = 0 ]; then levels="$levels 1539 1716"; fi
 		little_max=442000; big_max=728000 ;;
-	*) echo "Use adjacent, upper, auto, boundary, pll, lower, bus3 or auto-full"; exit 2 ;;
+	*) echo "Use adjacent, upper, auto, boundary, pll, low-pll, bus3-entry, lower, bus3 or auto-full"; exit 2 ;;
 esac
 
 case "$samples" in
@@ -165,6 +173,9 @@ read_phase() {
 	grep -Fxq "$active" "$param/mif_trial"
 	echo "MIF_SOURCE $active int_khz=$(cat "$param/mif_int_floor_khz")"
 	cat "$param/mif_clock_sources"
+	if [ "$ufs" = 0 ] && [ -r "$param/mif_bus3_state" ]; then
+		cat "$param/mif_bus3_state"
+	fi
 	cat "$param/mif_pmic_state"
 	sleep 2
 	i=0
@@ -214,7 +225,7 @@ if [ "$ufs" -eq 1 ]; then ufs_check baseline; fi
 read_phase 'khz=1794000 switches=0 armed=0 complete=0 error=0'
 count=0
 if [ "$profile" != auto ]; then
-	if [ "$profile" != lower ]; then levels="$levels 1794"; fi
+	if [ "$stop_low" = 0 ]; then levels="$levels 1794"; fi
 	for mhz in $levels; do
 		kick
 		echo "$mhz" > "$param/mif_trial"
@@ -270,7 +281,7 @@ fi
 printf 'q\n' >&7
 wait "$retention_pid"
 retention_pid=
-if [ "$profile" = lower ]; then
+if [ "$stop_low" = 1 ]; then
 	# Stop on the low side of the unresolved Vth boundary. Keep the
 	# CPU limits and watchdog in force until firmware takes over.
 	echo 'MIF_LOWER_ONLY_END=1352'

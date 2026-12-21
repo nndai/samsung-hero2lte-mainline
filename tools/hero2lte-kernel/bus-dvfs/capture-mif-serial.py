@@ -40,6 +40,7 @@ AUTO = {
     ),
 }
 SWEEP = ALL + ALL[-2::-1]
+STOP_LOW = ('low-pll', 'bus3-entry', 'lower')
 PROFILES = {
     'auto': tuple(row[2] for row in AUTO['auto']),
     'auto-full': SWEEP + tuple(row[2] for row in AUTO['auto-full'][1:]),
@@ -47,6 +48,8 @@ PROFILES = {
     'boundary': (1794, 1352, 1539, 1794),
     'upper': (1794, 1716, 1539, 1716, 1794),
     'pll': PLL + PLL[-2::-1],
+    'low-pll': PLL + PLL[-2:2:-1],
+    'bus3-entry': PLL + (676,) + PLL[-1:2:-1],
     'lower': SWEEP[:-3],
     'bus3': SWEEP,
 }
@@ -93,7 +96,8 @@ def verify_capture(data, profile, require_ufs):
         raise RuntimeError('incomplete RAM retention checks')
     if profile in AUTO:
         check_automatic(lines, AUTO[profile])
-    if lines.count('MIF_LOWER_ONLY_END=1352') != int(profile == 'lower'):
+    stops = [s for s in lines if s.startswith('MIF_LOWER_ONLY_END=')]
+    if stops != (['MIF_LOWER_ONLY_END=1352'] if profile in STOP_LOW else []):
         raise RuntimeError('wrong Vth boundary stop marker')
     reads = [line for line in lines if line.startswith('MIF_UFS_READ_OK ')]
     if require_ufs or reads or 'MIF_UFS_RO_TEST=PASS' in lines:
@@ -114,7 +118,7 @@ def verify_capture(data, profile, require_ufs):
     for i, (start, end, rate) in enumerate(zip(starts, starts[1:] + [len(lines)], rates)):
         phase = lines[start:end]
         switches = AUTO[profile][i - auto_start][3] if i >= auto_start else i
-        complete = (i == len(rates) - 1 and profile != 'lower' or
+        complete = (i == len(rates) - 1 and profile not in STOP_LOW or
                     profile == 'auto-full' and i == auto_start)
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
                  f'complete={int(complete)} error=0')
@@ -128,6 +132,15 @@ def verify_capture(data, profile, require_ufs):
         boot_parent = i == 0 and observed == ['top_bus_sel=2 bus3_pll_hz=1872000000']
         if observed != [top] and not boot_parent:
             raise RuntimeError(f'wrong BUS3 frequency or TOP mux at phase {i}')
+        if profile == 'bus3-entry' and bus:
+            con = [s for s in phase if s.startswith('con0=')]
+            if len(con) != 1 or not re.fullmatch(
+                    r'con0=[0-9a-f]{8} lock=450 expected_lock=450 pms_flags_match=1', con[0]):
+                raise RuntimeError('missing PLL14170 control or lock verification')
+            raw = int(con[0][5:13], 16)
+            # Enabled and locked at 26 MHz * 156 / 3 with donor control bits.
+            if raw & 0xa7ff3f27 != 0xa09c0320:
+                raise RuntimeError('wrong BUS3 PMS at 676 MHz')
         channels = [s for s in phase if s.startswith('channel=')]
         if len(channels) != 4:
             raise RuntimeError(f'missing channel at phase {i}')
