@@ -14,8 +14,11 @@
 	samsung,hero2lte-unused-rails-off;
 
 	poweroff {
-		compatible = "syscon-poweroff";
+		compatible = "samsung,hero2lte-syscon-poweroff";
 		regmap = <&pmu_system_controller>;
+		samsung,power-key-pinctrl = <&pinctrl_alive>;
+		clocks = <&cmu_ccore CLK_GOUT_CCORE_PCLK_GPIO_APBIF_ALIVE>;
+		clock-names = "power-key";
 		/* Samsung 4.4 sec_power_off() clears PS_HOLD bit 8. */
 		offset = <0x330c>;
 		mask = <0x100>;
