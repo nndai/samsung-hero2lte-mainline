@@ -613,11 +613,88 @@ static int mif_live_voltage(u32 uv)
 	return ret;
 }
 
+/*
+ * Samsung 57af758d drivers/regulator/s2mps16.c, BUCK1 branch of
+ * s2m_set_ldo_dvs_control(). The 4.4 hero board sets buck_dvs_on
+ * during probe. Limit the port to a storage-free MIF trial and keep
+ * the initial LDO9 setting for the return to the boot clock.
+ */
+#define MIF_DVS_MASK	GENMASK(7, 3)
+
+static struct mif_mem_state boot_mem;
+static bool mif_dvs_active;
+
+static int mif_check_mem_supply(void)
+{
+	struct regulator *mem;
+	u32 reg, mask, id, selmif;
+	int ret, uv;
+
+	if (IS_ENABLED(CONFIG_SCSI_UFSHCD) || asv.error || asv.version != 8)
+		return -EPERM;
+	mem = regulator_get_optional(NULL, "vdd_buck7");
+	if (IS_ERR(mem))
+		return PTR_ERR(mem);
+	ret = regulator_get_hardware_vsel_register(mem, &reg, &mask);
+	if (!ret && (regulator_get_regmap(mem) != live_pmic ||
+		     reg != S2MPS16_REG_B7CTRL2 || mask != 0xff))
+		ret = -ENODEV;
+	uv = ret ?: regulator_get_voltage(mem);
+	regulator_put(mem);
+	if (uv < 900000 || uv > 1300000)
+		return uv < 0 ? uv : -ERANGE;
+	ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_ID, &id);
+	if (!ret)
+		ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_SELMIF, &selmif);
+	if (!ret)
+		ret = mif_mem_read(live_pmic, &boot_mem);
+	if (ret)
+		return ret;
+	if (id != 0x02 || selmif != 0xff ||
+	    uv != S2MPS16_BUCK_MIN1 + boot_mem.vsel * S2MPS16_BUCK_STEP1)
+		return -EILSEQ;
+	return 0;
+}
+
+static int mif_set_ldo_dvs_control(u32 value)
+{
+	u32 raw, expected = (boot_mem.dvs & ~MIF_DVS_MASK) | (value & MIF_DVS_MASK);
+	int ret;
+
+	ret = regmap_update_bits(live_pmic, S2MPS16_REG_LDO9_DVS, MIF_DVS_MASK, value);
+	if (!ret)
+		ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_LDO9_DVS, &raw);
+	if (ret)
+		return ret;
+	pr_notice("hero_mif: LDO9 DVS boot=%02x requested=%02x readback=%02x\n",
+		  boot_mem.dvs, expected, raw);
+	return raw == expected ? 0 : -EIO;
+}
+
+static int mif_check_mem_state(bool trace)
+{
+	struct mif_mem_state mem;
+	int ret = mif_mem_read(live_pmic, &mem);
+
+	if (ret)
+		return ret;
+	if (mem.vsel != boot_mem.vsel ||
+	    mem.dvs != ((boot_mem.dvs & ~MIF_DVS_MASK) | asv.mif_dvs))
+		ret = -EILSEQ;
+	if (ret || trace)
+		pr_notice("hero_mif: BUCK7=%02x LDO9=%02x DVS=%02x ASV=%02x result=%d\n",
+			  mem.vsel, mem.ldo, mem.dvs, asv.mif_dvs, ret);
+	return ret;
+}
+
 static int mif_live_vth(bool high)
 {
 	unsigned int actual = 0, value = high ? 0x04 : 0;
 	bool changed;
-	int ret, i;
+	int ret, i, rails;
+
+	if (!mif_dvs_active)
+		return -EPROTO;
 
 	/* Samsung s2m_set_vth() -> sec_reg_update(), non-APM path.
 	 * VTH_OFFSET is volatile on this PMIC. Skip an unchanged write.
@@ -643,7 +720,11 @@ static int mif_live_vth(bool high)
 	else
 		pr_notice("hero_mif: Vth requested=%02x readback=%02x checks=%d changed=%u\n",
 			  value, actual, min(i + 1, 6), changed);
-	return ret ?: (actual == value ? 0 : -EIO);
+	/* Capture the independent SRAM and memory selectors even on a
+	 * Vth mismatch, before the isolated kernel restarts.
+	 */
+	rails = mif_check_mem_state(true);
+	return ret ?: rails ?: (actual == value ? 0 : -EIO);
 }
 
 /* Validate the actual ECT CPU votes for every policy OPP below its cap. */
@@ -710,6 +791,21 @@ static int hardware_switch(void *arg)
 	    (data.switch_volt && regulator_is_supported_voltage(live_buck, data.switch_volt,
 							       data.switch_volt) <= 0))
 		return -ERANGE;
+	if (mif_dvs_active) {
+		ret = mif_check_mem_state(false);
+		if (ret)
+			return ret;
+	} else if (data.new_freq < DEVFREQ_MIF_BUCK_CTRL) {
+		ret = mif_set_ldo_dvs_control(asv.mif_dvs);
+		if (!ret)
+			ret = mif_check_mem_state(true);
+		if (ret) {
+			if (mif_set_ldo_dvs_control(boot_mem.dvs))
+				goto fail;
+			return ret;
+		}
+		mif_dvs_active = true;
+	}
 	pr_notice("hero_mif: start %u -> %u kHz via %u kHz\n",
 		  data.old_freq, data.new_freq, data.switch_freq);
 	mif_live = true;
@@ -733,6 +829,15 @@ static int hardware_switch(void *arg)
 	ret = regulator_get_voltage(live_buck) == data.new_volt ? verify_ect_clocks(to) : -EIO;
 	if (ret)
 		goto fail;
+	if (mif_dvs_active) {
+		ret = mif_check_mem_state(false);
+		if (!ret && !to)
+			ret = mif_set_ldo_dvs_control(boot_mem.dvs);
+		if (ret)
+			goto fail;
+		if (!to)
+			mif_dvs_active = false;
+	}
 	live_level = to;
 	live_switches++;
 	pr_notice("hero_mif: verified %u kHz via %s at %lu Hz\n",
@@ -801,6 +906,8 @@ static int mif_check_supply(void)
 	uv = mif_supply_read(live_buck, &vth);
 	if (uv <= 0 || (u32)uv != asv.mif[live_level] || (vth != 0 && vth != 4))
 		return uv < 0 ? uv : -EILSEQ;
+	if (mif_dvs_active && vth != (mif_levels[live_level] >= DEVFREQ_MIF_BUCK_CTRL ? 4 : 0))
+		return -EILSEQ;
 	live_pmic = regulator_get_regmap(live_buck);
 	if (IS_ERR_OR_NULL(live_pmic))
 		return -ENODEV;
@@ -861,6 +968,8 @@ static int mif_step(unsigned int to)
 			return PTR_ERR(live_buck);
 	}
 	ret = mif_check_supply();
+	if (!ret && !mif_dvs_active && mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL)
+		ret = mif_check_mem_supply();
 	if (ret)
 		goto put_buck;
 	interlock = symbol_get(hero2lte_mif_transition);

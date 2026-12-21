@@ -14,6 +14,7 @@ struct bus_asv {
 	u32 mif[ARRAY_SIZE(mif_levels)];
 	u32 interconnect[INT_LEVELS];
 	u32 version, thr, delta;
+	u8 mif_dvs;
 	int error;
 };
 
@@ -24,6 +25,9 @@ static int asv_get_asvinfo(u32 *mif, u32 *interconnect)
 	struct arm_smccc_res res;
 	static const u32 thr[] = { 800000, 750000, 850000, 900000 };
 	static const u32 delta[] = { 50000, 0, 75000, 100000 };
+	/* BUCK1 cases of Samsung 57af758d s2m_set_ldo_dvs_control(). */
+	static const u8 mif_vthr[] = { 4, 3, 5, 6 };
+	static const u8 mif_delta[] = { 1, 0, 2, 3 };
 	u32 fuse[4];
 	int i;
 
@@ -43,6 +47,9 @@ static int asv_get_asvinfo(u32 *mif, u32 *interconnect)
 	/* Samsung s2mps16.c s2m_init_dvs: LDO8 shares INT and DISP/CAM. */
 	asv.thr = thr[(fuse[3] >> 12) & 3];
 	asv.delta = delta[(fuse[3] >> 14) & 3];
+	/* asv_get_pmic_info() keeps the MIF fields in bits 19:16. */
+	asv.mif_dvs = (mif_vthr[(fuse[3] >> 16) & 3] << 5) |
+		      (mif_delta[(fuse[3] >> 18) & 3] << 3);
 	*mif = fuse[0] >> 16;
 	*interconnect = fuse[1] & 0xffff;
 	return 0;

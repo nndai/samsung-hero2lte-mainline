@@ -161,11 +161,27 @@ static int mif_pll_preflight(unsigned int ch)
 	return ret;
 }
 
-/* Read back configuration relevant to the donor Vth path before
- * adding any I2C register writes to the isolated test.
+/* The Samsung Vth handle is vdd_mem (BUCK7). The MIF devfreq
+ * regulator is vdd_mif (BUCK1). Both must resolve to the same PMIC.
  */
+struct mif_mem_state {
+	u32 vsel, dvs, ldo;
+};
+
+static int mif_mem_read(struct regmap *map, struct mif_mem_state *mem)
+{
+	int ret = regmap_read_bypassed(map, S2MPS16_REG_B7CTRL2, &mem->vsel);
+
+	if (!ret)
+		ret = regmap_read_bypassed(map, S2MPS16_REG_LDO9_DVS, &mem->dvs);
+	if (!ret)
+		ret = regmap_read_bypassed(map, S2MPS16_REG_L9CTRL, &mem->ldo);
+	return ret;
+}
+
 static int mif_pmic_get(char *buf, const struct kernel_param *kp)
 {
+	struct mif_mem_state mem;
 	struct regulator *buck;
 	struct regmap *map;
 	unsigned int id, ctrl, vsel, selmif, vth, ramp, reg, mask;
@@ -194,9 +210,13 @@ static int mif_pmic_get(char *buf, const struct kernel_param *kp)
 		ret = regmap_read_bypassed(map, S2MPS16_REG_VTH_OFFSET, &vth);
 	if (!ret)
 		ret = regmap_read_bypassed(map, S2MPS16_REG_BUCK_RAMP, &ramp);
+	if (!ret)
+		ret = mif_mem_read(map, &mem);
 	if (!ret) {
 		ret = sysfs_emit(buf, "id=%02x buck1_ctrl=%02x buck1_vsel=%02x ",
 				 id, ctrl, vsel);
+		ret += sysfs_emit_at(buf, ret, "buck7_vsel=%02x ldo9=%02x dvs=%02x asv_dvs=%02x ",
+				     mem.vsel, mem.ldo, mem.dvs, asv.mif_dvs);
 		ramp = (ramp >> S2MPS16_BUCK_RAMP_SHIFT2) & S2MPS16_BUCK_RAMP_MASK;
 		ret += sysfs_emit_at(buf, ret, "selmif=%02x vth=%02x buck1_ramp=%u\n",
 				     selmif, vth, ramp);
