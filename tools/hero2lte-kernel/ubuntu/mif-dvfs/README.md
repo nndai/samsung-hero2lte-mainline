@@ -39,6 +39,10 @@ Log files are `stability/mif-release-power-before.jsonl`,
 and Slate mode restored to off at the end.
 
 Production keeps successful MIF transitions out of the kernel journal.
+The Ubuntu DT can opt into a 400 MHz INT floor with
+`samsung,hero2lte-int-400-ubuntu`. The service starts MIF at the verified
+528 MHz boot floor before releasing it. With a DT lacking the property,
+the service keeps the 528 MHz floor.
 Hardware faults and timing failures still log. Diagnostic tools can
 enable transition logs using the `mif_verbose` module parameter.
 The previous 10-minute write test used controlled CPU requests.

@@ -8,6 +8,7 @@
 / {
 	samsung,hero2lte-mif-pmic-test;
 	samsung,hero2lte-mif-auto-ubuntu;
+	samsung,hero2lte-int-400-ubuntu;
 	samsung,hero2lte-unused-rails-off;
 
 	poweroff {
