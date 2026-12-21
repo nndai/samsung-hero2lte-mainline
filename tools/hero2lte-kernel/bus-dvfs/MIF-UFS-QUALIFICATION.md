@@ -83,9 +83,9 @@ remains unverified.
 
 ## RAM-only BUS3 port
 
-This is source and build work. The hardware results above apply to
-`1d752a323` only. There is no measured power result for the three new
-rows, and the port does not enable automatic scaling on Ubuntu.
+The read-only UFS results above apply to `1d752a323` only. Separate
+RAM-only results follow below. These trials leave Ubuntu's memory
+policy unchanged.
 
 | MIF (MHz) | ECT MIF_PLL (kHz) | ECT BUS3_PLL (kHz) | BUCK1 on this handset (µV) |
 | ---: | ---: | ---: | ---: |
@@ -205,8 +205,17 @@ until verified on this PMIC revision.
 The new adapter limits SRAM programming to RAM-only trials on the
 observed PMIC ID 0x02, SELMIF 0xff and ASV version 8. It applies the
 Samsung field before entering the lower range and restores the
-boot value at 1794 MHz. The relationship between this missing setup
-and the earlier Vth readback still requires hardware evidence.
+boot value at 1794 MHz.
+
+On `2eb983ee7`, the descent applied LDO9 DVS 0x8e, already equal to
+the boot value. Its masked field matched ASV 0x88. On the return from
+1352 MHz the temporary 936 MHz step completed. The PMIC update reported
+a change, but all six uncached reads returned 0x00 for a request of 0x04.
+BUCK7 remained 0x80, LDO9 remained 0xd6 and the separate check passed.
+At 34.313808 s the adapter restarted deliberately with -EIO. See
+`stability/mif-dvs-boundary-pstore-r2.log`. The repeated reads and
+the SRAM setup did not resolve the mismatch. There is no proof of
+the actual applied threshold. Keep the upward stop in place.
 
 ## Storage-free test profiles
 
@@ -217,17 +226,96 @@ the new PMIC fields in the capture.
 | Capture option | Requested sequence | Evidence required |
 | --- | --- | --- |
 | `--profile boundary` | 1794 → 1352 → 1539 → 1794 | Both Vth directions, BUCK7 stability, LDO9 ASV and restoration |
+| `--profile low-pll` | 1794 down to 845, then up to 1352 | 10 observations and 9 changes using the MIF PLL at every steady state |
+| `--profile bus3-entry` | 1794 down to 676, then up to 1352 | 12 observations, BUS3 at 1352 MHz, PMS 156/3/0, lock count 450 and both control bits checked |
 | `--profile lower` | 1794 down to 421, then up to 1352 | 16 observations, 15 adjacent changes. End in recovery with the CPU ceilings held. This result never qualifies an upward Vth crossing. |
 | `--profile bus3` | All ten board levels down and up | 19 observations and 18 changes, including the Vth crossing |
 | `--profile auto-full` | Complete the same manual sweep, then use CPU votes after a 40 second hold | 26 observations, 54 changes, 208 BUCK1 samples. The kernel requires the manual sweep in this module lifetime before accepting `mif_auto=full`. |
 | `--previous` | Read the preceding MIF console trail after a restart into the new RAM image | Capture the retained pstore messages before starting another trial. The helper leaves pstore intact. |
 
-If the boundary fails, preserve the log first. Use `lower` to qualify
-the low side independently. Keep `auto-full` for a successful
-bidirectional boundary. The ordinary `mif_auto=1` and read-only UFS
-profile retain the three upper levels. No new physical test or power
-measurement is recorded here.
+Preserve pstore before repeating any failure. Run `low-pll` first,
+then `bus3-entry`. Reserve `lower` for a verified BUS3 handoff and
+`auto-full` for a successful bidirectional boundary and full sweep.
+The ordinary `mif_auto=1` and read-only UFS profile retain the three
+upper levels. The stop-low profiles reboot into recovery with CPU
+limits held at the end of the last 1352 MHz phase.
 
 `python3 -B test_mif_capture.py` checks the parser offline using
 synthetic logs, including corrupted Vth, LDO9, BUCK7, BUCK1, clock,
 switch count and retention records. It opens no serial port.
+
+## Isolating the boot clock transition
+
+Starting immediately after boot on `337fdefa3` reached 1539 MHz at
+37.652791 s. When the 40 s INT boot vote expired, the ISP0 divider
+`ACLK_ISP0_ISP0_528` timed out changing to 15 and restoring to 0.
+At 49.937114 s the INT floor check refused 1539 → 1352 MHz before
+PSCDC phase one. See `stability/mif-dvs-pms-pll-error.log` and
+`stability/mif-dvs-pms-pll-prior-r2.log`. This failure is distinct
+from the upward Vth restart. The underlying divider timeout needs
+further investigation before enabling early automatic transitions.
+
+On a fresh boot, waiting for `/sys/class/devfreq/hero-int/cur_freq`
+to reach 400000000 Hz before the first switch allowed the full
+`low-pll` sequence to complete. Host tools from `abef49c1b` do this
+before launching the test. The matching initramfs guard and extra
+INT pstore filters apply to subsequent builds.
+
+## Measured low PLL cycle on 337fdefa3
+
+The log `stability/mif-dvs-pms-low-pll-r2.log` contains ten successful
+128 MiB retention checks and 80 BUCK1 samples. CPU ceilings were
+442 MHz and 728 MHz. UFS and MMC were compiled out.
+
+| MIF MHz | BUCK1 mV | Downward mean mW | Return mean mW |
+| ---: | ---: | ---: | ---: |
+| 1794 | 925 | 419.14 | — |
+| 1716 | 925 | 330.62 | — |
+| 1539 | 900 | 286.52 | — |
+| 1352 | 862.5 | 222.36 | 218.99 |
+| 1144 | 781.25 | 183.10 | 180.05 |
+| 1014 | 743.75 | 108.95 | 114.76 |
+| 845 | 725 | 101.95 | turnaround |
+
+The measured endpoint difference is 317.19 mW on BUCK1. The other
+rails and total battery draw are outside this measurement.
+
+## First BUS3 handoff
+
+In `stability/mif-dvs-lower-r2-pstore.log`, 845 → 676 MHz completed
+the temporary 528 MHz phase. The last record shows phase two starting
+with SCI 400 and SMC 338. Some characters in the retained text differ
+from the expected log format even on a second read. Treat this as an
+uncertain trace. No successful 676 MHz retention check was recorded.
+
+Samsung `S5E8890-cmu.c` identifies BUS3 as PLL14170. In
+`S5E8890-pll.c`, `_clk_pll141xx_set_pms()` clears bit 26 and sets bit 5
+with PMS, using P × 150 for the lock counter. The boot snapshot shows
+0xa1200400 and lock count 600. The generic clock path preserved both
+control bits. Commit `2cde7d9c6` selects Samsung's sequence only for
+BUS3 on the isolated RAM image and checks both bits and the lock count
+before the second PSCDC trigger. This change does not select a different
+PLL type for the production or read-only UFS kernels.
+
+On `337fdefa3`, `bus3-entry` passed the seven downward observations
+through 845 MHz. After the temporary 528 MHz phase the measured BUS3
+control register was 0xa09c0300. M/P/S was 156/3/0 and the PLL lock
+bit and counter (450) matched. Bit 26 was clear but bit 5 read zero.
+The added comparison deliberately returned -EIO at 132.944353 s before
+the second trigger. This run never executed at 676 MHz. It does not
+identify the cause of the earlier loss after the second trigger.
+
+The 4.4 driver waits for lock without testing bit 5. A persistent
+readback of that bit is an extra diagnostic assumption. The built
+7.3 clock object contains the donor write sequence. Prove whether the
+specialized setter ran by capturing its input, output and immediate
+and post-lock readbacks on the same hardware before relying on the bit.
+Keep 676, 546 and 421 MHz out of automatic use until the CLK path,
+timing and retention checks pass. No repeat on writable storage.
+
+PC captures in `stability/` are `mif-dvs-pms-entry.log` and
+`mif-dvs-pms-entry-pstore-r2.log`. TWRP exposed an empty console
+directory. The subsequent RAM boot recovered the preceding trail
+via `capture-mif-serial.py LOG --previous`. Its boot state is recorded
+in `mif-dvs-pms-final.log`. The rollback in `boot-mif-bus3-pms` restores
+the preceding RAM test image `2eb983ee7`. It does not restore Ubuntu.
