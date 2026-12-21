@@ -172,7 +172,7 @@ def verify_capture(data, profile, require_ufs):
             raise RuntimeError('incomplete native MIF stress transitions')
         for i, row in enumerate(stress):
             expected = ['MIF_STRESS', str(i // 2 + 1),
-                        '1794000' if i % 2 == 0 else '845000', str(30 + (i + 1) * 12)]
+                        '1794000' if i % 2 == 0 else '845000', str(30 + (i + 1) * 6)]
             if row[:4] != expected or len(row) != 5:
                 raise RuntimeError('unexpected native MIF stress transition')
         if [s for s in lines if s.startswith('MIF_STRESS_RETENTION_OK ')] != [
@@ -187,7 +187,7 @@ def verify_capture(data, profile, require_ufs):
         phase = lines[start:end]
         switches = AUTO[profile][i - auto_start][3] if i >= auto_start else i
         if stress and i == len(rates) - 1:
-            switches += len(stress) * 12
+            switches += len(stress) * 6
         complete = (i == len(rates) - 1 and profile not in STOP_LOW or
                     profile in ('auto-full', 'auto-pll') and i == auto_start)
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '

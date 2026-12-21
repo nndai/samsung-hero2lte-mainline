@@ -446,8 +446,12 @@ if [ "$automatic" = 1 ]; then
 				rate=1794000
 				if [ "$request" = 728000 ]; then rate=845000; fi
 				test "$(cat "$m1/scaling_cur_freq")" = "$request"
-				count=$((count+12))
-				grep -Fxq "khz=$rate switches=$count armed=1 complete=0 error=0" "$param/mif_trial"
+				count=$((count+depth))
+				if ! grep -Fxq "khz=$rate switches=$count armed=1 complete=0 error=0" "$param/mif_trial"; then
+					echo "Expected MIF $rate kHz and $count switches"
+					cat "$param/mif_trial"
+					exit 1
+				fi
 				printf 'MIF_STRESS %s %s %s %s\n' "$round" "$rate" "$count" "$(cut -d ' ' -f1 /proc/uptime)"
 				sleep 2
 			done
