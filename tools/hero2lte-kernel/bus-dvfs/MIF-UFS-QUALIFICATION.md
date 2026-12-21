@@ -475,3 +475,57 @@ active after startup. The module was unloaded after verification.
 See `stability/mif-dvs-selmif-native-usb-first.log`,
 `stability/mif-dvs-selmif-native-regression-r2.log` and
 `stability/mif-dvs-selmif-native-final.log`.
+
+### Native Ubuntu with writable UFS
+
+The native test loads the matched MIF controller with explicit
+`inspect_only=1 mif_pll_trial=1 mif_ubuntu_trial=1` parameters.
+It requires the dedicated hero2lte PMIC device tree, verified Ubuntu
+LVM root, writable UFS configuration, SELMIF ff and the hardware
+watchdog. It keeps INT fixed at 528 MHz for the battery comparison.
+The ordinary boot path does not load the controller or request automatic
+MIF. The three BUS3 frequencies remain outside the native test.
+
+Each phase writes and flushes 4 MiB to a dedicated temporary file on the
+Ubuntu filesystem. A direct read must match the original RAM buffer.
+The file is removed at completion. This checks sampled filesystem I/O
+and RAM retention at each steady rate. The test does not run a concurrent
+write workload across the clock switching interval.
+
+The trial exposes only the vendor Slate control for the battery test.
+The script compares 12 samples at each of three phases with the same
+CPU requests. It checks that AC and USB are offline and the battery
+reports discharging during each sample, then restores charging.
+`run-native-mif.sh` verifies the staged file hashes. The paired power
+measurement should be run with the existing network and display state
+held constant.
+
+The power-off test DT leaves a single syscon handler at Exynos8890 PMU
+offset 0x330c. It clears bit 8 as in Samsung 4.4 `sec_power_off()`.
+The legacy node used the older value-only binding encoded as a mask.
+The replacement uses a masked update so the other PMU bits are preserved.
+
+The native run passed 36 MIF changes, 20 RAM retention checks, and
+20 flush and direct-read comparisons on writable UFS. The three
+upward Vth commands still read back zero. See
+`stability/mif-native-ubuntu-rw.log`.
+
+The 12-sample medians were 1.545 W at fixed 1794 MHz before the test,
+1.383 W in automatic mode at 845 MHz, and 1.532 W at fixed 1794 MHz
+afterward. The paired difference was 0.156 W, about 10.1 percent.
+Both CPU policies ran at 442 and 728 MHz during power sampling,
+INT was held at 528 MHz and Wi-Fi remained connected.
+
+The subsequent `boot-mif-native-cleanoff` BOOT package uses the same
+kernel image and removes the duplicate power-off node from its DTB.
+TWRP confirmed BOOT readback and all 13 protected-area hashes.
+Ubuntu then booted from writable /dev/dm-0, with one syscon power-off
+handler, Wi-Fi and Docker active and Slate mode off. A checksum-verified
+copy of the optional test runner is installed at
+`/usr/local/lib/ss7e/mif-dvfs-trial`.
+
+Start the test manually with
+`sudo /usr/local/lib/ss7e/mif-dvfs-trial/run-native-mif.sh`.
+Keep the host collecting the output over USB or run it as a transient
+systemd service with output redirected to a log, then verify that log
+with `capture-mif-serial.py --profile auto-pll --verify-log`.
