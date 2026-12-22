@@ -395,3 +395,23 @@ hash bảo vệ. SHA-256 BOOT đã ghi
 R2 vẫn chưa hiện USB trong 40 giây. Chưa quan sát được liệu R2
 đã qua chipid hay chưa. ZIP cài và quay lui nằm cùng thư mục
 thiết bị `samsung44-snapshot-r2`.
+
+R3 chạy tới `/init` rồi dừng ở bước `busybox --install`, trước khi
+mount các filesystem ảo và trước khi thử MIF. BusyBox tìm chương trình
+gốc qua `/proc/self/exe` ở bước này. Log thu từ TWRP nằm ở
+`samsung44-snapshot-r3/last-kmsg.log`. Panic muộn hơn có stack
+`hard_reset_hook_callback` và không thuộc phép thử MIF.
+
+R5 tạo sẵn các alias còn dùng trong ramdisk từ danh sách applet đã
+kiểm của BusyBox. Bài đo tự chạy sau khi xác minh thiết bị lưu
+trữ chỉ đọc, rồi yêu cầu reboot vào TWRP. TWRP đã ghi đúng SHA-256
+BOOT `ae32d7b230ebca551c7210994d4aa76c820db10e29d1f95b485916216b41bc95`
+và xác nhận 13 hash bảo vệ. Gói cài và rollback nằm trong
+`samsung44-snapshot-r5`.
+
+Đã đối chiếu hai cây Samsung 3.18 và 4.4. Hai cây dùng cùng trình
+tự ghi FIFO và trigger PSCDC trong `S5E8890-dfs.c`, kể cả thứ tự
+mux/div CCORE. Khác biệt lookup timing tạm của 3.18 đã thử riêng
+ở 7.3 mà vẫn kẹt. Đối chứng phần nguồn dùng thiết lập RAM có
+GPU và các rail bộ nhớ còn bật, không áp dụng chính sách tắt rail
+của Ubuntu. Lỗi vẫn tái hiện trong bản đó.

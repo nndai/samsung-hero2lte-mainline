@@ -64,8 +64,10 @@ def main():
     busybox.chmod(0o755)
     applets = set(subprocess.check_output(['qemu-aarch64-static', str(busybox), '--list'],
                                           text=True).splitlines())
-    if not {'blockdev', 'mount', 'hostname', 'dmesg', 'sh'} <= applets:
-        raise ValueError('BusyBox lacks an applet required by the RAM reference')
+    required_applets = {'blockdev', 'cat', 'dmesg', 'grep', 'hostname', 'ln', 'mkdir',
+                        'mount', 'sh', 'sleep', 'touch', 'uname'}
+    if not required_applets <= applets:
+        raise ValueError('Missing BusyBox applets: ' + ', '.join(sorted(required_applets - applets)))
     entries = [(name, stat.S_IFDIR | 0o755, b'') for name in ('bin', 'dev', 'proc', 'sys', 'probe')]
     entries += [(name, stat.S_IFREG | 0o755, data) for name, data in (
         ('init', (HERE / 'init-samsung44-pscdc.sh').read_bytes()),
@@ -74,6 +76,9 @@ def main():
         ('probe/run-comparison.sh', (HERE / 'run-samsung44-pscdc.sh').read_bytes()),
         ('probe/reboot-recovery', reboot.read_bytes()),
     )]
+    # Install the aliases while packaging: BusyBox --install depends on /proc/self/exe.
+    entries += [(f'bin/{name}', stat.S_IFLNK | 0o777, b'busybox')
+                for name in sorted(required_applets)]
     cpio = bytearray()
     for inode, (name, mode, payload) in enumerate(entries, 1):
         CPIO.entry(cpio, name, inode, mode, payload)

@@ -13,7 +13,6 @@ wait_for_recovery() {
 }
 
 mark "enter"
-busybox --install -s /bin || wait_for_recovery "busybox applets failed"
 mount -t devtmpfs devtmpfs /dev || wait_for_recovery "devtmpfs failed"
 mount -t proc proc /proc || wait_for_recovery "proc failed"
 mount -t sysfs sysfs /sys || wait_for_recovery "sysfs failed"
