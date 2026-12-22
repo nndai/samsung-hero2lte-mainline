@@ -2037,7 +2037,7 @@ struct samsung_fixed_factor_clock top_fixed_factor_clks[] __initconst = {
 		"mout_top_isp_pll", 1, 2, 0),
 };
 
-static const struct samsung_gate_clock top_gate_clks[] __initconst = {
+static struct samsung_gate_clock top_gate_clks[] __initdata = {
 	/* these gates are very sensitive, so keep them open  */
 	GATE(CLK_UMOUT_TOP_BUS0_PLL, "umout_top_bus0_pll", "mout_top_bus0_pll",
 	     CLK_CON_MUX_BUS0_PLL, 21, CLK_IGNORE_UNUSED, 0),
