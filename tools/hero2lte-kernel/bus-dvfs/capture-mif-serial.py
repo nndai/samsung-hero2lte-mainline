@@ -129,7 +129,7 @@ def verify_ufs_hashes(lines, rates):
                 raise RuntimeError(f'UFS data mismatch at phase {i} on {part}')
 
 
-def verify_capture(data, profile, require_ufs, vendor_rails=False):
+def verify_capture(data, profile, require_ufs, vendor_rails=False, require_pll_mux=False):
     """Reject missing, repeated or reordered physical observations."""
     rates = PROFILES[profile]
     lines = console_bytes(data).decode(errors='replace').splitlines()
@@ -188,6 +188,7 @@ def verify_capture(data, profile, require_ufs, vendor_rails=False):
                     {opp * 1000000 for opp in levels}):
                 raise RuntimeError('wrong INT domain vote')
 
+    check_mux = require_pll_mux or any(line.startswith('mif_pll_mux=') for line in lines)
     starts = [i for i, line in enumerate(lines) if line.startswith('MIF_SOURCE ')]
     if len(starts) != len(rates):
         raise RuntimeError('incomplete physical clock observations')
@@ -226,6 +227,12 @@ def verify_capture(data, profile, require_ufs, vendor_rails=False):
             raise RuntimeError(f'wrong MIF state or INT request at phase {i}')
         bus = rate in BUS3_HZ
         top = f'top_bus_sel={3 if bus else 0} bus3_pll_hz={BUS3_HZ.get(rate, 1872000000)}'
+        if check_mux:
+            pll_sel = int(not bus)
+            status = '/'.join([str(1 << pll_sel)] * 4)
+            observed_mux = [s for s in phase if s.startswith('mif_pll_mux=')]
+            if observed_mux != [f'mif_pll_mux={pll_sel} status={status}']:
+                raise RuntimeError(f'wrong MIF PLL mux or channel readback at phase {i}')
         # S-Boot can leave the unused bus parent at 2. Only the boot
         # phase permits this, with all four channels on the locked MIF PLL.
         observed = [s for s in phase if s.startswith('top_bus_sel=')]
@@ -495,8 +502,8 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
     report(data, profile, require_ufs, vendor_rails)
 
 
-def report(data, profile, require_ufs, vendor_rails=False):
-    results = verify_capture(data, profile, require_ufs, vendor_rails)
+def report(data, profile, require_ufs, vendor_rails=False, require_pll_mux=False):
+    results = verify_capture(data, profile, require_ufs, vendor_rails, require_pll_mux)
     for stage, (rate, mw) in enumerate(results):
         print(f'phase={stage} mif_khz={rate * 1000} mean_mw={mw:.2f} n=8')
     if profile in PLL_TRIAL:
@@ -526,6 +533,8 @@ if __name__ == '__main__':
     parser.add_argument('--verify-log', action='store_true',
                         help='verify a saved capture without opening a serial device')
     parser.add_argument('--probe-only', action='store_true')
+    parser.add_argument('--require-pll-mux', action='store_true',
+                        help='require the shared MIF PLL mux readback when verifying a saved log')
     parser.add_argument('--previous', action='store_true',
                         help='save the previous pstore MIF trail without running a trial')
     parser.add_argument('--port', help='verified MIF console if USB serial is unavailable')
@@ -549,6 +558,8 @@ if __name__ == '__main__':
     parser.add_argument('--match-44-int', action='store_true',
                         help='match the Samsung 4.4 INT floor after the RAM sweep')
     options = parser.parse_args()
+    if options.require_pll_mux and not options.verify_log:
+        parser.error('--require-pll-mux requires --verify-log')
     if options.match_44_int and (options.profile != 'auto-full' or options.require_ufs or
                                   options.meter or options.trace_int or options.vendor_rails or
                                   options.samsung318_timing or options.wfi_only or options.command or options.probe_only or
@@ -585,7 +596,8 @@ if __name__ == '__main__':
         if (options.port or options.probe_only or options.previous or options.repair_taskset
                 or options.command or options.controller or options.meter):
             parser.error('--verify-log cannot be combined with device operations')
-        report(options.log.read_bytes(), options.profile, options.require_ufs, options.vendor_rails)
+        report(options.log.read_bytes(), options.profile, options.require_ufs,
+               options.vendor_rails, options.require_pll_mux)
     else:
         capture(options.log, options.probe_only, options.port, options.repair_taskset,
                 options.command, options.meter, options.controller, options.profile,

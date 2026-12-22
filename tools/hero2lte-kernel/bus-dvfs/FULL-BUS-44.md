@@ -457,3 +457,11 @@ Có thể tìm marker `hero_mif: MIF PLL mux select=0 on all channels`
 khi đi xuống và `select=1` khi quay lại. Build module đạt.
 Còn cần xác nhận chuyển hai chiều, dữ liệu RAM và dải tự động
 trên máy thật.
+
+Bộ kiểm log yêu cầu selector của PLL và trạng thái one-hot cả bốn
+kênh tại từng mốc nếu module mới cung cấp dữ liệu. Khi xác nhận
+một log mới, dùng `capture-mif-serial.py LOG --verify-log --profile
+auto-full --require-pll-mux` để từ chối luôn log thiếu toàn bộ trường
+mux. Test fixture kiểm cả chiều về PLL và trường hợp một kênh
+còn báo nguồn cũ. Log pstore giữ marker kiểm mux và mốc PHY
+cho trường hợp máy reset trước khi bài thử hoàn tất.

@@ -74,6 +74,27 @@ def fixture(full, floor=421, trial=False, echo=False):
 
 
 class MifCapture(unittest.TestCase):
+    def test_shared_pll_mux_readback_in_both_directions(self):
+        baseline = fixture(False).decode().splitlines()
+        rows = []
+        for line in baseline:
+            rows.append(line)
+            if line.startswith('top_bus_sel='):
+                bus = line.startswith('top_bus_sel=3 ')
+                rows.append('mif_pll_mux=0 status=1/1/1/1' if bus else
+                            'mif_pll_mux=1 status=2/2/2/2')
+        data = '\n'.join(rows).encode()
+        self.assertEqual(len(verify(data, 'lower', False, require_pll_mux=True)),
+                         len(capture['PROFILES']['lower']))
+        invalid_logs = (
+            '\n'.join(baseline).encode(),
+            data.replace(b'mif_pll_mux=0 status=1/1/1/1', b'mif_pll_mux=0 status=1/1/1/2', 1),
+            data.replace(b'mif_pll_mux=1 status=2/2/2/2\n', b'', 1),
+        )
+        for invalid in invalid_logs:
+            with self.assertRaisesRegex(RuntimeError, 'MIF PLL mux'):
+                verify(invalid, 'lower', False, require_pll_mux=True)
+
     def test_combined_bus_sweep(self):
         opps = [690, 680, 670, 660, 650, 640, 630, 620, 610, 600, 468, 400, 336, 255, 200]
         bus = [528] * 3 + [468] * 2 + [400] * 7 + [336, 264, 200]

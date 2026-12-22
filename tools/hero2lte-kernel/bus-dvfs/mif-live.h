@@ -963,6 +963,16 @@ static int live_clock_sources_get(char *buf, const struct kernel_param *kp)
 	top = readl(mif_register(CMU_TOP_BASE + HERO_MIF_BUS_SEL));
 	at += sysfs_emit_at(buf, at, "top_bus_sel=%u bus3_pll_hz=%lu\n",
 			    (u32)FIELD_GET(GENMASK(14, HERO_MIF_MUX_SHIFT), top), clk_get_rate(live_bus3));
+	top = readl(mif_register(CMU_TOP_BASE + HERO_MIF_PLL_MUX));
+	at += sysfs_emit_at(buf, at, "mif_pll_mux=%u status=",
+			    (u32)FIELD_GET(BIT(12), top));
+	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++) {
+		u32 status = readl(mif_pll_reg(ch, HERO_MIF_PLL_STAT));
+
+		at += sysfs_emit_at(buf, at, "%s%u", ch ? "/" : "",
+				    (u32)FIELD_GET(GENMASK(13, 12), status));
+	}
+	at += sysfs_emit_at(buf, at, "\n");
 	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++) {
 		u32 mux = readl(mif_pll_reg(ch, HERO_MIF_ACLK_SEL));
 		u32 status = readl(mif_pll_reg(ch, HERO_MIF_ACLK_STAT));
