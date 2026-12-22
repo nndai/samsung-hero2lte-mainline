@@ -190,3 +190,17 @@ bận hạ trong `cal_dfs_set_rate()` và `cal_dfs_set_rate_switch()`.
 Bản port giữ điều kiện này trong đúng cửa sổ PSCDC điều khiển xung.
 Không bọc CCF và regulator trong vùng tắt ngắt. Bản 7.3 giữ giới hạn
 chờ để phát hiện lỗi. Chưa build, thử hoặc flash các thay đổi này.
+
+## Lượt thử trên máy với xung điều khiển PSCDC đã sửa
+
+Bản RAM `295c836d2` đã nạp qua TWRP chỉ ghi BOOT, đọc lại khớp
+SHA-256 và giữ nguyên 13 hash bảo vệ. Máy chạy được sáu lần giảm
+MIF từ 1.794 đến 845 MHz và kiểm giữ dữ liệu ở từng mức. Lượt thử
+mất USB tại 845 → 676 MHz rồi máy tự lên COM16. Pstore ghi cấu hình
+PSCDC `00201000` đã qua điều kiện chuẩn bị, BUS1/CCORE hợp lệ,
+BUS3 khóa với `a09c0300`, FIFO SCI `80010001/80001000` và
+`CTRL1=01900152`. Bốn bản ghi timing DREX đều có `match=3ff`.
+Log kết thúc ở xác minh DREX cuối. Lượt này thiếu mốc phát lệnh
+CTRL0 pha 2, nên không xác nhận được đoạn tắt IRQ đã hoàn tất
+hoặc chính xác lúc nào máy treo. Các thay đổi chưa xử lý được
+việc chuyển sang 676 MHz trên máy này. Chưa thử trên Ubuntu UFS.
