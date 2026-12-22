@@ -392,13 +392,17 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         else:
             raise RuntimeError('no response through the RAM test console')
         if previous:
-            port.write(b'cat /run/previous-mif.log; /bin/echo MIF_PREVIOUS_END\n')
+            port.write(b'cat /run/previous-mif.log; '
+                       b"grep -ah 'hero_mif_phy:' /sys/fs/pstore/console-ramoops-* 2>/dev/null; "
+                       b'/bin/echo MIF_PREVIOUS_END\n')
             saved = record(10, b"\nMIF_PREVIOUS_END\n").replace(b'\r', b'')
-            trail = [s for s in saved.decode(errors='replace').splitlines()
-                     if any(k in s for k in ('hero_mif:', 'hero_bus:', 'hero-int:'))]
-            if not trail:
+            rows = saved.decode(errors='replace').splitlines()
+            trail = [row for row in rows
+                     if any(tag in row for tag in ('hero_mif:', 'hero_bus:', 'hero-int:'))]
+            phy = [row for row in rows if re.search(r'hero_mif_phy: ch=[0-3] ', row)]
+            if not trail and not phy:
                 raise RuntimeError('no saved MIF console trail in this boot')
-            print('\n'.join(trail[-16:]))
+            print('\n'.join(trail[-16:] + phy[-8:]))
             return
         def upload(source, dest):
             contents = source.read_bytes()
