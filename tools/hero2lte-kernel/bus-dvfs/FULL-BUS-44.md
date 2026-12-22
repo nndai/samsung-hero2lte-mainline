@@ -96,3 +96,22 @@ Hai bộ thử biệt lập kết thúc bằng yêu cầu về Recovery. Lỗi k
 Dịch vụ Ubuntu nằm tại `/usr/local/lib/ss7e/mif-dvfs` cùng `hero_bus.ko` và `SHA256SUMS`. Unit nằm ở `/etc/systemd/system/ss7e-mif-dvfs.service`. Sao lưu dịch vụ và module cũ khi triển khai. Cùng `uname -r` chưa đảm bảo module khớp ABI. Phải khôi phục chúng nếu quay lại kernel trước.
 
 Trên DT mới, dịch vụ chỉ bật BUS3 khi có `/etc/ss7e-mif-bus3` chứa `hero2lte-421-1794`. Tệp mẫu đi kèm gói full. Thiếu tệp thì giữ 845–1794. Yêu cầu reboot về 421 của Samsung là tùy chọn riêng, chỉ kích hoạt khi có thêm `/etc/ss7e-mif-reboot421` chứa `hero2lte-reboot-421`. Khi đó hạ trần CPU và xác minh đồng hồ trước khi đổi MIF. Nếu chưa bật tùy chọn, dừng tự động sẽ trả RAM về 1794 MHz. Chưa bật tùy chọn này trên máy.
+
+## Lỗi mux ISP0 khi thử trên thiết bị
+
+Hai lượt RAM trên `f4f45c6a9` tái hiện lỗi 690 → 680 MHz tại
+`ACLK_ISP0_ISP0_528`. Ở mốc lỗi, RAM đã hạ đến 845 MHz, trước các
+nấc dùng BUS3. Thanh ghi nguồn cũ là `00202000`, trạng thái chọn
+BUS2 là `00004000`, còn BUS2 PLL có `CON0=01500d00` với bit bật
+và bit khoá đều bằng 0. Sau lệnh chuyển BUS1, mux đọc lại
+`CON=04201000`, `STAT=00000000`. Quá trình phục hồi trả mux về
+BUS2 và thử nghiệm kết thúc qua watchdog. Hai lượt này chạy từ RAM
+và không có thiết bị khối UFS hay microSD.
+
+Bản `f11156f87` giữ BUS2 PLL bằng Common Clock Framework cho DT bật
+DVFS bus đầy đủ. Đây là cách áp dụng chính sách giữ BUS2 của Samsung
+4.4 vào cấu hình AP hiện tại, vốn chưa có đường bàn giao PLL cho modem.
+Chi phí điện ở trạng thái rảnh cần đo riêng. Bộ ghi sự kiện ISP0 chỉ
+đọc thanh ghi và có thể nạp vào RAM để kiểm chứng. Dùng
+`capture-mif-serial.py --profile auto-full --trace-int` với module
+`int-trace/int_trace.ko` đã build từ đúng cây kernel đang thử.
