@@ -372,3 +372,11 @@ của máy. Hai ZIP chỉ ghi BOOT và được kiểm bằng applet của TWRP.
 Serial của cổng USB probe là `SS7E-SAMSUNG44-MIF`. Chạy
 `/probe/run-comparison.sh` để kiểm điều kiện và đọc các mốc
 `hero_mif44: before` và `hero_mif44: after`.
+
+Bản đối chứng đã build và cả hai ZIP qua kiểm bằng applet TWRP.
+Nạp thử ghi đúng BOOT, SHA-256 toàn phân vùng
+`0ba558a540782279c43389846252502cbf2ef9b420f65fb6bf88b12639063754`,
+và 13 phân vùng bảo vệ khớp hash. Sau reboot PC chưa thấy CDC ACM
+hay ADB. Chưa biết kernel đã vào init hay lỗi trước đó. Chưa thu
+được dấu vết Samsung từ bản build này. ZIP quay lui đã xác minh
+nằm cùng ZIP cài trong thư mục thiết bị `samsung44-snapshot`.
