@@ -36,6 +36,29 @@ if [ "$ready" = 1 ]; then
 fi
 mark "storage isolation=$ready"
 
+# This reference runs once per boot and returns to the working recovery.
+# Logs remain available through the Samsung last_kmsg path.
+waited=0
+while [ "$waited" -lt 60 ]; do
+	freq="$(cat /sys/class/devfreq/17000010.devfreq_mif/cur_freq 2>/dev/null)"
+	if [ -c /dev/i2c-9 ] && [ "${freq:-0}" -gt 0 ] &&
+	   [ "$freq" -le 1539000 ]; then
+		break
+	fi
+	sleep 2
+	waited=$((waited + 2))
+done
+mark "comparison start after ${waited}s MIF=${freq:-unknown}"
+if /probe/run-comparison.sh >/dev/kmsg 2>&1; then
+	mark "comparison PASS"
+else
+	mark "comparison failed status=$?"
+fi
+mark "rebooting to recovery"
+sleep 2
+/probe/reboot-recovery
+
+# The USB console remains available if the reboot request returns.
 mkdir -p /sys/kernel/config || wait_for_recovery "configfs mountpoint missing"
 mount -t configfs configfs /sys/kernel/config || wait_for_recovery "configfs failed"
 mark "configfs mounted"
