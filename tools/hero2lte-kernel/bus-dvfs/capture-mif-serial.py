@@ -129,7 +129,7 @@ def verify_ufs_hashes(lines, rates):
                 raise RuntimeError(f'UFS data mismatch at phase {i} on {part}')
 
 
-def verify_capture(data, profile, require_ufs):
+def verify_capture(data, profile, require_ufs, vendor_rails=False):
     """Reject missing, repeated or reordered physical observations."""
     rates = PROFILES[profile]
     lines = console_bytes(data).decode(errors='replace').splitlines()
@@ -265,8 +265,11 @@ def verify_capture(data, profile, require_ufs):
         if profile in PLL_TRIAL or expanded:
             if pmic['buck1_vsel'] != PLL_VSEL[rate]:
                 raise RuntimeError(f'wrong BUCK1 ASV voltage at phase {i}')
+            ldo9 = 0x56 if vendor_rails and bus else 0xd6
+            if vendor_rails and pmic['buck1_ctrl'] & 0xc0 != (0x80 if bus else 0xc0):
+                raise RuntimeError(f'wrong BUCK1 mode at phase {i}')
             if (pmic['buck7_vsel'], pmic['ldo9'], pmic['dvs'], pmic['asv_dvs']) != (
-                    0x80, 0xd6, 0x8e, 0x88):
+                    0x80, ldo9, 0x8e, 0x88):
                 raise RuntimeError(f'unexpected PLL trial rails at phase {i}')
             if i and rates[i-1] >= 1539 > rate:
                 down += 1
@@ -361,7 +364,7 @@ def connect(timeout, path):
 
 
 def capture(log, probe_only, path, repair_taskset, command, meter, controller,
-            profile, require_ufs, previous=False, packaged=False, trace_int=False):
+            profile, require_ufs, previous=False, packaged=False, trace_int=False, vendor_rails=False, samsung318_timing=False):
     import serial
 
     with connect(35, path) as port, log.open('xb') as output:
@@ -427,6 +430,10 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         args = 'inspect_only=1'
         if controller and profile == 'auto-full':
             args += ' mif_pll_trial=1 mif_bus3_trial=1'
+            if vendor_rails:
+                args += ' mif_vendor_rails=1'
+            if samsung318_timing:
+                args += ' mif_samsung318_timing=1'
         ubuntu_overlay = False
         cycle = '/probe/mif-cycle.sh'
         if profile in PLL_TRIAL:
@@ -473,11 +480,11 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         job = f"sh {cycle} 8 {profile} {int(require_ufs)}"
         port.write((job + " || echo MIF_RAM_TEST=FAIL\n").encode())
         data = record(60 + 22 * len(PROFILES[profile]), b"\nMIF_RAM_TEST=PASS\n")
-    report(data, profile, require_ufs)
+    report(data, profile, require_ufs, vendor_rails)
 
 
-def report(data, profile, require_ufs):
-    results = verify_capture(data, profile, require_ufs)
+def report(data, profile, require_ufs, vendor_rails=False):
+    results = verify_capture(data, profile, require_ufs, vendor_rails)
     for stage, (rate, mw) in enumerate(results):
         print(f'phase={stage} mif_khz={rate * 1000} mean_mw={mw:.2f} n=8')
     if profile in PLL_TRIAL:
@@ -521,7 +528,19 @@ if __name__ == '__main__':
     parser.add_argument('--require-ufs', action='store_true', help='check the read-only UFS trial')
     parser.add_argument('--trace-int', action='store_true',
                         help='read ISP0 mux transitions on the isolated auto-full RAM test')
+    parser.add_argument('--vendor-rails', action='store_true',
+                        help='compare vendor BUCK1/LDO9 modes in the isolated RAM controller')
+    parser.add_argument('--samsung318-timing', action='store_true',
+                        help='compare the 3.18 timing lookup in the isolated RAM controller')
     options = parser.parse_args()
+    if options.samsung318_timing and (options.profile != 'auto-full' or options.require_ufs or
+                                      not options.controller or options.vendor_rails or
+                                      options.command or options.probe_only or options.previous):
+        parser.error('--samsung318-timing requires an isolated auto-full controller')
+    if options.vendor_rails and (options.profile != 'auto-full' or options.require_ufs or
+                                 not (options.controller or options.verify_log) or
+                                 options.command or options.probe_only or options.previous):
+        parser.error('--vendor-rails requires an isolated auto-full controller or log')
     if options.trace_int and (options.profile != 'auto-full' or options.require_ufs or
                               options.command or options.probe_only or options.previous or
                               options.verify_log or options.meter or options.controller or
@@ -540,8 +559,9 @@ if __name__ == '__main__':
         if (options.port or options.probe_only or options.previous or options.repair_taskset
                 or options.command or options.controller or options.meter):
             parser.error('--verify-log cannot be combined with device operations')
-        report(options.log.read_bytes(), options.profile, options.require_ufs)
+        report(options.log.read_bytes(), options.profile, options.require_ufs, options.vendor_rails)
     else:
         capture(options.log, options.probe_only, options.port, options.repair_taskset,
                 options.command, options.meter, options.controller, options.profile,
-                options.require_ufs, options.previous, options.packaged_controller, options.trace_int)
+                options.require_ufs, options.previous, options.packaged_controller, options.trace_int,
+                options.vendor_rails, options.samsung318_timing)

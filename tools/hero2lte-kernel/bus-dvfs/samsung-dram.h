@@ -1043,6 +1043,10 @@ static void pwrcal_dmc_set_dvfs(unsigned long long target_mif_freq, unsigned int
 	target_mif_level_switch_idx = convert_to_level_switch(target_mif_freq);
 	target_mif_level_switch_idx += num_mif_freq_to_level;
 
+	/* Samsung 3.18 uses the ordinary OPP lookup for the 528 MHz hop. */
+	if (trial.samsung318_timing && target_mif_freq == 528 * MHZ)
+		target_mif_level_switch_idx = target_mif_level_idx;
+
 	/* 1. Configure parameter */
 	if (timing_set_idx == MIF_TIMING_SET_0) {
 

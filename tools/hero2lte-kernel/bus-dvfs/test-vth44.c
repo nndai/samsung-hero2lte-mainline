@@ -6,6 +6,7 @@
 #include <linux/i2c.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -24,6 +25,30 @@ static int read_pmic(int fd, uint8_t reg)
 	return ioctl(fd, I2C_RDWR, &transfer) == 1 ? value : -1;
 }
 
+static int snapshot_bus3(int fd)
+{
+	static const struct {
+		uint8_t addr;
+		const char *name;
+	} regs[] = {
+		{ 0x1a, "buck1_ctrl" }, { 0x1b, "buck1_vsel" },
+		{ 0x21, "buck4_vsel" }, { 0x24, "buck6_ctrl" },
+		{ 0x28, "buck7_vsel" }, { 0x29, "buck8_ctrl" },
+		{ 0x34, "ramp" }, { 0x37, "ldo9_dvs" },
+		{ 0x41, "ldo8" }, { 0x42, "ldo9" }, { 0x44, "ldo11" },
+	};
+
+	for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+		int value = read_pmic(fd, regs[i].addr);
+
+		if (value < 0)
+			return -1;
+		printf("%s=%02x%c", regs[i].name, value,
+		       i + 1 == sizeof(regs) / sizeof(regs[0]) ? '\n' : ' ');
+	}
+	return 0;
+}
+
 static int freq(void)
 {
 	FILE *f = fopen(MIF_CUR, "r");
@@ -37,10 +62,21 @@ static int freq(void)
 	return khz;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-	static const int32_t stages[] = {1539000, 1352000, 1539000, 1352000, 1539000};
+	static const int32_t vth[] = {1539000, 1352000, 1539000, 1352000, 1539000};
+	static const int32_t bus3[] = {845000, 676000, 845000, 676000, 845000};
+	const int32_t *stages = vth;
+	size_t nstages = sizeof(vth) / sizeof(vth[0]);
 	int qos, mif, current, count;
+
+	if (argc == 2 && !strcmp(argv[1], "--bus3")) {
+		stages = bus3;
+		nstages = sizeof(bus3) / sizeof(bus3[0]);
+	} else if (argc != 1) {
+		fprintf(stderr, "usage: %s [--bus3]\n", argv[0]);
+		return 2;
+	}
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	mif = open("/dev/i2c-9", O_RDWR | O_CLOEXEC);
@@ -58,7 +94,8 @@ int main(void)
 	qos = open("/dev/bus_throughput", O_RDWR | O_CLOEXEC);
 	if (qos < 0)
 		goto failed;
-	for (size_t i = 0; i < sizeof(stages) / sizeof(stages[0]); i++) {
+	for (size_t i = 0; i < nstages; i++) {
+		printf("request=%d\n", stages[i]);
 		if (write(qos, &stages[i], sizeof(stages[i])) != sizeof(stages[i]))
 			goto failed;
 		for (count = 0; count < 50; count++) {
@@ -71,6 +108,8 @@ int main(void)
 			fprintf(stderr, "requested %d kHz, observed %d kHz\n", stages[i], current);
 			goto failed;
 		}
+		if (stages == bus3 && snapshot_bus3(mif))
+			goto failed;
 		for (int sample = 0; sample < 6; sample++) {
 			int value = read_pmic(mif, 0xff);
 
@@ -82,7 +121,8 @@ int main(void)
 	}
 	close(qos);
 	close(mif);
-	puts("PASS Vth sampled through Samsung devfreq");
+	puts(stages == vth ? "PASS Vth sampled through Samsung devfreq" :
+			    "PASS 845/676 MHz transitions through Samsung devfreq");
 	return 0;
 failed:
 	perror("Vth test stopped");

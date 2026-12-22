@@ -255,3 +255,39 @@ năm mux TOP CCORE trong ECT, theo `pwrcal_mux_set_src()`.
 Sai lệch alias ảnh hưởng cách tính rate/divider trong CCF. Chưa
 chứng minh sai lệch đó làm máy reset, vì lựa chọn mux phần cứng
 vẫn do cùng selector điều khiển.
+
+## Đối chứng nguồn trên cùng thiết bị
+
+`086fd6b67` đã nạp qua TWRP. Hash BOOT và cả 13 hash bảo vệ khớp.
+Bài `auto-full` qua 845 MHz rồi mất USB ngay sau lệnh PSCDC pha 2
+đi 676 MHz. Tại đây, Ubuntu chưa khởi động, DT không kích hoạt
+`samsung,hero2lte-unused-rails-off` và driver tắt GPU không được nạp.
+Readback trước thử cho thấy BUCK1, BUCK6, BUCK7, BUCK8, LDO8, LDO9
+và LDO11 đều bật. Vì vậy không cần thao tác tắt rail của Ubuntu
+để tái hiện lỗi.
+
+Kernel Samsung 4.4 trong TWRP trên cùng máy đã qua hai vòng
+845 ↔ 676 MHz bằng yêu cầu QoS tạm thời với cache đã tháo mount.
+Ở 845 MHz hai kernel có cùng BUCK1 VSEL `44`. 4.4 ghi nhận
+BUCK1 CTRL1 `98`, LDO9 `56` và LDO9 DVS `8e`. Bản 7.3 trước thử
+ở 845 MHz có BUCK1 CTRL1 `d8`, LDO9 `d6` và LDO9 DVS `8e`.
+Samsung 3.18/4.4 đặt BUCK1 do PWREN_MIF điều khiển và LDO9 chế độ
+standby. Chênh lệch nằm ở hai bit chế độ, điện áp danh định giống nhau.
+
+Tùy chọn `--vendor-rails` trên bộ thu chỉ dùng cho gói thử RAM không
+có UFS/MMC. Module thử đổi đúng hai trường chế độ đã đo, giữ nguyên
+bộ chọn điện áp, các bit khác và các rail GPU. Trả về chế độ trước
+khi rời dải BUS3. Không áp dụng trên Ubuntu.
+
+Phép thử chế độ nguồn đọc lại `buck1_ctrl=98 ldo9=56` trước giao dịch
+845 → 676. Pha 1 và kiểm BUS3/CCORE/DREX đạt. Pstore dừng tiếp ở
+`trigger phase 2 sci=400 smc=338`, máy mất USB rồi trở lại bản RAM.
+Thay riêng hai mode của PMIC không giải quyết sự cố. Module chỉ lưu
+trong RAM, kernel thử trên BOOT vẫn là `086fd6b67`.
+
+Tùy chọn tách riêng `--samsung318-timing` lấy đúng cách chọn bảng trong
+`pwrcal_dmc_set_dvfs()` của Samsung 3.18 khi bước chuyển tạm là
+528 MHz. Firmware trên máy dùng lookup OPP 546 MHz theo cách đó,
+thay cho hàng chuyển tạm số 13 của 4.4. Không trộn tùy chọn này
+với chế độ nguồn thử nghiệm. Lệnh PSCDC, điện áp, PHY 676 MHz và
+các nấc bên ngoài đường chuyển tạm giữ cách xử lý hiện tại.

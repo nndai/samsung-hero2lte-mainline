@@ -55,7 +55,7 @@ static struct {
 	int error, completed, training_waits, bus3_refs;
 	unsigned int records, writes, updates, bank, target;
 	u32 ccore_div, int_req, uv, target_uv, mr14, mr22;
-	bool high_vth;
+	bool high_vth, samsung318_timing;
 } trial;
 
 static void record_mr_command(u32 addr, u32 value);

@@ -69,6 +69,14 @@ static bool mif_bus3_trial, mif_cold;
 module_param(mif_bus3_trial, bool, 0400);
 MODULE_PARM_DESC(mif_bus3_trial, "Include ECT BUS3 rows at 676, 546 and 421 MHz");
 
+static bool mif_samsung318_timing;
+module_param(mif_samsung318_timing, bool, 0400);
+MODULE_PARM_DESC(mif_samsung318_timing, "Compare the Samsung 3.18 timing lookup on RAM-only BUS3 trials");
+
+static bool mif_vendor_rails, mif_vendor_rails_active;
+module_param(mif_vendor_rails, bool, 0400);
+MODULE_PARM_DESC(mif_vendor_rails, "Compare Samsung BUCK1 and LDO9 modes on RAM-only BUS3 trials");
+
 static bool mif_pll_trial;
 module_param(mif_pll_trial, bool, 0400);
 MODULE_PARM_DESC(mif_pll_trial, "Samsung Vth command qualification for adjacent PLL transitions");
@@ -1005,6 +1013,54 @@ static int mif_set_ldo_dvs_control(u32 value)
 	return raw == expected ? 0 : -EIO;
 }
 
+/*
+ * Match the donor DTS initial modes: BUCK1 PWREN_MIF and LDO9 standby.
+ * The PMIC sequence and SELMIF were checked at probe. Keep VSEL and
+ * every unrelated bit intact. Only used with the isolated watchdog trial.
+ */
+static int mif_set_vendor_rail_modes(bool active)
+{
+	const unsigned int mask = S2MPS16_ENABLE_MASK;
+	unsigned int buck1, ldo9;
+	unsigned int old_buck1 = active ? 0xc0 : 0x80;
+	unsigned int old_ldo9 = active ? 0xc0 : 0x40;
+	unsigned int new_buck1 = active ? 0x80 : 0xc0;
+	unsigned int new_ldo9 = active ? 0x40 : 0xc0;
+	int ret;
+
+	ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_B1CTRL1, &buck1);
+	if (!ret)
+		ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_L9CTRL, &ldo9);
+	if (ret)
+		return ret;
+	if ((buck1 & mask) != old_buck1 || (ldo9 & mask) != old_ldo9)
+		return -EILSEQ;
+
+	/* Establish the SRAM mode before handing the MIF buck to PWREN. */
+	if (active) {
+		ret = regmap_update_bits(live_pmic, S2MPS16_REG_L9CTRL, mask, new_ldo9);
+		if (!ret)
+			ret = regmap_update_bits(live_pmic, S2MPS16_REG_B1CTRL1, mask, new_buck1);
+	} else {
+		ret = regmap_update_bits(live_pmic, S2MPS16_REG_B1CTRL1, mask, new_buck1);
+		if (!ret)
+			ret = regmap_update_bits(live_pmic, S2MPS16_REG_L9CTRL, mask, new_ldo9);
+	}
+	if (!ret)
+		ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_B1CTRL1, &buck1);
+	if (!ret)
+		ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_L9CTRL, &ldo9);
+	if (ret)
+		return ret;
+	if ((buck1 & mask) != new_buck1 || (ldo9 & mask) != new_ldo9 ||
+	    (ldo9 & ~mask) != (boot_mem.ldo & ~mask))
+		return -EIO;
+	mif_vendor_rails_active = active;
+	mif_trace("hero_mif: Samsung rail modes active=%u buck1_ctrl=%02x ldo9=%02x\n",
+		  active, buck1, ldo9);
+	return 0;
+}
+
 static int mif_check_mem_state(bool trace)
 {
 	struct mif_mem_state mem;
@@ -1012,7 +1068,9 @@ static int mif_check_mem_state(bool trace)
 
 	if (ret)
 		return ret;
-	if (mem.vsel != boot_mem.vsel || (mif_pll_trial && mem.ldo != boot_mem.ldo) ||
+	if (mem.vsel != boot_mem.vsel ||
+	    (mif_pll_trial && mem.ldo != (mif_vendor_rails_active ?
+	     (boot_mem.ldo & ~S2MPS16_ENABLE_MASK) | 0x40 : boot_mem.ldo)) ||
 	    mem.dvs != ((boot_mem.dvs & ~MIF_DVS_MASK) | asv.mif_dvs))
 		ret = -EILSEQ;
 	if (ret)
@@ -1133,6 +1191,7 @@ static int hardware_switch(void *arg)
 	dfsmif_paraset = 0;
 	switching_mode = false;
 	trial.target = to;
+	trial.samsung318_timing = mif_samsung318_timing;
 	trial.bus3_refs = (mif_levels[live_level] > BUS3_PLL_ENABLE_THRESHOLD) +
 			  !matrix[live_level][0];
 	trial.high_vth = mif_levels[live_level] >= DEVFREQ_MIF_BUCK_CTRL;
@@ -1179,8 +1238,16 @@ static int hardware_switch(void *arg)
 		}
 		mif_dvs_active = true;
 	}
+	if (mif_vendor_rails && !matrix[to][0] && matrix[live_level][0]) {
+		ret = mif_set_vendor_rail_modes(true);
+		if (ret)
+			goto fail;
+	}
 	mif_trace("hero_mif: start %u -> %u kHz via %u kHz\n",
 		 data.old_freq, data.new_freq, data.switch_freq);
+	if (mif_samsung318_timing && data.switch_freq == 528000)
+		mif_trace("hero_mif: Samsung 3.18 528 MHz timing OPP row=%u\n",
+			  convert_to_level(528 * MHZ));
 	mif_live = true;
 	ret = replay_devfreq(&data);
 	mif_live = false;
@@ -1210,6 +1277,11 @@ static int hardware_switch(void *arg)
 			goto fail;
 		if (!to)
 			mif_dvs_active = false;
+	}
+	if (mif_vendor_rails_active && matrix[to][0]) {
+		ret = mif_set_vendor_rail_modes(false);
+		if (ret)
+			goto fail;
 	}
 	live_level = to;
 	live_switches++;
@@ -1331,6 +1403,11 @@ static int mif_step(unsigned int to)
 	int ret;
 
 	lockdep_assert_held(&bus_lock);
+	if ((mif_vendor_rails || mif_samsung318_timing) &&
+	    (IS_ENABLED(CONFIG_SCSI_UFSHCD) || IS_ENABLED(CONFIG_MMC) ||
+	     !inspect_only || !mif_bus3_trial ||
+	     !of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test")))
+		return -EPERM;
 	ret = mif_check_profile();
 	if (ret)
 		return ret;
