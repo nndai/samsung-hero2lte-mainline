@@ -24,7 +24,7 @@ def fixture(full, floor=421, trial=False, echo=False):
     up = down = 0
     for i, mhz in enumerate(rates):
         step = i - manual
-        auto_counts = (18, 23, 23, 23, 24, 30, 36) if trial else (27, 35, 35, 35, 36, 45, 54)
+        auto_counts = (18, 23, 23, 23, 24, 30, 36) if floor == 845 else (27, 35, 35, 35, 36, 45, 54)
         count = i if step <= 0 else auto_counts[step - 1]
         state = (f'khz={mhz}000 switches={count} armed={int(i > 0)} '
                  f'complete={int(step in (0, 7))} error=0')
@@ -74,6 +74,24 @@ def fixture(full, floor=421, trial=False, echo=False):
 
 
 class MifCapture(unittest.TestCase):
+    def test_combined_bus_sweep(self):
+        opps = [690, 680, 670, 660, 650, 640, 630, 620, 610, 600, 468, 400, 336, 255, 200]
+        bus = [528] * 3 + [468] * 2 + [400] * 7 + [336, 264, 200]
+        rows = ['INT_OPPS ' + ' '.join(str(i * 1000000) for i in reversed(opps))]
+        sweep = [f'INT_OK id={o} bus0={b}' for o, b in zip(opps, bus)]
+        rows += sweep + sweep[-2::-1]
+        for rate in (421, 1716, 1716, 1716, 1794, 421, 1794):
+            vote = {421: 200000, 1716: 336000, 1794: 400000}[rate]
+            rows.append(f'INT_AUTO mif={rate} floor={vote} actual={vote * 1000}')
+        rows += ['MIF_VTH trial=1 up=3 down=3 unconfirmed=3 no_echo=1',
+                 'INT_MIF_FULL_SWEEP=PASS', 'MIF_RAM_TEST=PASS']
+        data = fixture(True, trial=True).replace(b'MIF_RAM_TEST=PASS', '\n'.join(rows).encode())
+        self.assertEqual(len(verify(data, 'auto-full', False)), 26)
+        for old in (b'INT_OK id=680 bus0=528', b'INT_OPPS ', b'INT_MIF_FULL_SWEEP=PASS',
+                    b'INT_AUTO mif=421', b'up=3 down=3', b'INT_OK id=255 bus0=264'):
+            with self.assertRaises(RuntimeError):
+                verify(data.replace(old, b'bad', 1), 'auto-full', False)
+
     def test_native_ufs_checks_every_phase(self):
         rates = capture['PROFILES']['auto-pll']
         markers = [f'MIF_UFS_RW_OK {rate if i else "baseline"} {"a" * 64}'.encode()

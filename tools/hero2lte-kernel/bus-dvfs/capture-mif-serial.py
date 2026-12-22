@@ -53,7 +53,7 @@ SWEEP = ALL + ALL[-2::-1]
 STOP_LOW = ('low-pll', 'bus3-entry', 'lower')
 PLL_TRIAL = ('vth-pll', 'auto-pll')
 # This handset's ASV v8 BUCK1 selectors, independently of the ADC log.
-PLL_VSEL = dict(zip(PLL, (100, 100, 96, 90, 77, 71, 68)))
+PLL_VSEL = dict(zip(ALL, (100, 100, 96, 90, 77, 71, 68, 60, 60, 48)))
 
 
 def console_bytes(data):
@@ -155,11 +155,38 @@ def verify_capture(data, profile, require_ufs):
     if require_ufs or reads or 'MIF_UFS_RO_TEST=PASS' in lines:
         expected = [f'MIF_UFS_READ_OK {rate if i else "baseline"} {part}'
                     for i, rate in enumerate(rates) for part in ('sda14', 'sda18')]
-        if (profile not in ('upper', 'auto', 'auto-pll') or reads != expected or
+        if (profile not in ('upper', 'auto', 'auto-pll', 'auto-full') or reads != expected or
                 lines.count('MIF_UFS_RO_TEST=PASS') != 1):
             raise RuntimeError('incomplete or unexpected read-only UFS checks')
-        if profile == 'auto-pll':
+        if profile in ('auto-pll', 'auto-full'):
             verify_ufs_hashes(lines, rates)
+
+    expanded = profile == 'auto-full' and any(
+        line.startswith(('INT_OPPS ', 'INT_OK ', 'INT_AUTO ', 'INT_MIF_FULL_SWEEP=')) for line in lines)
+    if expanded:
+        if lines.count('INT_MIF_FULL_SWEEP=PASS') != 1:
+            raise RuntimeError('missing combined INT/MIF completion marker')
+        levels = [690, 680, 670, 660, 650, 640, 630, 620, 610, 600, 468, 400, 336, 255, 200]
+        clocks = [528]*3 + [468]*2 + [400]*7 + [336, 264, 200]
+        opps = 'INT_OPPS ' + ' '.join(str(i * 1000000) for i in reversed(levels))
+        if [s for s in lines if s.startswith('INT_OPPS ')] != [opps]:
+            raise RuntimeError('wrong advertised INT levels')
+        seq = [f'INT_OK id={opp} bus0={bus}' for opp, bus in zip(levels, clocks)]
+        expected = seq + seq[-2::-1]
+        if reads or writes:
+            expected = [row for row in expected if 'id=200 ' not in row]
+        if [s for s in lines if s.startswith('INT_OK ')] != expected:
+            raise RuntimeError('incomplete INT sweep or BUS0 mismatch')
+        events = [s.split()[1:] for s in lines if s.startswith('INT_AUTO ')]
+        if len(events) != len(AUTO[profile]) - 1:
+            raise RuntimeError('incomplete INT QoS trace')
+        for values, (_, _, rate, _) in zip(events, AUTO[profile][1:]):
+            fields = {k: int(v) for k, v in (s.split('=') for s in values)}
+            floor = max(INT_MIN[rate], 255000 if reads or writes else 0)
+            if (fields['mif'] != rate or fields['floor'] != floor or
+                    fields['actual'] < floor * 1000 or fields['actual'] not in
+                    {opp * 1000000 for opp in levels}):
+                raise RuntimeError('wrong INT domain vote')
 
     starts = [i for i, line in enumerate(lines) if line.startswith('MIF_SOURCE ')]
     if len(starts) != len(rates):
@@ -193,7 +220,7 @@ def verify_capture(data, profile, require_ufs):
         state = (f'khz={rate * 1000} switches={switches} armed={int(i > 0)} '
                  f'complete={int(complete)} error=0')
         floor = INT_MIN[rate]
-        if profile == 'auto-pll' and (reads or writes):
+        if profile in ('auto-pll', 'auto-full') and (reads or writes):
             floor = max(floor, 255000)
         if phase[0] != f'MIF_SOURCE {state} int_khz={floor if i else 0}':
             raise RuntimeError(f'wrong MIF state or INT request at phase {i}')
@@ -235,7 +262,7 @@ def verify_capture(data, profile, require_ufs):
         if (pmic['buck7_vsel'] != boot['buck7_vsel'] or pmic['dvs'] != expected_dvs
                 or pmic['asv_dvs'] != boot['asv_dvs']):
             raise RuntimeError(f'BUCK7 or LDO9 DVS mismatch at phase {i}')
-        if profile in PLL_TRIAL:
+        if profile in PLL_TRIAL or expanded:
             if pmic['buck1_vsel'] != PLL_VSEL[rate]:
                 raise RuntimeError(f'wrong BUCK1 ASV voltage at phase {i}')
             if (pmic['buck7_vsel'], pmic['ldo9'], pmic['dvs'], pmic['asv_dvs']) != (
@@ -260,8 +287,10 @@ def verify_capture(data, profile, require_ufs):
                 echoes.append(not no_echo)
             marker = (f'MIF_VTH trial=1 up={up} down={down} '
                       f'unconfirmed={missed} no_echo={no_echo}')
+            # Expanded captures print a final readback after stopping retention.
+            copies = 2 if expanded and i == len(rates) - 1 else 1
             if (no_echo and boot['vth'] or
-                    [s for s in phase if s.startswith('MIF_VTH ')] != [marker]):
+                    [s for s in phase if s.startswith('MIF_VTH ')] != [marker] * copies):
                 raise RuntimeError(f'wrong Vth command evidence at phase {i}')
         if crossed and pmic['vth'] != (4 if rate >= 1539 and not no_echo else 0):
             raise RuntimeError(f'Vth readback mismatch at phase {i}')
@@ -273,6 +302,8 @@ def verify_capture(data, profile, require_ufs):
             raise RuntimeError(f'BUCK1 selector and voltage disagree at phase {i}')
         values = [float(s.split('power_mw=')[1]) for s in samples]
         results.append((rate, mean(values)))
+    if expanded and (up != down or up != 3):
+        raise RuntimeError('incomplete Vth crossings in full sweep')
     if profile in PLL_TRIAL:
         commands = [s.split('hero_mif: Vth requested=')[1] for s in lines
                     if 'hero_mif: Vth requested=' in s]
@@ -293,7 +324,7 @@ def verify_capture(data, profile, require_ufs):
     return results
 
 
-def wait_int_ready(port, record, attempts=30, fixed=False):
+def wait_int_ready(port, record, attempts=30, fixed=False, expanded=False):
     """Keep MIF at its boot clock through the INT boot QoS release."""
     for n in range(attempts):
         path = b'/sys/class/devfreq/hero-int/'
@@ -305,7 +336,7 @@ def wait_int_ready(port, record, attempts=30, fixed=False):
         rates = [line for line in data.splitlines() if line.isdigit()]
         if rates == ([b'528000000'] * 2 if fixed else [b'400000000']):
             return
-        if fixed or rates != [b'528000000']:
+        if fixed or rates != ([b'690000000'] if expanded else [b'528000000']):
             raise RuntimeError('unexpected INT clock before MIF trial')
         if n + 1 < attempts:
             time.sleep(2)
@@ -330,7 +361,7 @@ def connect(timeout, path):
 
 
 def capture(log, probe_only, path, repair_taskset, command, meter, controller,
-            profile, require_ufs, previous=False, packaged=False):
+            profile, require_ufs, previous=False, packaged=False, trace_int=False):
     import serial
 
     with connect(35, path) as port, log.open('xb') as output:
@@ -380,6 +411,18 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             port.write(f'echo "{hashed}  {dest}" | sha256sum -c - && /bin/echo MIF_HASH_OK\n'.encode())
             record(8, b"\nMIF_HASH_OK\n")
 
+        if trace_int:
+            port.write(b'cat /proc/sys/kernel/hostname /sys/module/hero_bus/parameters/mif_trial; '
+                       b'ls /sys/class/block; /bin/echo INT_TRACE_END\n')
+            state = record(5, b'\nINT_TRACE_END\n').splitlines()
+            if (b'hero2lte-mif-ram' not in state or
+                    b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in state or
+                    any(re.search(rb'\b(?:sd[a-z]|mmcblk[0-9])', s) for s in state)):
+                raise RuntimeError('INT trace requires fresh isolated RAM without UFS or SD')
+            upload(Path(__file__).with_name('int-trace') / 'int_trace.ko', '/run/int_trace.ko')
+            port.write(b'insmod /run/int_trace.ko && /bin/echo INT_TRACE_READY\n')
+            record(5, b'\nINT_TRACE_READY\n')
+
         args = 'inspect_only=1'
         ubuntu_overlay = False
         cycle = '/probe/mif-cycle.sh'
@@ -421,7 +464,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             return
         if probe_only:
             return
-        wait_int_ready(port, record, fixed=ubuntu_overlay)
+        wait_int_ready(port, record, fixed=ubuntu_overlay, expanded=profile == 'auto-full')
         if repair_taskset:
             port.write(b"sed -i '/taskset -c 4/d; s/taskset -c 0 //' /probe/mif-cycle.sh\n")
         job = f"sh {cycle} 8 {profile} {int(require_ufs)}"
@@ -473,7 +516,14 @@ if __name__ == '__main__':
                         help='load the controller and test from the verified BOOT package')
     parser.add_argument('--profile', choices=PROFILES, default='adjacent')
     parser.add_argument('--require-ufs', action='store_true', help='check the read-only UFS trial')
+    parser.add_argument('--trace-int', action='store_true',
+                        help='read ISP0 mux transitions on the isolated auto-full RAM test')
     options = parser.parse_args()
+    if options.trace_int and (options.profile != 'auto-full' or options.require_ufs or
+                              options.command or options.probe_only or options.previous or
+                              options.verify_log or options.meter or options.controller or
+                              options.repair_taskset or options.packaged_controller):
+        parser.error('--trace-int requires an isolated auto-full run')
     if options.packaged_controller and (options.profile not in PLL_TRIAL or options.controller
                                         or options.previous or options.verify_log):
         parser.error('--packaged-controller requires a live PLL trial without --controller')
@@ -481,8 +531,8 @@ if __name__ == '__main__':
         if (options.command or options.repair_taskset or options.controller or options.meter
                 or options.require_ufs or options.probe_only):
             parser.error('--previous only reads the saved pstore trail')
-    if options.require_ufs and options.profile not in ('upper', 'auto', 'auto-pll'):
-        parser.error('--require-ufs requires --profile upper, auto or auto-pll')
+    if options.require_ufs and options.profile not in ('upper', 'auto', 'auto-pll', 'auto-full'):
+        parser.error('--require-ufs requires --profile upper, auto, auto-pll or auto-full')
     if options.verify_log:
         if (options.port or options.probe_only or options.previous or options.repair_taskset
                 or options.command or options.controller or options.meter):
@@ -491,4 +541,4 @@ if __name__ == '__main__':
     else:
         capture(options.log, options.probe_only, options.port, options.repair_taskset,
                 options.command, options.meter, options.controller, options.profile,
-                options.require_ufs, options.previous, options.packaged_controller)
+                options.require_ufs, options.previous, options.packaged_controller, options.trace_int)

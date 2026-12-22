@@ -84,9 +84,14 @@ static int dfs_trans_mux(int level)
 		if (clk_is_match(clk_get_parent(cmux[i]), source[level][i]))
 			continue;
 		ret = clk_set_parent(cmux[i], source[level][i]);
-		if (ret || verify_mux(i, level)) {
-			pr_err("hero_bus: mux %s failed\n", members[i].name);
-			return ret ?: -ETIMEDOUT;
+		if (!ret)
+			ret = verify_mux(i, level);
+		if (ret) {
+			pr_err("hero_bus: mux %s parent=%u con=%08x stat=%08x: %d\n",
+			       members[i].name, src[level][i],
+			       readl(top + members[i].con),
+			       readl(top + members[i].con + 0x300), ret);
+			return ret;
 		}
 	}
 	return 0;

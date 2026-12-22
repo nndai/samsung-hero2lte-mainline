@@ -2665,16 +2665,25 @@ static const struct samsung_cmu_info top_cmu_info __initconst = {
 static void __init exynos8890_cmu_top_init(struct device_node *np)
 {
 	unsigned int i;
-
+	bool full_bus = of_property_read_bool(of_root, "samsung,hero2lte-full-bus-dvfs");
 	bool ram = !IS_ENABLED(CONFIG_SCSI_UFSHCD) && !IS_ENABLED(CONFIG_MMC) &&
 		   of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test") &&
 		   !of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test");
 
 	if (of_machine_is_compatible("samsung,hero2lte") &&
-	    (ram || of_property_read_bool(of_root, "samsung,hero2lte-full-bus-dvfs"))) {
-		for (i = 0; i < ARRAY_SIZE(top_pll_clks); i++)
+	    (ram || full_bus)) {
+		for (i = 0; i < ARRAY_SIZE(top_pll_clks); i++) {
 			if (top_pll_clks[i].id == CLK_FOUT_BUS3_PLL)
 				top_pll_clks[i].type = pll_14170_bus3;
+
+			/*
+			 * Samsung keeps BUS2 available to the AP until handing
+			 * clock control to CP. INT ECT rows can leave ISP0
+			 * selecting BUS2 even without an ISP clock consumer.
+			 */
+			if (full_bus && top_pll_clks[i].id == CLK_FOUT_BUS2_PLL)
+				top_pll_clks[i].flags |= CLK_IS_CRITICAL;
+		}
 	}
 
 	exynos8890_init_clocks(np, &top_cmu_info);
