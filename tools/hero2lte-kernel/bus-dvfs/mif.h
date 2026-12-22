@@ -58,7 +58,7 @@ static struct {
 	bool high_vth;
 } trial;
 
-static void record_mr(u32 addr, u32 value);
+static void record_mr_command(u32 addr, u32 value);
 static bool mif_live;
 static void __iomem *mif_register(u32 id);
 static void mif_live_trigger_pscdc(u32 ctrl);
@@ -99,7 +99,7 @@ static void pwrcal_writel(void *addr, u32 value)
 		trial.records++;
 	shadow[i].id = id;
 	shadow[i].value = value;
-	record_mr(id, value);
+	record_mr_command(id, value);
 	trial.writes++;
 }
 
@@ -125,19 +125,38 @@ static u32 pwrcal_readl(void *addr)
 static int mif_wait_training(int n);
 #include "samsung-dram.h"
 
-static void record_mr(u32 addr, u32 value)
+static void record_mr_command(u32 addr, u32 value)
 {
-	unsigned int i, mr = (value >> 20) & 0x3f;
+	unsigned int i, mr;
+	u32 bank, row, payload, expected;
 
-	if (addr == (unsigned long)ModeRegAddr) {
-		if (mr == DRAM_MR14)
+	if (value != 0x10)
+		return;
+	if (addr == (unsigned long)MprMrCtl) {
+		mr = (pwrcal_readl(ModeRegAddr) >> 20) & 0x3f;
+		if (mr != DRAM_MR14 && mr != DRAM_MR22)
+			return;
+		bank = !trial.completed;
+		row = bank ? trial.bank : trial.target;
+		payload = pwrcal_readl(ModeRegWrData);
+		if (mr == DRAM_MR14) {
+			expected = g_dram_dfs_table[row].DirectCmd_MR14;
 			trial.mr14++;
-		else if (mr == DRAM_MR22)
+		} else {
+			expected = g_dram_dfs_table[row].DirectCmd_MR22;
 			trial.mr22++;
+		}
+		if (payload != expected)
+			trial.error = -EBADMSG;
+		return;
 	}
-	for (i = 0; i < PHY_CH_ALL; i++)
-		if (addr == SMC0_BASE + i * 0x10000 && mr == DRAM_MR14)
+	for (i = 0; i < PHY_CH_ALL; i++) {
+		unsigned long base = SMC0_BASE + i * 0x10000;
+
+		if (addr == base + 4 &&
+		    ((pwrcal_readl((void *)base) >> 20) & 0x3f) == DRAM_MR14)
 			trial.mr14++;
+	}
 }
 
 static int mif_wait_training(int n)

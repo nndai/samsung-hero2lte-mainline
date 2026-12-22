@@ -225,3 +225,15 @@ từng kênh và từng rank.
 Sai lệch này vẫn có thể tồn tại khi mọi thanh ghi timing DREX
 đều đọc đúng. Bài đo đó chưa đọc mode register của chip DRAM.
 Chưa có kết quả build hoặc chạy phần cứng cho thay đổi này.
+
+Cây tham chiếu đã clone vào `/home/dai/ss7e/src/kernel-samsung-318`
+tại đúng commit nêu trên. So sánh lại bước 528 MHz cho thấy 3.18
+chỉ dùng hàng timing riêng cho bước 936 MHz. 4.4 dùng hàng riêng
+cho cả 936 và 528 MHz. ECT đang dùng có đủ 12 hàng OPP và hai hàng
+chuyển tiếp. Giữ quy tắc 4.4 cho 528 MHz để dùng đúng hàng dành riêng
+trong firmware hiện tại. Phần MR14 lấy từ 3.18 áp dụng sau khi chọn
+hàng, nên không cần thay đổi quy tắc chọn timing.
+
+Kiểm tra mô phỏng nay đếm tại thời điểm phát lệnh mode register,
+đối chiếu giá trị MR14 và MR22 broadcast với hàng ECT của từng pha.
+Điều này bắt được cả lỗi chọn sai thanh ghi lẫn sai payload.
