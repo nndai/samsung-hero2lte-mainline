@@ -1,43 +1,71 @@
 #!/bin/busybox sh
 # SPDX-License-Identifier: GPL-2.0-only
-set -eu
 export PATH=/bin
-busybox --install -s /bin
-mount -t devtmpfs devtmpfs /dev
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mount -t configfs configfs /sys/kernel/config
-hostname hero2lte-samsung44-ram
-# Keep the original vendor drivers for the reference kernel. Do not
-# mount storage and use the block-layer read-only flag for any disks.
+
+mark() {
+	printf '<5>hero_mif44-init: %s\n' "$*" > /dev/kmsg
+}
+
+# Never let PID 1 exit if a setup step fails.
+wait_for_recovery() {
+	mark "$*"
+	while :; do /bin/busybox sleep 30; done
+}
+
+mark "enter"
+busybox --install -s /bin || wait_for_recovery "busybox applets failed"
+mount -t devtmpfs devtmpfs /dev || wait_for_recovery "devtmpfs failed"
+mount -t proc proc /proc || wait_for_recovery "proc failed"
+mount -t sysfs sysfs /sys || wait_for_recovery "sysfs failed"
+mark "virtual filesystems mounted"
+hostname hero2lte-samsung44-ram || wait_for_recovery "hostname failed"
+
+# Failed storage isolation blocks the comparison, but still permits diagnostics.
+ready=1
 for disk in /sys/block/sd* /sys/block/mmcblk*; do
 	[ -r "$disk/dev" ] || continue
 	dev="/dev/${disk##*/}"
-	test -b "$dev"
-	busybox blockdev --setro "$dev"
-	test "$(cat "$disk/ro")" = 1
-done
-g=/sys/kernel/config/usb_gadget/mif44
-mkdir -p "$g"
-cd "$g"
-echo 0x1d6b > idVendor
-echo 0x0104 > idProduct
-echo 0x02 > bDeviceClass
-mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/acm.usb0
-echo SS7E-SAMSUNG44-MIF > strings/0x409/serialnumber
-echo 'S7 edge Samsung 4.4 MIF trace' > strings/0x409/product
-echo Samsung > strings/0x409/manufacturer
-echo 'RAM-only console' > configs/c.1/strings/0x409/configuration
-ln -s functions/acm.usb0 configs/c.1/acm.usb0
-for udc in /sys/class/udc/*; do
-	[ -e "$udc" ] || continue
-	echo "${udc##*/}" > UDC && break
-done
-cd /
-while :; do
-	if [ -c /dev/ttyGS0 ]; then
-		echo 'Samsung 4.4 RAM reference ready' > /dev/ttyGS0
-		busybox sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1
+	if ! test -b "$dev" || ! busybox blockdev --setro "$dev" ||
+	   ! test "$(cat "$disk/ro")" = 1; then
+		mark "cannot set ${disk##*/} read-only"
+		ready=0
 	fi
-	sleep 1
+done
+if [ "$ready" = 1 ]; then
+	touch /probe/storage-ro
+fi
+mark "storage isolation=$ready"
+
+mkdir -p /sys/kernel/config || wait_for_recovery "configfs mountpoint missing"
+mount -t configfs configfs /sys/kernel/config || wait_for_recovery "configfs failed"
+mark "configfs mounted"
+g=/sys/kernel/config/usb_gadget/mif44
+mkdir -p "$g" && cd "$g" || wait_for_recovery "USB gadget setup failed"
+echo 0x1d6b > idVendor &&
+echo 0x0104 > idProduct &&
+echo 0x02 > bDeviceClass &&
+mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/acm.usb0 &&
+echo SS7E-SAMSUNG44-MIF > strings/0x409/serialnumber &&
+echo 'S7 edge Samsung 4.4 MIF trace' > strings/0x409/product &&
+echo Samsung > strings/0x409/manufacturer &&
+echo 'RAM-only console' > configs/c.1/strings/0x409/configuration &&
+ln -s functions/acm.usb0 configs/c.1/acm.usb0 ||
+	wait_for_recovery "USB descriptors failed"
+mark "USB descriptors ready"
+while :; do
+	for udc in /sys/class/udc/*; do
+		[ -e "$udc" ] || continue
+		if echo "${udc##*/}" > UDC; then
+			mark "USB bound to ${udc##*/}"
+			cd /
+			while :; do
+				if [ -c /dev/ttyGS0 ]; then
+					echo 'Samsung 4.4 RAM reference ready' > /dev/ttyGS0
+					busybox sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1
+				fi
+				sleep 1
+			done
+		fi
+	done
+	sleep 2
 done

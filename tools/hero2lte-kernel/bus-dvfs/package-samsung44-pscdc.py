@@ -77,6 +77,8 @@ def main():
     cpio = bytearray()
     for inode, (name, mode, payload) in enumerate(entries, 1):
         CPIO.entry(cpio, name, inode, mode, payload)
+    CPIO.entry(cpio, 'dev/console', len(entries) + 1, stat.S_IFCHR | 0o600, rdev=(5, 1))
+    CPIO.entry(cpio, 'dev/kmsg', len(entries) + 2, stat.S_IFCHR | 0o600, rdev=(1, 11))
     CPIO.entry(cpio, 'TRAILER!!!', 0, 0)
     ramdisk = gzip.compress(cpio, mtime=0)
 

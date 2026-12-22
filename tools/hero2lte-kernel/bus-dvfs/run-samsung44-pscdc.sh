@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
 test "$(hostname)" = hero2lte-samsung44-ram
+test -e /probe/storage-ro
 case "$(uname -r)" in 4.4.*) ;; *) exit 2 ;; esac
 for disk in /sys/block/sd* /sys/block/mmcblk*; do
 	[ -r "$disk/dev" ] || continue

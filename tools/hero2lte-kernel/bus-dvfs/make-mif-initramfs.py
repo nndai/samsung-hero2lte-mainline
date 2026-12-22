@@ -27,10 +27,10 @@ def extract(archive, name):
             return payload
     raise ValueError(name)
 
-def entry(out, name, inode, mode, data=b''):
+def entry(out, name, inode, mode, data=b'', rdev=(0, 0)):
     key = name.encode() + b'\0'
     out.extend(b'070701' + ''.join(f'{x:08x}' for x in
-        (inode, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(key), 0)).encode() + key)
+        (inode, mode, 0, 0, 1, 0, len(data), 0, 0, *rdev, len(key), 0)).encode() + key)
     out.extend(bytes(-len(out) % 4))
     out.extend(data)
     out.extend(bytes(-len(out) % 4))
