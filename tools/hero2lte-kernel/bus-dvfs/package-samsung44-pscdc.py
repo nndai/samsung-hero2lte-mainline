@@ -30,9 +30,22 @@ def main():
     base = args.baseline.read_bytes()
     if len(base) != BOOT_LIMIT or sha(base) != args.sha256:
         raise ValueError('Unexpected BOOT baseline')
-    dtbh = parse_boot(boot_prefix(base)).dtb
-    if sha(dtbh) != BOOTLOADER_DTBH[BOOTLOADER]:
-        raise ValueError('Unexpected Samsung board table')
+    if sha(parse_boot(boot_prefix(base)).dtb) != BOOTLOADER_DTBH[BOOTLOADER]:
+        raise ValueError('Unexpected rollback board table')
+    # 4.4 needs the vendor DT bindings, including the Samsung chipid node.
+    # The exact TWRP image is the reference that booted on this board.
+    recovery = args.twrp.read_bytes()
+    if recovery[:8] != b'ANDROID!':
+        raise ValueError('Unexpected recovery header')
+    sizes = struct.unpack_from('<10I', recovery, 8)
+    page, length = sizes[7:9]
+    if page != 2048 or sizes[4] or not length:
+        raise ValueError('Unexpected recovery section layout')
+    start = page + sum((sizes[i] + page - 1) // page * page for i in (0, 2, 4))
+    dtbh = recovery[start:start + length]
+    if dtbh[:4] != b'DTBH' or sha(dtbh) != (
+            '44fee8d8eb8f721ca35dc4f28ba979f074c89850e8c1c24ae9b3297352be19bc'):
+        raise ValueError('Unexpected Samsung recovery DTBH')
     vendor = parse_boot(args.vendor_boot.read_bytes())
     cfg = set((args.build / '.config').read_text().splitlines())
     required = {'CONFIG_USB_CONFIGFS_ACM=y', 'CONFIG_DEVTMPFS=y', 'CONFIG_BLK_DEV_INITRD=y'}
