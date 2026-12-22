@@ -353,3 +353,20 @@ divider đi qua bước chờ và readback, bài thử vẫn mất USB ở
 845 → 676 MHz. Pstore dừng ở marker ngay trước CTRL0 pha 2
 và không có báo lỗi divider. Xem `divider-check-pstore.log`
 trong thư mục thiết bị `ram-086fd6b67`.
+
+### Tạo bản ghi từ donor Samsung 4.4
+
+Cây donor có dấu vết được tách vào
+`/home/dai/ss7e/build/ubuntu-lvm/samsung44-pscdc/source` từ
+`57af758d`. Script `build-samsung44-pscdc.sh` áp patch, dùng
+cấu hình Android đã lưu và toolchain GCC 4.9 sẵn có. Bản RAM bỏ
+UFS, MMC và KernelSU. Nguồn donor này khác commit của TWRP đang
+chạy, nên phải xác minh lại các lần chuyển hai chiều trên cùng
+thiết bị trước khi dùng bản ghi làm mốc.
+
+`package-samsung44-pscdc.py` ghép ramdisk BusyBox và chương trình
+`test-vth44` với header vendor cùng DTBH đã xác nhận cho bootloader
+của máy. Hai ZIP chỉ ghi BOOT và được kiểm bằng applet của TWRP.
+Serial của cổng USB probe là `SS7E-SAMSUNG44-MIF`. Chạy
+`/probe/test-vth44 --bus3` rồi đọc `dmesg` cho các mốc
+`hero_mif44: before` và `hero_mif44: after`.

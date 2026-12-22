@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+test "$(hostname)" = hero2lte-samsung44-ram
+case "$(uname -r)" in 4.4.*) ;; *) exit 2 ;; esac
+test ! -e /sys/block/sda
+test ! -e /sys/block/mmcblk0
+if grep -q '^/dev/block/' /proc/mounts; then
+	exit 2
+fi
+uname -r
+cat /sys/class/devfreq/17000010.devfreq_mif/available_frequencies
+/probe/test-vth44 --bus3
+test "$(dmesg | grep -c 'hero_mif44: before')" -ge 2
+test "$(dmesg | grep -c 'hero_mif44: after')" -ge 2
+dmesg | grep 'hero_mif44:'
