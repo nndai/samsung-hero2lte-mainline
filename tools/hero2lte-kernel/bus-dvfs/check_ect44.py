@@ -197,6 +197,13 @@ def main():
                 print(khz, row[0], row[-1], 'cpu caps',
                       [max((cpu for cpu, floor in minlock(buf, cluster).items()
                             if floor <= khz), default=0) for cluster in ('little', 'big')])
+    # Samsung exynos_mp_cpufreq_parse_minlock() uses the ECT rows, not
+    # the old static DTS fallback. These are the CPU votes in auto-full.
+    for cluster, cpu, expected in (('little', 1586000, 1014000),
+                                   ('big', 1976000, 1539000),
+                                   ('big', 2080000, 1794000)):
+        actual = minlock(buf, cluster).get(cpu)
+        check(actual == expected, (cluster, cpu, actual, expected))
     run_driver(buf, saved)
     print('PASS firmware/4.4 OPP list and captured INT clocks')
 

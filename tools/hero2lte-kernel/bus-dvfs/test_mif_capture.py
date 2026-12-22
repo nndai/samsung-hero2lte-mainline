@@ -20,11 +20,12 @@ def fixture(full, floor=421, trial=False, echo=False):
     rates = descent + descent[-2:2:-1]
     manual = 2 * (len(descent) - 1)
     if full:
-        rates += (1539, 1716, 1794, floor, 1716, 1716, 1716, 1794, floor, 1794)
+        votes = (1716, 1716, 1716) if floor == 845 else (1014, 1539, 1539)
+        rates += (1539, 1716, 1794, floor, *votes, 1794, floor, 1794)
     up = down = 0
     for i, mhz in enumerate(rates):
         step = i - manual
-        auto_counts = (18, 23, 23, 23, 24, 30, 36) if floor == 845 else (27, 35, 35, 35, 36, 45, 54)
+        auto_counts = (18, 23, 23, 23, 24, 30, 36) if floor == 845 else (27, 31, 34, 34, 36, 45, 54)
         count = i if step <= 0 else auto_counts[step - 1]
         state = (f'khz={mhz}000 switches={count} armed={int(i > 0)} '
                  f'complete={int(step in (0, 7))} error=0')
@@ -101,14 +102,15 @@ class MifCapture(unittest.TestCase):
         rows = ['INT_OPPS ' + ' '.join(str(i * 1000000) for i in reversed(opps))]
         sweep = [f'INT_OK id={o} bus0={b}' for o, b in zip(opps, bus)]
         rows += sweep + sweep[-2::-1]
-        for rate in (421, 1716, 1716, 1716, 1794, 421, 1794):
-            vote = {421: 200000, 1716: 336000, 1794: 400000}[rate]
+        for rate in (421, 1014, 1539, 1539, 1794, 421, 1794):
+            vote = {421: 200000, 1014: 200000, 1539: 336000, 1794: 400000}[rate]
             rows.append(f'INT_AUTO mif={rate} floor={vote} actual={vote * 1000}')
         rows += ['MIF_VTH trial=1 up=3 down=3 unconfirmed=3 no_echo=1',
                  'INT_MIF_FULL_SWEEP=PASS', 'MIF_RAM_TEST=PASS']
         data = fixture(True, trial=True).replace(b'MIF_RAM_TEST=PASS', '\n'.join(rows).encode())
         self.assertEqual(len(verify(data, 'auto-full', False)), 26)
-        for old in (b'INT_OK id=680 bus0=528', b'INT_OPPS ', b'INT_MIF_FULL_SWEEP=PASS',
+        for old in (b'khz=1014000 switches=31', b'khz=1539000 switches=34',
+                    b'INT_OK id=680 bus0=528', b'INT_OPPS ', b'INT_MIF_FULL_SWEEP=PASS',
                     b'INT_AUTO mif=421', b'up=3 down=3', b'INT_OK id=255 bus0=264'):
             with self.assertRaises(RuntimeError):
                 verify(data.replace(old, b'bad', 1), 'auto-full', False)

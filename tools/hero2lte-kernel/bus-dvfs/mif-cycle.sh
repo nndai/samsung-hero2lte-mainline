@@ -467,22 +467,33 @@ if [ "$automatic" = 1 ]; then
 	if [ "$expanded" = 1 ]; then
 		echo 200000000 > /sys/class/devfreq/hero-int/min_freq
 	fi
-	# Only change CPU requests. Check both policies, including two
-	# handoffs that must leave RAM at 1716 without a redundant switch.
+	# ECT MINLOCK at A53 1586 and M1 1976. Legacy profiles use
+	# conservative caps. Full-bus policies can use the exact votes.
+	little_vote=1716
+	big_vote=1716
+	little_steps=$((depth-1))
+	big_steps=0
+	if [ "$expanded" = 1 ]; then
+		little_vote=1014
+		big_vote=1539
+		little_steps=4
+		big_steps=3
+	fi
 	count=$((count+depth))
 	auto_phase 442000 728000 "$idle" "$count" 0
 	if [ -z "${MIF_STRESS_DIR:-}" ] && { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; }; then
 		board_power auto
 	fi
 	echo 1586000 > "$a53/scaling_setspeed"
-	count=$((count+depth-1))
-	auto_phase 1586000 728000 1716 "$count" 0
+	count=$((count+little_steps))
+	auto_phase 1586000 728000 "$little_vote" "$count" 0
 	echo 1976000 > "$m1/scaling_setspeed"
-	auto_phase 1586000 1976000 1716 "$count" 0
+	count=$((count+big_steps))
+	auto_phase 1586000 1976000 "$big_vote" "$count" 0
 	echo 442000 > "$a53/scaling_setspeed"
-	auto_phase 442000 1976000 1716 "$count" 0
+	auto_phase 442000 1976000 "$big_vote" "$count" 0
 	echo 2080000 > "$m1/scaling_setspeed"
-	count=$((count+1))
+	count=$((count+depth-little_steps-big_steps))
 	auto_phase 442000 2080000 1794 "$count" 0
 	echo 728000 > "$m1/scaling_setspeed"
 	count=$((count+depth))
