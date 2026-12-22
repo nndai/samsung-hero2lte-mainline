@@ -124,10 +124,18 @@ static int __init meter_init(void)
 		goto put;
 	dev_info(pmic, "ADC control before sampling: %02x %02x\n",
 		 ctrl1, saved_ctrl);
+	/* After a watchdog reset CTRL2 can retain the stream position of
+	 * our own reader. The isolated read-only UFS image uses the same
+	 * initramfs. Still require the exact BUCK1..8 mux below.
+	 */
 	if (saved_ctrl && saved_ctrl != S2MPS16_ADCEN_MASK &&
 	    !((saved_ctrl & 0xf8) == (S2MPS16_ADC_SAMPLE_STREAM & 0xf8) &&
 	      (of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test") ||
-	       of_property_read_bool(of_root, "samsung,hero2lte-g3d-ram-test")))) {
+	       of_property_read_bool(of_root, "samsung,hero2lte-g3d-ram-test") ||
+	       (IS_BUILTIN(CONFIG_SCSI_UFS_READ_ONLY) &&
+		!IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_USERDATA) &&
+		!IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM) &&
+		of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test"))))) {
 		ret = -EBUSY;
 		goto put;
 	}
