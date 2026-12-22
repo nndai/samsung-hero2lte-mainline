@@ -104,10 +104,12 @@ def run_driver(buf, saved):
             item = re.search(r'MEMBER\(' + name + r', (0x\w+), (0x\w+), (\d)\)',
                              (driver/"members.h").read_text())
             for kind, pos in [('MUX', 1), ('DIV', 2)]:
-                register = f"CLK_CON_{kind}_{name}"
+                prefix = 'MOUT' if pos == 1 else 'DOUT'
+                entry = cmu.split(f'{kind}(CLK_{prefix}_TOP_{name},')[1].split(')')[0]
+                register = re.search(r'CLK_CON_\w+', entry)[0]
                 offset = int(re.search(r'#define ' + register + r'\s+(0x\w+)', cmu)[1], 16)
                 check(offset == int(item[pos], 16), register)
-                bits = re.search(r'\b' + register + r',\s*(\d+),\s*(\d+)\)', cmu)
+                bits = re.search(r'\b' + register + r',\s*(\d+),\s*(\d+)', entry)
                 check(int(bits[1]) == (12 if pos == 1 else 0), name)
                 if pos == 1:
                     check(bits[2] == item[3], name + " mux width")
