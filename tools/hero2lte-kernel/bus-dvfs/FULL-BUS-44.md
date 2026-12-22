@@ -432,3 +432,10 @@ Mốc `hero_mif_phy` đọc thêm chế độ DMC, MR13 chờ ghi, điều khi�
 training, offset và hai bank PHY cho cả bốn kênh ở cùng điểm
 giao dịch. Chỉ dùng log của bốn kênh trong cùng một lượt 845 → 676,
 vì donor có thể tự xuống 676 ở các thời điểm khác.
+
+`hero_unused_rails_off()` chỉ chạy nếu DT bật cả đường tắt media
+và `samsung,hero2lte-unused-rails-off`. Danh sách nó ngắt gồm
+BUCK6, LDO11 của GPU, và LDO25/30/31/34/37. BUCK8 dùng chung
+được giữ bật. Bản đối chứng RAM không dùng chính sách này.
+Các phép đo không loại trừ ảnh hưởng của những nguồn đó đến
+các lỗi khác, ví dụ shutdown hoặc resume.
