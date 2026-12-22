@@ -16,6 +16,7 @@
 #include <linux/kmsg_dump.h>
 #include <linux/rcupdate.h>
 #include <linux/reboot.h>
+#include <linux/pstore_ram.h>
 #include <linux/sched/signal.h>
 #include <linux/suspend.h>
 #include <linux/syscalls.h>
@@ -109,10 +110,13 @@ EXPORT_SYMBOL_GPL(emergency_restart);
 
 void kernel_restart_prepare(char *cmd)
 {
+	ramoops_reboot_trace("SS7E restart: command=%s before notifiers\n", cmd ?: "none");
 	blocking_notifier_call_chain(&reboot_notifier_list, SYS_RESTART, cmd);
+	ramoops_reboot_trace("SS7E restart: before device shutdown\n");
 	system_state = SYSTEM_RESTART;
 	usermodehelper_disable();
 	device_shutdown();
+	ramoops_reboot_trace("SS7E restart: after device shutdown\n");
 }
 
 /**
@@ -299,7 +303,9 @@ void kernel_restart(char *cmd)
 	kernel_restart_prepare(cmd);
 	do_kernel_restart_prepare();
 	migrate_to_reboot_cpu();
+	ramoops_reboot_trace("SS7E restart: before syscore shutdown\n");
 	syscore_shutdown();
+	ramoops_reboot_trace("SS7E restart: after syscore shutdown\n");
 	if (!cmd)
 		pr_emerg("Restarting system\n");
 	else

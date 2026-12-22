@@ -452,6 +452,37 @@ static struct ramoops_context oops_cxt = {
 	},
 };
 
+#if IS_BUILTIN(CONFIG_PSTORE_RAM)
+static bool trace_reboot;
+
+bool ramoops_reboot_trace_enabled(void)
+{
+	return READ_ONCE(trace_reboot);
+}
+
+void ramoops_reboot_trace(const char *fmt, ...)
+{
+	struct persistent_ram_zone *prz;
+	char msg[128];
+	va_list args;
+	int len;
+
+	if (!ramoops_reboot_trace_enabled())
+		return;
+
+	prz = READ_ONCE(oops_cxt.mprz);
+	if (!prz)
+		return;
+
+	va_start(args, fmt);
+	len = vscnprintf(msg, sizeof(msg), fmt, args);
+	va_end(args);
+	persistent_ram_write(prz, msg, len);
+	/* Finish the persistent write before an immediate MMIO reset. */
+	mb();
+}
+#endif
+
 static void ramoops_free_przs(struct ramoops_context *cxt)
 {
 	int i;
@@ -856,6 +887,12 @@ static int ramoops_probe(struct platform_device *pdev)
 	 * Update the module parameter variables as well so they are visible
 	 * through /sys/module/ramoops/parameters/
 	 */
+#if IS_BUILTIN(CONFIG_PSTORE_RAM)
+	if (pdata->pmsg_size &&
+	    of_property_read_bool(dev_of_node(dev), "samsung,hero2lte-reboot-trace"))
+		WRITE_ONCE(trace_reboot, true);
+#endif
+
 	mem_size = pdata->mem_size;
 	mem_address = pdata->mem_address;
 	record_size = pdata->record_size;
@@ -886,6 +923,9 @@ static void ramoops_remove(struct platform_device *pdev)
 {
 	struct ramoops_context *cxt = &oops_cxt;
 
+#if IS_BUILTIN(CONFIG_PSTORE_RAM)
+	WRITE_ONCE(trace_reboot, false);
+#endif
 	pstore_unregister(&cxt->pstore);
 
 	kvfree(cxt->pstore.buf);

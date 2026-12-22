@@ -10,6 +10,14 @@
 
 #include <linux/pstore.h>
 
+#if IS_BUILTIN(CONFIG_PSTORE_RAM)
+bool ramoops_reboot_trace_enabled(void);
+void __printf(1, 2) ramoops_reboot_trace(const char *fmt, ...);
+#else
+static inline bool ramoops_reboot_trace_enabled(void) { return false; }
+static inline void __printf(1, 2) ramoops_reboot_trace(const char *fmt, ...) { }
+#endif
+
 struct persistent_ram_ecc_info {
 	int block_size;
 	int ecc_size;

@@ -9,6 +9,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
+#include <linux/pstore_ram.h>
 #include <linux/regmap.h>
 #include <linux/mfd/syscon.h>
 #include <linux/reboot-mode.h>
@@ -30,6 +31,8 @@ static int syscon_reboot_mode_write(struct reboot_mode_driver *reboot,
 
 	ret = regmap_update_bits(syscon_rbm->map, syscon_rbm->offset,
 				 syscon_rbm->mask, magic);
+	ramoops_reboot_trace("SS7E reboot-mode: offset=%#x value=%#x ret=%d\n",
+			     syscon_rbm->offset, magic, ret);
 	if (ret < 0)
 		dev_err(reboot->dev, "update reboot mode bits failed\n");
 

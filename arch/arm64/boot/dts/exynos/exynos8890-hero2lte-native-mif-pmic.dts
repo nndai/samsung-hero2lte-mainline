@@ -2,6 +2,14 @@
 #include "exynos8890-hero2lte-native-headless-media.dts"
 #include "exynos8890-hero2lte-touchkey-led.dtsi"
 
+/ {
+	reserved-memory {
+		ramoops@92000000 {
+			samsung,hero2lte-reboot-trace;
+		};
+	};
+};
+
 &pmu_system_controller {
 	/delete-node/ syscon-poweroff;
 };

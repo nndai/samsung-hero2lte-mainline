@@ -12,6 +12,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
+#include <linux/pstore_ram.h>
 #include <linux/regmap.h>
 
 struct reboot_mode_bits {
@@ -42,6 +43,7 @@ static int syscon_restart_handle(struct notifier_block *this,
 			container_of(this, struct syscon_reboot_context,
 					restart_handler);
 	const struct reboot_mode_bits *mode_bits;
+	int ret;
 
 	if (ctx->rd) {
 		if (mode < ARRAY_SIZE(ctx->rd->mode_bits) &&
@@ -53,9 +55,21 @@ static int syscon_restart_handle(struct notifier_block *this,
 		mode_bits = &ctx->catchall;
 	}
 
+	if (ramoops_reboot_trace_enabled() && mode_bits->offset == 0x400) {
+		unsigned int inform2 = 0, inform3 = 0;
+		int ret2, ret3;
+
+		ret2 = regmap_read(ctx->map, 0x808, &inform2);
+		ret3 = regmap_read(ctx->map, 0x80c, &inform3);
+		ramoops_reboot_trace("SS7E before SWRESET: INFORM2=%08x (%d) INFORM3=%08x (%d)\n",
+				     inform2, ret2, inform3, ret3);
+	}
+
 	/* Issue the reboot */
-	regmap_update_bits(ctx->map, mode_bits->offset, mode_bits->mask,
-			   mode_bits->value);
+	ret = regmap_update_bits(ctx->map, mode_bits->offset, mode_bits->mask,
+				 mode_bits->value);
+	ramoops_reboot_trace("SS7E reset register returned: offset=%#x ret=%d\n",
+			     mode_bits->offset, ret);
 
 	mdelay(1000);
 
