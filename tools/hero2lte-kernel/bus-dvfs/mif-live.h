@@ -153,10 +153,17 @@ static int live_mux_set(struct clk *clk, u32 val)
 #define HERO_TOP_BUS1_PLL	0x0120
 #define HERO_TOP_BUS1_MUX	0x0204
 #define HERO_TOP_BUS1_STAT	0x0504
+#define HERO_TOP_BUS1_SCLK_MUX	0x0224
+#define HERO_TOP_BUS1_SCLK_STAT	0x0524
 #define HERO_TOP_CCORE_MUX	0x0240
 #define HERO_TOP_CCORE_DIV	0x03a0
 #define HERO_TOP_CCORE_STAT	0x0540
 #define HERO_TOP_CCORE_GATE	0x0800
+#define HERO_TOP_PSCDC_MUX	0x0378
+#define HERO_TOP_PSCDC_DIV	0x04d8
+#define HERO_TOP_PSCDC_STAT	0x0678
+#define HERO_TOP_PSCDC_GATE	0x0984
+#define HERO_PSCDC_RATE		400000000UL
 #define HERO_TOP_MUX_GATE	BIT(21)
 #define HERO_MIF_BUS_USER_SEL	0x0204 /* Same offset on all four CMUs */
 #define HERO_MIF_BUS_USER_STAT	0x0604
@@ -237,13 +244,97 @@ static bool mif_parked_on_bus0(void)
 	return true;
 }
 
+static bool mif_full_bus_config(void)
+{
+	return of_property_read_bool(of_root, "samsung,hero2lte-full-bus-dvfs");
+}
+
+static bool mif_pscdc_clock_ok(void __iomem *top)
+{
+	u32 con = readl(top + HERO_TOP_PSCDC_MUX);
+	u32 stat = readl(top + HERO_TOP_PSCDC_STAT);
+	u32 div = readl(top + HERO_TOP_PSCDC_DIV);
+
+	/* BUS1 PLL is 800 MHz, with SCLK_BUS1 selecting the /2 input. */
+	if ((readl(top + HERO_TOP_BUS1_PLL) &
+	     (HERO_MIF_PLL_ENABLE | HERO_MIF_PLL_LOCKED | HERO_MIF_PLL_PMS)) !=
+	    (HERO_MIF_PLL_ENABLE | HERO_MIF_PLL_LOCKED | (400U << 16) | (13U << 8)) ||
+	    (readl(top + HERO_TOP_BUS1_MUX) & (HERO_TOP_MUX_GATE | BIT(12))) !=
+	    (HERO_TOP_MUX_GATE | BIT(12)) ||
+	    FIELD_GET(GENMASK(13, 12), readl(top + HERO_TOP_BUS1_STAT)) != BIT(1) ||
+	    FIELD_GET(BIT(12), readl(top + HERO_TOP_BUS1_SCLK_MUX)) != 1 ||
+	    FIELD_GET(GENMASK(13, 12), readl(top + HERO_TOP_BUS1_SCLK_STAT)) != BIT(1))
+		return false;
+
+	return (con & HERO_TOP_MUX_GATE) &&
+	       FIELD_GET(GENMASK(13, 12), con) == 1 &&
+	       FIELD_GET(GENMASK(15, 12), stat) == BIT(1) &&
+	       !(div & (BIT(25) | GENMASK(3, 0))) &&
+	       (readl(top + HERO_TOP_PSCDC_GATE) & BIT(0));
+}
+
+/*
+ * Samsung disable_cppll_sharing_bus012_enable() restores the PSCDC
+ * controller to TOP_MUX_SCLK_BUS1_PLL, divider 1, for AP operation.
+ * Keep the controller independent of the BUS3 PLL it will retune.
+ */
+static int mif_prepare_pscdc_clock(void)
+{
+	struct device_node *np __free(device_node) = NULL;
+	void __iomem *top = mif_register(CMU_TOP_BASE);
+	struct clk *mux, *div, *parent;
+	int ret;
+
+	if (!mif_full_bus_config())
+		return 0;
+	if (mif_pscdc_clock_ok(top))
+		return 0;
+
+	np = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-cmu-top");
+	if (!np)
+		return -ENODEV;
+	mux = top_clk(np, CLK_MOUT_TOP_ACLK_PSCDC_400);
+	if (IS_ERR(mux))
+		return PTR_ERR(mux);
+	div = top_clk(np, CLK_DOUT_TOP_ACLK_PSCDC_400);
+	if (IS_ERR(div)) {
+		ret = PTR_ERR(div);
+		goto put_mux;
+	}
+
+	parent = parent_clk(mux, 1);
+	if (IS_ERR(parent)) {
+		ret = PTR_ERR(parent);
+		goto put_div;
+	}
+
+	if (clk_get_rate(parent) != HERO_PSCDC_RATE) {
+		ret = -EIO;
+		goto put_parent;
+	}
+	ret = clk_set_parent(mux, parent);
+	if (!ret)
+		ret = clk_set_rate(div, HERO_PSCDC_RATE);
+	if (!ret && !mif_pscdc_clock_ok(top))
+		ret = -EIO;
+
+put_parent:
+	clk_put(parent);
+put_div:
+	clk_put(div);
+put_mux:
+	clk_put(mux);
+	return ret;
+}
+
 static int mif_live_bus3_preflight(void)
 {
 	void __iomem *top = mif_register(CMU_TOP_BASE);
 	u32 parent = readl(top + 0x20c);
 	u32 mux = readl(top + HERO_MIF_BUS_SEL);
 	u32 ccore = readl(top + HERO_TOP_CCORE_MUX);
-	bool ready = mif_parked_on_bus0() && (parent & HERO_TOP_MUX_GATE) &&
+	bool ready = (!mif_full_bus_config() || mif_pscdc_clock_ok(top)) &&
+		     mif_parked_on_bus0() && (parent & HERO_TOP_MUX_GATE) &&
 		     (mux & HERO_TOP_MUX_GATE) && (ccore & HERO_TOP_MUX_GATE) &&
 		     (readl(top + HERO_TOP_CCORE_GATE) & BIT(0));
 	unsigned int ch;
@@ -266,11 +357,11 @@ static int mif_live_bus3_preflight(void)
 			 FIELD_GET(GENMASK(13, 12), stat) == BIT(1);
 	}
 
-	mif_trace("hero_mif: BUS3 pre-trigger parent=%08x mux=%08x ccore=%08x/%08x fifo=%08x/%08x ctrl1=%08x\n",
+	mif_trace("hero_mif: BUS3 pre-trigger parent=%08x mux=%08x ccore=%08x/%08x fifo=%08x/%08x ctrl1=%08x pscdc_mux=%08x\n",
 		  parent, mux, ccore, readl(top + HERO_TOP_CCORE_DIV),
 		  pwrcal_readl(PSCDC_SCI_FIFO_CLK_CON0),
 		  pwrcal_readl(PSCDC_SCI_FIFO_CLK_CON1),
-		  pwrcal_readl(PSCDC_CTRL1));
+		  pwrcal_readl(PSCDC_CTRL1), readl(top + HERO_TOP_PSCDC_MUX));
 	for (ch = 0; ch < 4; ch++) {
 		u32 bank, timing, mask;
 		int ret = mif_timing(ch, trial.target, &bank, &timing, &mask);
@@ -326,7 +417,8 @@ static int mif_set_bus3(u32 khz)
 		u32 ccore = FIELD_GET(GENMASK(14, 12), readl(top + HERO_TOP_CCORE_MUX));
 		u32 stat = FIELD_GET(GENMASK(19, 12), readl(top + HERO_TOP_CCORE_STAT));
 
-		if (!bus3_held || !mif_parked_on_bus0())
+		if (!bus3_held || !mif_parked_on_bus0() ||
+		    (mif_full_bus_config() && !mif_pscdc_clock_ok(top)))
 			return -EIO;
 		/* CCORE parents 3 and 4 both depend on BUS3 in S5E8890-cmu.c. */
 		if (ccore == 3 || ccore == 4 || stat != BIT(ccore)) {
@@ -1248,6 +1340,18 @@ static int mif_step(unsigned int to)
 	ret = acquire_live_resources();
 	if (ret)
 		goto put;
+	stage = "PSCDC clock";
+	ret = mif_prepare_pscdc_clock();
+	if (ret) {
+		void __iomem *top = mif_register(CMU_TOP_BASE);
+
+		pr_err("hero_mif: PSCDC clock not ready: %d mux=%08x stat=%08x div=%08x gate=%08x\n",
+		       ret, readl(top + HERO_TOP_PSCDC_MUX),
+		       readl(top + HERO_TOP_PSCDC_STAT),
+		       readl(top + HERO_TOP_PSCDC_DIV),
+		       readl(top + HERO_TOP_PSCDC_GATE));
+		goto release;
+	}
 	stage = "BUS3";
 	if (clk_round_rate(live_bus3, matrix[to][MIF_N - 1] * 1000UL) !=
 	    matrix[to][MIF_N - 1] * 1000UL) {

@@ -2688,6 +2688,11 @@ static void __init exynos8890_cmu_top_init(struct device_node *np)
 			     top_pll_clks[i].id == CLK_FOUT_BUS2_PLL))
 				top_pll_clks[i].flags |= CLK_IS_CRITICAL;
 		}
+
+		if (full_bus)
+			for (i = 0; i < ARRAY_SIZE(top_gate_clks); i++)
+				if (top_gate_clks[i].id == CLK_GOUT_TOP_ACLK_PSCDC_400)
+					top_gate_clks[i].flags |= CLK_IS_CRITICAL;
 	}
 
 	exynos8890_init_clocks(np, &top_cmu_info);

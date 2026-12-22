@@ -156,3 +156,26 @@ bài test sau các thay đổi dưới đây.
 Lượt xác minh phần cứng tiếp theo dùng một gói RAM với bộ thử
 `auto-full` đã có. Cần qua cả hai chiều tại ranh giới 845/676 MHz
 và kiểm dữ liệu giữ trong RAM trước khi chuyển sang bản đọc UFS.
+
+## Xung điều khiển PSCDC
+
+Bản `451863771` tái hiện reset ở pha 2 của 845 → 676 MHz.
+Pstore xác nhận PLL BUS1 và mux thượng nguồn CCORE đã sẵn sàng.
+Timing DREX khớp ở các kênh có bản ghi còn đọc được. Log không có
+mốc hoàn tất pha 2. Hai giá trị `sci=400` và `smc=338` là tham số
+lệnh, không phải số đo xung đang nuôi khối điều khiển PSCDC.
+
+Đối chiếu `pscdc_trans()` và `pscdc_trasition()` trong
+`S5E8890-dfs.c` của Samsung 4.4. Thứ tự và các từ lệnh FIFO khớp.
+Đọc bảng `PLL/BUS3_PLL` trong ECT G935FXXU8ETI2 theo bố cục của
+`ect_parse_pll()`. Sáu hàng khớp bảng CCF đang dùng, gồm M/P/S
+156/3/0 cho 1.352 MHz. Giữ nguyên các giá trị đó.
+
+`disable_cppll_sharing_bus012_enable()` đặt xung ACLK_PSCDC về
+parent 1 (SCLK_BUS1 = 800 MHz / 2), divider 1 khi trả về AP.
+Trên 7.3, giữ gate điều khiển PSCDC trong DT đầy đủ, dùng CCF
+áp lại cấu hình AP nếu cần và xác nhận bằng register readback.
+Chặn việc chỉnh BUS3 khi xung điều khiển chưa độc lập với BUS3.
+Khâu này có thể giải thích lỗi nếu trạng thái boot khác 4.4,
+nhưng log trước đó không ghi mux ACLK_PSCDC nên chưa chứng minh
+được máy thực tế đang lấy xung điều khiển từ nguồn nào.
