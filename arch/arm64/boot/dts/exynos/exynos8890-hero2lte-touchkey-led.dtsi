@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+
+/ {
+	i2c-touchkeys {
+		compatible = "i2c-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		sda-gpios = <&gpe5 2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpe5 3 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+
+		led-controller@20 {
+			compatible = "abov,mc96ft16xx-touchkey-led";
+			reg = <0x20>;
+			sub-det-gpios = <&gpa3 0 GPIO_ACTIVE_LOW>;
+			vdd-supply = <&touchkey_vdd>;
+		};
+
+		led-controller@40 {
+			compatible = "cypress,cy8cmbr3145-touchkey-led";
+			reg = <0x40>;
+			sub-det-gpios = <&gpa3 0 GPIO_ACTIVE_HIGH>;
+			vdd-supply = <&touchkey_vdd>;
+		};
+	};
+};
+
+&hsi2c_9 {
+	status = "okay";
+
+	pmic@59 {
+		compatible = "samsung,s2mpb02-ldo16";
+		reg = <0x59>;
+
+		regulators {
+			touchkey_vdd: ldo16 {
+				regulator-name = "touchkey-vdd";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+		};
+	};
+};

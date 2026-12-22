@@ -1,4 +1,5 @@
 [Unit]
+ConditionPathExists=!/sys/firmware/devicetree/base/i2c-touchkeys
 Description=Galaxy S7 edge front status LED
 After=local-fs.target
 ConditionPathExists=/sys/firmware/devicetree/base/samsung,hero2lte-status-led

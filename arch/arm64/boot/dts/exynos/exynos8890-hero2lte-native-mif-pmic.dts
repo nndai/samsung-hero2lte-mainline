@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 #include "exynos8890-hero2lte-native-headless-media.dts"
+#include "exynos8890-hero2lte-touchkey-led.dtsi"
 
 &pmu_system_controller {
 	/delete-node/ syscon-poweroff;
@@ -12,7 +13,6 @@
 	/* UFS and Wi-Fi thresholds in Mbit/s for the two native INT OPPs. */
 	samsung,hero2lte-int-traffic-mbps = <128 40>;
 	samsung,hero2lte-unused-rails-off;
-	samsung,hero2lte-status-led;
 
 	poweroff {
 		compatible = "samsung,hero2lte-syscon-poweroff";
