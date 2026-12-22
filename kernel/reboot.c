@@ -110,7 +110,7 @@ EXPORT_SYMBOL_GPL(emergency_restart);
 
 void kernel_restart_prepare(char *cmd)
 {
-	ramoops_reboot_trace("SS7E restart: command=%s before notifiers\n", cmd ?: "none");
+	ramoops_reboot_trace_begin(cmd);
 	blocking_notifier_call_chain(&reboot_notifier_list, SYS_RESTART, cmd);
 	ramoops_reboot_trace("SS7E restart: before device shutdown\n");
 	system_state = SYSTEM_RESTART;

@@ -454,11 +454,24 @@ static struct ramoops_context oops_cxt = {
 
 #if IS_BUILTIN(CONFIG_PSTORE_RAM)
 static bool trace_reboot;
+static bool trace_recovery;
 
 bool ramoops_reboot_trace_enabled(void)
 {
 	return READ_ONCE(trace_reboot);
 }
+
+void ramoops_reboot_trace_begin(const char *cmd)
+{
+	WRITE_ONCE(trace_recovery, cmd && !strcmp(cmd, "recovery"));
+	ramoops_reboot_trace("SS7E restart: command=%s before notifiers\n", cmd ?: "none");
+}
+
+bool ramoops_recovery_trace_active(void)
+{
+	return ramoops_reboot_trace_enabled() && READ_ONCE(trace_recovery);
+}
+EXPORT_SYMBOL_GPL(ramoops_recovery_trace_active);
 
 void ramoops_reboot_trace(const char *fmt, ...)
 {
@@ -481,6 +494,7 @@ void ramoops_reboot_trace(const char *fmt, ...)
 	/* Finish the persistent write before an immediate MMIO reset. */
 	mb();
 }
+EXPORT_SYMBOL_GPL(ramoops_reboot_trace);
 #endif
 
 static void ramoops_free_przs(struct ramoops_context *cxt)

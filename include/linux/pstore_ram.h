@@ -12,9 +12,13 @@
 
 #if IS_BUILTIN(CONFIG_PSTORE_RAM)
 bool ramoops_reboot_trace_enabled(void);
+void ramoops_reboot_trace_begin(const char *cmd);
+bool ramoops_recovery_trace_active(void);
 void __printf(1, 2) ramoops_reboot_trace(const char *fmt, ...);
 #else
 static inline bool ramoops_reboot_trace_enabled(void) { return false; }
+static inline void ramoops_reboot_trace_begin(const char *cmd) { }
+static inline bool ramoops_recovery_trace_active(void) { return false; }
 static inline void __printf(1, 2) ramoops_reboot_trace(const char *fmt, ...) { }
 #endif
 
