@@ -1,10 +1,40 @@
 diff --git a/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c b/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c
 --- a/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c
 +++ b/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c
-@@ -105,5 +105,25 @@
+@@ -69 +69,28 @@
++
++static void pscdc_trace_phy(void)
++{
++	static const u32 phy_base[] = { LPDDR4_PHY0_BASE, LPDDR4_PHY1_BASE,
++					LPDDR4_PHY2_BASE, LPDDR4_PHY3_BASE };
++	unsigned int ch;
++
++	for (ch = 0; ch < ARRAY_SIZE(phy_base); ch++) {
++		void *phy = (void *)(unsigned long)phy_base[ch];
++		void *smc = (void *)(unsigned long)(SMC0_BASE + ch * 0x10000);
++		void *misc = (void *)(unsigned long)(DMC_MISC0_BASE + ch * 0x10000);
++
++		pr_info("hero_mif_phy: ch=%u misc=%08x/%08x/%08x train=%08x cal=%08x offset=%08x\n",
++			  ch, pwrcal_readl(misc + 0x14), pwrcal_readl(misc + 0x3c),
++			  pwrcal_readl(misc + 0x54), pwrcal_readl(smc + 0x1d0),
++			  pwrcal_readl(phy + 0x08),
++			  pwrcal_readl(phy + 0x40));
++		pr_info("hero_mif_phy: ch=%u dvfs=%08x bank0=%08x/%08x/%08x/%08x/%08x bank1=%08x/%08x/%08x/%08x/%08x\n",
++			  ch, pwrcal_readl(phy + 0xb8), pwrcal_readl(phy + 0xbc),
++			  pwrcal_readl(phy + 0xc4), pwrcal_readl(phy + 0xcc),
++			  pwrcal_readl(phy + 0xd4), pwrcal_readl(phy + 0xdc),
++			  pwrcal_readl(phy + 0xc0), pwrcal_readl(phy + 0xc8),
++			  pwrcal_readl(phy + 0xd0), pwrcal_readl(phy + 0xd8),
++			  pwrcal_readl(phy + 0xe0));
++	}
++}
++
+ static void pscdc_trans(unsigned int sci_rate,
+@@ -105,5 +132,27 @@
  	pwrcal_writel(PSCDC_SCI_FIFO_CLK_CON3,	0x00000000);
  
-+	if (aclk_mif_rate == 338 && top_mux_bus_pll == 3)
++	if (aclk_mif_rate == 338 && top_mux_bus_pll == 3) {
++		pscdc_trace_phy();
 +		pr_info("hero_mif44: before ctl=%08x sci=%08x bus3=%08x memmux=%08x/%08x ccore=%08x pscdc=%08x mifpll=%08x/%08x/%08x/%08x\n",
 +			pwrcal_readl(PSCDC_CTRL0), pwrcal_readl(PSCDC_CTRL1),
 +			pwrcal_readl(BUS3_PLL_CON0),
@@ -14,6 +44,7 @@ diff --git a/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c b/drivers/soc/sams
 +			pwrcal_readl(CLK_CON_MUX_ACLK_PSCDC_400),
 +			pwrcal_readl(MIF0_PLL_CON0), pwrcal_readl(MIF1_PLL_CON0),
 +			pwrcal_readl(MIF2_PLL_CON0), pwrcal_readl(MIF3_PLL_CON0));
++	}
  	pwrcal_writel(PSCDC_CTRL0, 0x40000000 | (mif_pause << 31));
  	while (pwrcal_readl(PSCDC_CTRL0) & 0xC0000000)cpu_relax();
 +	if (aclk_mif_rate == 338 && top_mux_bus_pll == 3)

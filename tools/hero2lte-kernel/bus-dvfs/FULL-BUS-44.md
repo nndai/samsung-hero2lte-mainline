@@ -415,3 +415,20 @@ mux/div CCORE. Khác biệt lookup timing tạm của 3.18 đã thử riêng
 ở 7.3 mà vẫn kẹt. Đối chứng phần nguồn dùng thiết lập RAM có
 GPU và các rail bộ nhớ còn bật, không áp dụng chính sách tắt rail
 của Ubuntu. Lỗi vẫn tái hiện trong bản đó.
+
+R5 chạy đúng hai vòng 845 ↔ 676 MHz, báo PASS và tự vào TWRP
+sau 42 giây chạy kernel. Bản ghi nằm trong
+`samsung44-snapshot-r5/last-kmsg.log`.
+Đối chứng 7.3 dùng module RAM và INT 200 MHz. Bản ghi
+`ram-086fd6b67/r5-comparison-73-pstore.log` khớp cả bảy trường
+ở mốc trước CTRL0 của Samsung 4.4
+`ctl=00000000 sci=01900152 bus3=a09c0300 memmux=00200000/00001000 ccore=00004000 pscdc=00201000 mifpll=00c30301/00c30301/00c30301/00c30301`.
+Sau CTRL0, Samsung ghi nhận mux MIF sang BUS3
+(`00203000/00008000`) và status CCORE sang BUS1 (`00002000`).
+Bản 7.3 mất phản hồi sau mốc `trigger phase 2 sci=400 smc=338`;
+không tới được mốc kiểm nguồn xung sau chuyển.
+
+Mốc `hero_mif_phy` đọc thêm chế độ DMC, MR13 chờ ghi, điều khiển
+training, offset và hai bank PHY cho cả bốn kênh ở cùng điểm
+giao dịch. Chỉ dùng log của bốn kênh trong cùng một lượt 845 → 676,
+vì donor có thể tự xuống 676 ở các thời điểm khác.

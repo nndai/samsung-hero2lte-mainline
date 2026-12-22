@@ -346,6 +346,26 @@ put_mux:
 	return ret;
 }
 
+static void mif_trace_phy(unsigned int ch)
+{
+	void *phy = (void *)(unsigned long)(LPDDR4_PHY0_BASE + ch * SZ_64K);
+	void *smc = (void *)(unsigned long)(SMC0_BASE + ch * SZ_64K);
+	void *misc = (void *)(unsigned long)(DMC_MISC0_BASE + ch * SZ_64K);
+
+	mif_trace("hero_mif_phy: ch=%u misc=%08x/%08x/%08x train=%08x cal=%08x offset=%08x\n",
+		  ch, pwrcal_readl(misc + 0x14), pwrcal_readl(misc + 0x3c),
+		  pwrcal_readl(misc + 0x54), pwrcal_readl(smc + 0x1d0),
+		  pwrcal_readl(phy + 0x08),
+		  pwrcal_readl(phy + 0x40));
+	mif_trace("hero_mif_phy: ch=%u dvfs=%08x bank0=%08x/%08x/%08x/%08x/%08x bank1=%08x/%08x/%08x/%08x/%08x\n",
+		  ch, pwrcal_readl(phy + 0xb8), pwrcal_readl(phy + 0xbc),
+		  pwrcal_readl(phy + 0xc4), pwrcal_readl(phy + 0xcc),
+		  pwrcal_readl(phy + 0xd4), pwrcal_readl(phy + 0xdc),
+		  pwrcal_readl(phy + 0xc0), pwrcal_readl(phy + 0xc8),
+		  pwrcal_readl(phy + 0xd0), pwrcal_readl(phy + 0xd8),
+		  pwrcal_readl(phy + 0xe0));
+}
+
 static int mif_live_bus3_preflight(void)
 {
 	void __iomem *top = mif_register(CMU_TOP_BASE);
@@ -389,6 +409,7 @@ static int mif_live_bus3_preflight(void)
 			return ret;
 		mif_trace("hero_mif: BUS3 channel=%u DREX bank=%u timing=%08x match=%03x\n",
 			  ch, bank, timing, mask);
+		mif_trace_phy(ch);
 		ready &= !bank && mask == GENMASK(9, 0);
 	}
 

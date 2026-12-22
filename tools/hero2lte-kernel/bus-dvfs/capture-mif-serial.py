@@ -546,8 +546,8 @@ if __name__ == '__main__':
                         help='match the Samsung 4.4 INT floor after the RAM sweep')
     options = parser.parse_args()
     if options.match_44_int and (options.profile != 'auto-full' or options.require_ufs or
-                                  options.controller or options.meter or options.trace_int or
-                                  options.wfi_only or options.command or options.probe_only or
+                                  options.meter or options.trace_int or options.vendor_rails or
+                                  options.samsung318_timing or options.wfi_only or options.command or options.probe_only or
                                   options.previous or options.verify_log or options.repair_taskset):
         parser.error('--match-44-int requires a normal isolated auto-full run')
     if options.wfi_only and (options.profile != 'auto-full' or options.require_ufs or
