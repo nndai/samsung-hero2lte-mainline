@@ -339,3 +339,17 @@ hạ và đọc lại trường divider vật lý trước khi đi tiếp. Kiể
 các divider MIF và CCORE trong ECT. Lỗi in tên clock và giá trị
 thanh ghi. Thay đổi này cần xác minh trên thiết bị trước khi
 kết luận ảnh hưởng tới lỗi pha 2.
+
+`samsung44-pscdc-snapshot.patch` bổ sung hai mốc đọc thanh ghi
+cho donor 4.4, chỉ ở pha PSCDC chọn BUS3 với SMC 338. Các mốc
+đọc CTRL0/1, PLL BUS3, mux MIF, mux CCORE, nguồn PSCDC và bốn
+PLL MIF. Đã xác minh patch áp dụng được cho cây donor
+`57af758d`. Cần build và xác nhận donor tái hiện lượt chuyển
+thành công trước khi dùng bản ghi làm đối chứng với 7.3.
+Recovery Samsung đang dùng vẫn là ảnh có sẵn.
+
+Module từ `96fc262f1` đã nạp vào RAM và qua kiểm hash. Các
+divider đi qua bước chờ và readback, bài thử vẫn mất USB ở
+845 → 676 MHz. Pstore dừng ở marker ngay trước CTRL0 pha 2
+và không có báo lỗi divider. Xem `divider-check-pstore.log`
+trong thư mục thiết bị `ram-086fd6b67`.

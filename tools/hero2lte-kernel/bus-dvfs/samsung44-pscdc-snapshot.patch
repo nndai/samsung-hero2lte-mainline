@@ -1,0 +1,29 @@
+diff --git a/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c b/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c
+--- a/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c
++++ b/drivers/soc/samsung/pwrcal/S5E8890/S5E8890-dfs.c
+@@ -105,5 +105,25 @@
+ 	pwrcal_writel(PSCDC_SCI_FIFO_CLK_CON3,	0x00000000);
+ 
++	if (aclk_mif_rate == 338 && top_mux_bus_pll == 3)
++		pr_info("hero_mif44: before ctl=%08x sci=%08x bus3=%08x memmux=%08x/%08x ccore=%08x pscdc=%08x mifpll=%08x/%08x/%08x/%08x\n",
++			pwrcal_readl(PSCDC_CTRL0), pwrcal_readl(PSCDC_CTRL1),
++			pwrcal_readl(BUS3_PLL_CON0),
++			pwrcal_readl(CLK_CON_MUX_SCLK_BUS_PLL_MIF),
++			pwrcal_readl(CLK_STAT_MUX_SCLK_BUS_PLL_MIF),
++			pwrcal_readl(CLK_STAT_MUX_ACLK_CCORE_800),
++			pwrcal_readl(CLK_CON_MUX_ACLK_PSCDC_400),
++			pwrcal_readl(MIF0_PLL_CON0), pwrcal_readl(MIF1_PLL_CON0),
++			pwrcal_readl(MIF2_PLL_CON0), pwrcal_readl(MIF3_PLL_CON0));
+ 	pwrcal_writel(PSCDC_CTRL0, 0x40000000 | (mif_pause << 31));
+ 	while (pwrcal_readl(PSCDC_CTRL0) & 0xC0000000)cpu_relax();
++	if (aclk_mif_rate == 338 && top_mux_bus_pll == 3)
++		pr_info("hero_mif44: after ctl=%08x sci=%08x bus3=%08x memmux=%08x/%08x ccore=%08x pscdc=%08x mifpll=%08x/%08x/%08x/%08x\n",
++			pwrcal_readl(PSCDC_CTRL0), pwrcal_readl(PSCDC_CTRL1),
++			pwrcal_readl(BUS3_PLL_CON0),
++			pwrcal_readl(CLK_CON_MUX_SCLK_BUS_PLL_MIF),
++			pwrcal_readl(CLK_STAT_MUX_SCLK_BUS_PLL_MIF),
++			pwrcal_readl(CLK_STAT_MUX_ACLK_CCORE_800),
++			pwrcal_readl(CLK_CON_MUX_ACLK_PSCDC_400),
++			pwrcal_readl(MIF0_PLL_CON0), pwrcal_readl(MIF1_PLL_CON0),
++			pwrcal_readl(MIF2_PLL_CON0), pwrcal_readl(MIF3_PLL_CON0));
+ }
