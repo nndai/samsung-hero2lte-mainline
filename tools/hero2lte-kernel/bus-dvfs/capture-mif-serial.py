@@ -364,7 +364,7 @@ def connect(timeout, path):
 
 
 def capture(log, probe_only, path, repair_taskset, command, meter, controller,
-            profile, require_ufs, previous=False, packaged=False, trace_int=False, vendor_rails=False, samsung318_timing=False):
+            profile, require_ufs, previous=False, packaged=False, trace_int=False, vendor_rails=False, samsung318_timing=False, wfi_only=False):
     import serial
 
     with connect(35, path) as port, log.open('xb') as output:
@@ -414,7 +414,7 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             port.write(f'echo "{hashed}  {dest}" | sha256sum -c - && /bin/echo MIF_HASH_OK\n'.encode())
             record(8, b"\nMIF_HASH_OK\n")
 
-        if trace_int or (controller and profile == 'auto-full'):
+        if trace_int or wfi_only or (controller and profile == 'auto-full'):
             port.write(b'cat /proc/sys/kernel/hostname /sys/module/hero_bus/parameters/mif_trial; '
                        b'ls /sys/class/block; /bin/echo INT_TRACE_END\n')
             state = record(5, b'\nINT_TRACE_END\n').splitlines()
@@ -422,6 +422,10 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                     b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in state or
                     any(re.search(rb'\b(?:sd[a-z]|mmcblk[0-9])', s) for s in state)):
                 raise RuntimeError('BUS diagnostics require fresh isolated RAM without UFS or SD')
+            if wfi_only:
+                upload(Path(__file__).with_name('ram-wfi-only.sh'), '/run/ram-wfi-only.sh')
+                port.write(b'sh /run/ram-wfi-only.sh\n')
+                record(8, b'\nMIF_WFI_ONLY\n')
             if trace_int:
                 upload(Path(__file__).with_name('int-trace') / 'int_trace.ko', '/run/int_trace.ko')
                 port.write(b'insmod /run/int_trace.ko && /bin/echo INT_TRACE_READY\n')
@@ -532,7 +536,14 @@ if __name__ == '__main__':
                         help='compare vendor BUCK1/LDO9 modes in the isolated RAM controller')
     parser.add_argument('--samsung318-timing', action='store_true',
                         help='compare the 3.18 timing lookup in the isolated RAM controller')
+    parser.add_argument('--wfi-only', action='store_true',
+                        help='isolate CPU idle on the packaged RAM-only controller')
     options = parser.parse_args()
+    if options.wfi_only and (options.profile != 'auto-full' or options.require_ufs or
+                             options.controller or options.meter or options.trace_int or
+                             options.command or options.probe_only or options.previous or
+                             options.verify_log or options.repair_taskset):
+        parser.error('--wfi-only requires the packaged isolated auto-full path')
     if options.samsung318_timing and (options.profile != 'auto-full' or options.require_ufs or
                                       not options.controller or options.vendor_rails or
                                       options.command or options.probe_only or options.previous):
@@ -564,4 +575,4 @@ if __name__ == '__main__':
         capture(options.log, options.probe_only, options.port, options.repair_taskset,
                 options.command, options.meter, options.controller, options.profile,
                 options.require_ufs, options.previous, options.packaged_controller, options.trace_int,
-                options.vendor_rails, options.samsung318_timing)
+                options.vendor_rails, options.samsung318_timing, options.wfi_only)

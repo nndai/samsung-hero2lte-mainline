@@ -291,3 +291,22 @@ Tùy chọn tách riêng `--samsung318-timing` lấy đúng cách chọn bảng 
 thay cho hàng chuyển tạm số 13 của 4.4. Không trộn tùy chọn này
 với chế độ nguồn thử nghiệm. Lệnh PSCDC, điện áp, PHY 676 MHz và
 các nấc bên ngoài đường chuyển tạm giữ cách xử lý hiện tại.
+
+Bản thử timing 3.18 thực sự chọn hàng 8 cho bước tạm 528 MHz.
+Pha 1 hoàn tất và pstore vẫn dừng ngay trước lần chuyển BUS3.
+Không đưa lựa chọn timing đó vào cấu hình mặc định.
+
+Để phân biệt với lỗi C2, `--wfi-only` xác minh đúng bản RAM,
+đủ tám CPU online và tắt các trạng thái sâu hơn WFI trên từng CPU
+trước khi chạy bộ thử thường. Xác minh bằng readback từng cờ
+`disable`. Phép thử dùng module đóng gói trong `086fd6b67`.
+
+Lượt WFI qua mốc `MIF_WFI_ONLY`, giữ dữ liệu tới 845 MHz và
+vẫn mất USB ngay sau marker pha 2 cho 676 MHz. COM16 tự trở lại.
+Kết quả 4.4 thành công được lưu ở `samsung44-845-676.log` và
+`samsung44-rails.log`. Các thử nghiệm 7.3 và pstore cùng nằm
+trong `deliverables/bus44-f4f45c6a9/device/ram-086fd6b67`.
+Các phép loại trừ này chưa xác minh được nguyên nhân gốc.
+Đối chiếu tiếp cần bằng chứng từ thanh ghi chạy thật của 4.4
+quanh pha 2 và so cùng thời điểm với 7.3. Giá trị danh định
+trong ECT không đủ để chứng minh mux đã chuyển xong.
