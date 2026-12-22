@@ -350,7 +350,12 @@ put_mux:
 
 static void mif_trace_phy(unsigned int ch)
 {
-	void *phy = (void *)(unsigned long)(LPDDR4_PHY0_BASE + ch * SZ_64K);
+	/* Samsung's PHY0 virtual register ID is separate from PHY1-3. */
+	static const u32 phy_base[] = {
+		LPDDR4_PHY0_BASE, LPDDR4_PHY1_BASE,
+		LPDDR4_PHY2_BASE, LPDDR4_PHY3_BASE,
+	};
+	void *phy = (void *)(unsigned long)phy_base[ch];
 	void *smc = (void *)(unsigned long)(SMC0_BASE + ch * SZ_64K);
 	void *misc = (void *)(unsigned long)(DMC_MISC0_BASE + ch * SZ_64K);
 
@@ -412,6 +417,8 @@ static int mif_live_bus3_preflight(void)
 		mif_trace("hero_mif: BUS3 channel=%u DREX bank=%u timing=%08x match=%03x\n",
 			  ch, bank, timing, mask);
 		mif_trace_phy(ch);
+		if (trial.error)
+			return trial.error;
 		ready &= !bank && mask == GENMASK(9, 0);
 	}
 
