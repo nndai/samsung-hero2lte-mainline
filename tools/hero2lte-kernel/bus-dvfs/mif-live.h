@@ -168,6 +168,8 @@ static int live_mux_set(struct clk *clk, u32 val)
  * mirrors the per-channel state. Program their lock counters separately.
  */
 #define HERO_MIF_PLL_CTRL	((void *)(CMU_TOP_BASE + 0x1080))
+#define HERO_MIF_PLL_MUX	0x1088 /* Samsung MIF_CLK_CTRL2 */
+#define HERO_MIF_PLL_STAT	0x0600
 #define HERO_MIF_BUS_SEL	0x0388 /* TOP SCLK_BUS_PLL_MIF */
 #define HERO_TOP_BUS1_PLL	0x0120
 #define HERO_TOP_BUS1_MUX	0x0204
@@ -425,6 +427,35 @@ static int mif_live_bus3_preflight(void)
 	return ready ? 0 : -EIO;
 }
 
+/*
+ * Samsung pwrcal_pll_disable()/pwrcal_pll_set_rate() switch
+ * TOP_MUX_MIF_PLL through the common selector and wait for all
+ * four channel mirrors via _pwrcal_private_mux_set_src().
+ */
+static int mif_set_shared_pll_mux(bool pll)
+{
+	void __iomem *top = mif_register(CMU_TOP_BASE);
+	u32 val = readl(top + HERO_MIF_PLL_MUX);
+	unsigned int ch;
+	int ret;
+
+	writel((val & ~BIT(12)) | FIELD_PREP(BIT(12), pll),
+	       top + HERO_MIF_PLL_MUX);
+	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++) {
+		ret = readl_poll_timeout_atomic(mif_pll_reg(ch, HERO_MIF_PLL_STAT),
+					       val,
+					       FIELD_GET(GENMASK(13, 12), val) == BIT(pll),
+					       1, 1000);
+		if (ret) {
+			pr_err("hero_mif: MIF PLL mux channel=%u target=%u status=%08x\n",
+			       ch, pll, val);
+			return ret;
+		}
+	}
+	mif_trace("hero_mif: MIF PLL mux select=%u on all channels\n", pll);
+	return 0;
+}
+
 static int mif_disable_shared_pll(void)
 {
 	void __iomem *shared = mif_register((unsigned long)HERO_MIF_PLL_CTRL);
@@ -439,6 +470,9 @@ static int mif_disable_shared_pll(void)
 		return 0;
 	if (!mif_parked_on_bus0())
 		return -EIO;
+	ret = mif_set_shared_pll_mux(false);
+	if (ret)
+		return ret;
 	val = readl(shared);
 	if (val & HERO_MIF_PLL_ENABLE)
 		writel(val & ~HERO_MIF_PLL_ENABLE, shared);
@@ -560,6 +594,8 @@ static int mif_broadcast_rate(u32 khz)
 		if (clk_get_rate(live_pll[ch]) != khz * 1000UL)
 			return -EIO;
 	}
+	if (!matrix[live_level][0])
+		return mif_set_shared_pll_mux(true);
 	return 0;
 }
 

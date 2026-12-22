@@ -439,3 +439,21 @@ BUCK6, LDO11 của GPU, và LDO25/30/31/34/37. BUCK8 dùng chung
 được giữ bật. Bản đối chứng RAM không dùng chính sách này.
 Các phép đo không loại trừ ảnh hưởng của những nguồn đó đến
 các lỗi khác, ví dụ shutdown hoặc resume.
+
+### TOP_MUX_MIF_PLL ở đường BUS3
+
+`pscdc_switch()` trong Samsung 3.18 và 4.4 gọi
+`pwrcal_pll_disable(MIF_PLL)` sau pha 1. Hàm này chọn OSC qua
+`TOP_MUX_MIF_PLL` trước khi tắt PLL. Samsung ghi
+`MIF_CLK_CTRL2[12]` rồi chờ trạng thái one-hot ở bốn
+`CLK_STAT_MUX_MIFx_PLL[13:12]`. Khi chọn lại MIF PLL, đường
+`pwrcal_pll_set_rate()` chờ PLL sẵn sàng rồi chọn lại mux.
+
+Module 7.3 trước đó chỉ kiểm PLL đã tắt khi đi vào BUS3.
+Ảnh chụp MIFx_PLL_CON0 xác nhận PLL đã tắt, nhưng các thanh ghi
+đó không cho biết mux còn trỏ đến PLL hay đã sang OSC.
+Bản thử hiện tại phục hồi cả hai trình tự tại ranh giới BUS3.
+Có thể tìm marker `hero_mif: MIF PLL mux select=0 on all channels`
+khi đi xuống và `select=1` khi quay lại. Build module đạt.
+Còn cần xác nhận chuyển hai chiều, dữ liệu RAM và dải tự động
+trên máy thật.
