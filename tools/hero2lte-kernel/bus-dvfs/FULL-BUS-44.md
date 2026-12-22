@@ -380,3 +380,18 @@ và 13 phân vùng bảo vệ khớp hash. Sau reboot PC chưa thấy CDC ACM
 hay ADB. Chưa biết kernel đã vào init hay lỗi trước đó. Chưa thu
 được dấu vết Samsung từ bản build này. ZIP quay lui đã xác minh
 nằm cùng ZIP cài trong thư mục thiết bị `samsung44-snapshot`.
+
+TWRP sau lượt đầu đã lấy được `/proc/last_kmsg`. Kernel donor
+`4.4.302-g57af758d-dirty` hoảng ở khoảng 0,15 giây tại
+`exynos_chipid_early_init` vì không tìm thấy node `chipid`.
+Gói lượt đầu giữ DTBH của 7.3, vốn không cung cấp binding
+chipid của Samsung 4.4. Log ở `samsung44-snapshot/recovery-last-kmsg.log`.
+
+`7b691846f` dùng DTBH từ recovery Samsung 4.4 thực sự chạy trên
+máy, với SHA-256 `44fee8d8eb8f721ca35dc4f28ba979f074c89850e8c1c24ae9b3297352be19bc`.
+Bản R2 đã qua kiểm cài và quay lui, TWRP xác nhận BOOT cùng 13
+hash bảo vệ. SHA-256 BOOT đã ghi
+`d2f55db9915f259039cb2863581febb0b45e6dba2ec525967ec00ba78ac07b82`.
+R2 vẫn chưa hiện USB trong 40 giây. Chưa quan sát được liệu R2
+đã qua chipid hay chưa. ZIP cài và quay lui nằm cùng thư mục
+thiết bị `samsung44-snapshot-r2`.
