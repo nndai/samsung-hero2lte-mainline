@@ -3,6 +3,11 @@
 #include "exynos8890-hero2lte-touchkey-led.dtsi"
 
 / {
+	ram-reboot {
+		compatible = "samsung,hero2lte-recovery-reboot", "syscon-reboot";
+		priority = <193>;
+	};
+
 	reserved-memory {
 		ramoops@92000000 {
 			samsung,hero2lte-reboot-trace;
