@@ -1437,8 +1437,9 @@ PNAME(top_mux_mif_pll_p)				= { "oscclk",
 							    "fout_mif1_pll",
 							    "fout_mif2_pll",
 							    "fout_mif3_pll" };
+/* MIF_CLK_CTRL3 writes the four MIFx_BUS_PLL_USER selectors together. */
 PNAME(top_mux_bus_pll_mif_p)				= { "oscclk",
-							    "mout_top_sclk_bus1_pll" };
+							    "gout_top_sclk_bus_pll_mif" };
 PNAME(top_mux_aclk_mif_pll_p)				= { "mout_top_mif_pll",
 							    "mout_top_bus_pll_mif" };
 
@@ -2677,11 +2678,14 @@ static void __init exynos8890_cmu_top_init(struct device_node *np)
 				top_pll_clks[i].type = pll_14170_bus3;
 
 			/*
-			 * Samsung keeps BUS2 available to the AP until handing
-			 * clock control to CP. INT ECT rows can leave ISP0
-			 * selecting BUS2 even without an ISP clock consumer.
+			 * Samsung keeps BUS0/1/2 available to the AP until
+			 * handing clock control to CP. PSCDC selects CCORE
+			 * parents in hardware, outside CCF consumer accounting.
 			 */
-			if (full_bus && top_pll_clks[i].id == CLK_FOUT_BUS2_PLL)
+			if (full_bus &&
+			    (top_pll_clks[i].id == CLK_FOUT_BUS0_PLL ||
+			     top_pll_clks[i].id == CLK_FOUT_BUS1_PLL ||
+			     top_pll_clks[i].id == CLK_FOUT_BUS2_PLL))
 				top_pll_clks[i].flags |= CLK_IS_CRITICAL;
 		}
 	}

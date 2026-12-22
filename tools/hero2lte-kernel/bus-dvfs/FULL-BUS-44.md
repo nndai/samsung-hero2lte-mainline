@@ -127,3 +127,32 @@ chuyển mux hay toàn bộ trạng thái PHY. Chưa xác định nguyên nhân 
 pha 2 không hoàn tất. Các mức 676, 546 và 421 MHz chưa đạt bài kiểm
 giữ dữ liệu trên thiết bị. Bản thử vẫn ở trên BOOT theo yêu cầu, chưa
 nạp bản Ubuntu mở ghi với cấu hình này.
+
+## Rà mã đường 845 → 676 MHz
+
+Đối chiếu tĩnh với Samsung 4.4 `57af758d2`. Chưa build hoặc chạy
+bài test sau các thay đổi dưới đây.
+
+- `S5E8890-cmu.c`, `_pwrcal_private_mux_set_src()`. Thanh ghi TOP
+  `MIF_CLK_CTRL3` điều khiển đồng thời bốn mux `MIFx_BUS_PLL_USER`.
+  Nguồn 1 thực tế là đường `TOP_GATE_SCLK_BUS_PLL_MIF` theo định nghĩa
+  từng kênh. Mô tả TOP tổng hợp của 4.4 dùng một parent tượng trưng
+  và hàm riêng giải quyết trạng thái phần cứng. Trong CCF 7.3 mô tả
+  parent được dùng trực tiếp, nên phải trỏ đến đúng gate. Sau khi
+  chọn nguồn, chờ trạng thái one-hot của cả bốn kênh ở offset `0x0604`,
+  như đường riêng của Samsung. Giá trị chọn vẫn đi qua CCF.
+- `S5E8890-dfs.c`, `pscdc_trasition()` và
+  `disable_cppll_sharing_bus012_enable()`. PSCDC ghi mux CCORE trực
+  tiếp qua FIFO. Với cấu hình DVFS đầy đủ, giữ BUS0/1/2 hoạt động khi
+  AP sở hữu các PLL. Không đổi chính sách của DT cũ hay giữ BUS3
+  bằng cơ chế này. Trước khi đổi PMS của BUS3, kiểm tra mux CCORE
+  đã ổn định và đang chọn nguồn độc lập với BUS3. Ở pha 2, kiểm tra
+  các cổng xung CCORE và kiểm tra PLL/mux BUS1 khi ECT chọn BUS1.
+- Hai pha PSCDC, các giá trị FIFO từ Samsung, thứ tự đổi điện áp và
+  bảng DREX giữ nguyên. Lượt trước đã đọc đúng timing DREX cả bốn
+  kênh nhưng dừng ở pha 2. Sai lệch đã sửa có thể ảnh hưởng lần chuyển
+  nguồn đó. Dữ liệu hiện có chưa xác nhận đây là nguyên nhân duy nhất.
+
+Lượt xác minh phần cứng tiếp theo dùng một gói RAM với bộ thử
+`auto-full` đã có. Cần qua cả hai chiều tại ranh giới 845/676 MHz
+và kiểm dữ liệu giữ trong RAM trước khi chuyển sang bản đọc UFS.

@@ -150,7 +150,17 @@ static int live_mux_set(struct clk *clk, u32 val)
  */
 #define HERO_MIF_PLL_CTRL	((void *)(CMU_TOP_BASE + 0x1080))
 #define HERO_MIF_BUS_SEL	0x0388 /* TOP SCLK_BUS_PLL_MIF */
-#define HERO_MIF_ACLK_SEL	0x0208 /* Same offset on all four CMUs */
+#define HERO_TOP_BUS1_PLL	0x0120
+#define HERO_TOP_BUS1_MUX	0x0204
+#define HERO_TOP_BUS1_STAT	0x0504
+#define HERO_TOP_CCORE_MUX	0x0240
+#define HERO_TOP_CCORE_DIV	0x03a0
+#define HERO_TOP_CCORE_STAT	0x0540
+#define HERO_TOP_CCORE_GATE	0x0800
+#define HERO_TOP_MUX_GATE	BIT(21)
+#define HERO_MIF_BUS_USER_SEL	0x0204 /* Same offset on all four CMUs */
+#define HERO_MIF_BUS_USER_STAT	0x0604
+#define HERO_MIF_ACLK_SEL	0x0208
 #define HERO_MIF_ACLK_STAT	0x0608
 #define HERO_MIF_MUX_SHIFT	12
 #define HERO_MIF_PLL_ENABLE	BIT(31)
@@ -177,6 +187,35 @@ static bool mif_channel_mux(unsigned int ch, u32 offset, bool sel)
 	       FIELD_GET(GENMASK(13, 12), stat) == BIT(sel);
 }
 
+/*
+ * S5E8890-cmu.c _pwrcal_private_mux_set_src() verifies all four
+ * BUS_PLL_USER status fields after writing the common TOP selector.
+ */
+static int mif_set_bus_user(u32 sel)
+{
+	unsigned int ch;
+	u32 stat;
+	int ret;
+
+	if (sel > 1)
+		return -EINVAL;
+	ret = live_mux_set(live_mux, sel);
+	if (ret)
+		return ret;
+	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++) {
+		ret = readl_poll_timeout_atomic(mif_pll_reg(ch, HERO_MIF_BUS_USER_STAT),
+					       stat,
+					       FIELD_GET(GENMASK(13, 12), stat) == BIT(sel),
+					       1, 1000);
+		if (ret) {
+			pr_err("hero_mif: BUS_PLL_USER channel=%u sel=%u stat=%08x: %d\n",
+			       ch, sel, stat, ret);
+			return ret;
+		}
+	}
+	return 0;
+}
+
 /* Only the 528 MHz switch clock is independent of both MIF_PLL and
  * BUS3_PLL. Check PSCDC physically parked all four channels on BUS0
  * before touching either PLL on a BUS3 transition.
@@ -193,7 +232,7 @@ static bool mif_parked_on_bus0(void)
 		return false;
 	for (ch = 0; ch < ARRAY_SIZE(live_pll); ch++)
 		if (!mif_channel_mux(ch, HERO_MIF_ACLK_SEL, true) ||
-		    !mif_channel_mux(ch, 0x204, true))
+		    !mif_channel_mux(ch, HERO_MIF_BUS_USER_SEL, true))
 			return false;
 	return true;
 }
@@ -203,12 +242,32 @@ static int mif_live_bus3_preflight(void)
 	void __iomem *top = mif_register(CMU_TOP_BASE);
 	u32 parent = readl(top + 0x20c);
 	u32 mux = readl(top + HERO_MIF_BUS_SEL);
-	bool ready = mif_parked_on_bus0() &&
-		     (parent & BIT(21)) && (mux & BIT(21));
+	u32 ccore = readl(top + HERO_TOP_CCORE_MUX);
+	bool ready = mif_parked_on_bus0() && (parent & HERO_TOP_MUX_GATE) &&
+		     (mux & HERO_TOP_MUX_GATE) && (ccore & HERO_TOP_MUX_GATE) &&
+		     (readl(top + HERO_TOP_CCORE_GATE) & BIT(0));
 	unsigned int ch;
 
+	/*
+	 * Samsung's CCORE mux parent 1 is TOP_MUX_BUS1_PLL. PSCDC writes
+	 * the selector directly and cannot bring up an unprepared PLL.
+	 */
+	if (rate_table_aclk_ccore_800[trial.target].mux == 1) {
+		u32 pll = readl(top + HERO_TOP_BUS1_PLL);
+		u32 sel = readl(top + HERO_TOP_BUS1_MUX);
+		u32 stat = readl(top + HERO_TOP_BUS1_STAT);
+
+		mif_trace("hero_mif: CCORE BUS1 pll=%08x sel=%08x stat=%08x\n",
+			  pll, sel, stat);
+		ready &= (pll & (HERO_MIF_PLL_ENABLE | HERO_MIF_PLL_LOCKED)) ==
+			 (HERO_MIF_PLL_ENABLE | HERO_MIF_PLL_LOCKED) &&
+			 (sel & (HERO_TOP_MUX_GATE | BIT(12))) ==
+			 (HERO_TOP_MUX_GATE | BIT(12)) &&
+			 FIELD_GET(GENMASK(13, 12), stat) == BIT(1);
+	}
+
 	mif_trace("hero_mif: BUS3 pre-trigger parent=%08x mux=%08x ccore=%08x/%08x fifo=%08x/%08x ctrl1=%08x\n",
-		  parent, mux, readl(top + 0x240), readl(top + 0x3a0),
+		  parent, mux, ccore, readl(top + HERO_TOP_CCORE_DIV),
 		  pwrcal_readl(PSCDC_SCI_FIFO_CLK_CON0),
 		  pwrcal_readl(PSCDC_SCI_FIFO_CLK_CON1),
 		  pwrcal_readl(PSCDC_CTRL1));
@@ -223,6 +282,8 @@ static int mif_live_bus3_preflight(void)
 		ready &= !bank && mask == GENMASK(9, 0);
 	}
 
+	if (!ready)
+		pr_err("hero_mif: BUS3 phase 2 blocked by clock or DREX readback\n");
 	return ready ? 0 : -EIO;
 }
 
@@ -262,8 +323,17 @@ static int mif_set_bus3(u32 khz)
 	if (trial.completed != 1 || khz != matrix[trial.target][MIF_N - 1])
 		return -EPROTO;
 	if (clk_get_rate(live_bus3) != hz) {
+		u32 ccore = FIELD_GET(GENMASK(14, 12), readl(top + HERO_TOP_CCORE_MUX));
+		u32 stat = FIELD_GET(GENMASK(19, 12), readl(top + HERO_TOP_CCORE_STAT));
+
 		if (!bus3_held || !mif_parked_on_bus0())
 			return -EIO;
+		/* CCORE parents 3 and 4 both depend on BUS3 in S5E8890-cmu.c. */
+		if (ccore == 3 || ccore == 4 || stat != BIT(ccore)) {
+			pr_err("hero_mif: cannot retune BUS3 with CCORE sel=%u stat=%02x\n",
+			       ccore, stat);
+			return -EIO;
+		}
 		/* The Exynos8890 CCF driver carries the 4.4 PMS table. */
 		ret = clk_set_rate(live_bus3, hz);
 		if (ret)
@@ -374,7 +444,7 @@ static int mif_live_clock(struct pwrcal_clk *c, u32 val)
 		return 0;
 	}
 	if (c == &sw_mux)
-		return live_mux_set(live_mux, val);
+		return mif_set_bus_user(val);
 	if (c == CLK(MIF_PLL))
 		return val ? mif_broadcast_rate(val) : mif_disable_shared_pll();
 	if (c == &cells[MIF_N])
@@ -508,7 +578,7 @@ static int mif_verify_source(unsigned int row)
 		u32 con = readl(mif_pll_reg(ch, 0x100));
 
 		if (!mif_channel_mux(ch, HERO_MIF_ACLK_SEL, bus) ||
-		    !mif_channel_mux(ch, bus ? 0x204 : 0x200, true))
+		    !mif_channel_mux(ch, bus ? HERO_MIF_BUS_USER_SEL : 0x200, true))
 			return -EIO;
 		if (bus) {
 			if (con & HERO_MIF_PLL_ENABLE)
