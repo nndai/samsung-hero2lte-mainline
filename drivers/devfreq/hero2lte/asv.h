@@ -9,6 +9,7 @@
 
 #define PMIC_VOLTAGE_STEP 6250
 #define INT_LEVELS 17
+#include "levels.h"
 
 struct bus_asv {
 	u32 mif[ARRAY_SIZE(mif_levels)];
@@ -153,7 +154,7 @@ static int asv_voltage_init_table(struct ect_view root, bool mif, u32 info, u32 
 
 		if (!word(&levels, &mhz) || !word(&enabled, &en) ||
 		    (mif && mhz != mif_levels[i] / 1000) ||
-		    (!mif && ((!i && mhz != 690) || (i == 10 && mhz != 468))))
+		    (!mif && mhz != int_levels[i] / 1000))
 			return -EILSEQ;
 		if (!en)
 			continue;

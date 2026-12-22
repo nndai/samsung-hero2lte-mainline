@@ -51,6 +51,10 @@ for mode in ram ufs-ro; do
 		fdtput -d "$dt" / "$property"
 	fi
 done
+if [[ ${HERO_FULL_BUS:-0} == 1 ]]; then
+	fdtput "$dt" / samsung,hero2lte-full-bus-dvfs
+	fdtget "$dt" / samsung,hero2lte-full-bus-dvfs >/dev/null
+fi
 mode_property=$(fdtget -p "$dt" / | grep '^samsung,hero2lte-mif-.*-test$')
 [[ $mode_property == "samsung,hero2lte-mif-$profile-test" ]]
 if [[ $(fdtget -t x "$dt" /reserved-memory/ramoops@92000000 reg) == '0 92000000 8000' ]]; then

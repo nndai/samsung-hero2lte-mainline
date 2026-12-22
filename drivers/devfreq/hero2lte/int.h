@@ -14,7 +14,11 @@
 #define INT_LOW		400000000UL
 #define INT_BOOT	528000000UL
 
-/* sysfs frequency is effective BUS0/1 Hz, not Samsung's domain OPP ID. */
+/* Legacy DT exposes BUS0 Hz. Full DT exposes the distinct domain OPPs. */
+static bool full_int, int_cold;
+static unsigned int int_row;
+static u32 int_floor;
+static bool bus3_in_use;
 static void __iomem *top;
 static struct device *bus_dev;
 static struct devfreq *df;
@@ -22,7 +26,7 @@ static bool hold_boot;
 
 static DEFINE_MUTEX(bus_lock);
 
-static struct clk *mfc_mux, *mfc_parent[2], *source[2][NCLK];
+static struct clk *mfc_mux, *mfc_parent[2], *source[HERO_INT_OPPS][NCLK];
 static bool dirty;
 
 static int verify_div(int i, u8 val)
@@ -108,7 +112,9 @@ static int mfc_select(int sel)
 
 static int verify_clocks(int level)
 {
-	unsigned long hz = level ? INT_LOW : INT_BOOT;
+	unsigned long hz = int_bus_khz[level] * 1000UL;
+	unsigned long fsys = level < 11 ? 200000000UL : 132000000UL;
+	int mfc = level < 10;
 	int i;
 
 	for (i = 0; i < NCLK; i++) {
@@ -119,9 +125,9 @@ static int verify_clocks(int level)
 			return -EIO;
 	}
 	if (clk_get_rate(cdiv[0]) != hz || clk_get_rate(cdiv[1]) != hz ||
-	    clk_get_rate(cdiv[12]) != 200000000 || clk_get_rate(cdiv[13]) != 200000000 ||
-	    !clk_is_match(clk_get_parent(mfc_mux), mfc_parent[!level]) ||
-	    ((readl(top + 0x510) >> 12) & 3) != BIT(!level))
+	    clk_get_rate(cdiv[12]) != fsys || clk_get_rate(cdiv[13]) != fsys ||
+	    !clk_is_match(clk_get_parent(mfc_mux), mfc_parent[mfc]) ||
+	    ((readl(top + 0x510) >> 12) & 3) != BIT(mfc))
 		return -EIO;
 	return 0;
 }
@@ -131,11 +137,11 @@ static int transition(int level)
 	int ret;
 
 	ret = dfs_trans_div(level, true);
-	if (!ret && level)
+	if (!ret && level >= 10)
 		ret = mfc_select(0);
 	if (!ret)
 		ret = dfs_trans_mux(level);
-	if (!ret && !level)
+	if (!ret && level < 10)
 		ret = mfc_select(1);
 	if (!ret)
 		ret = dfs_trans_div(level, false);
@@ -187,21 +193,42 @@ static int ready_uv(void)
 	    s2m_get_max_int_voltage(825000) != 875000 ||
 	    s2m_get_max_int_voltage(700000) != 850000 ||
 	    regmap_read_bypassed(pmic, S2MPS16_REG_LDO8_DVS, &dvs) || dvs != 0xaa ||
-	    verify_uv(buck4, 825000) || verify_uv(ldo8, 875000))
+	    verify_uv(buck4, int_cold ? 850000 : 825000) ||
+	    verify_uv(ldo8, int_cold ? 900000 : 875000))
 		return -ERANGE;
 	return 0;
 }
 
-/* s2m_set_max_int_voltage: raise SRAM before BUCK4, lower it last.
- * Include Samsung's 25 mV cold margin in the trial, even while warm.
- */
-static int set_int_voltage(bool down)
+/* Keep the qualified legacy margin. The full profile uses TMU_COLD. */
+static unsigned int int_uv(unsigned int level)
 {
-	int uv = down ? asv.interconnect[10] + 25000 : asv.interconnect[0];
+	if (full_int)
+		return hero2lte_bus_uv(asv.interconnect[scale_voltage ? level : 0], int_cold);
+	if (!scale_voltage)
+		return asv.interconnect[0];
+	return min(asv.interconnect[0], asv.interconnect[level] + 25000U);
+}
+
+static int verify_int_voltage(unsigned int level)
+{
+	int uv = int_uv(level);
+	int sram = s2m_get_max_int_voltage(uv);
+
+	if (sram < 0)
+		return sram;
+	return verify_uv(buck4, uv) ?: verify_uv(ldo8, sram);
+}
+
+/* Samsung s2m_set_max_int_voltage: SRAM before BUCK4 on the way up. */
+static int set_int_voltage(unsigned int level, bool down)
+{
+	int uv = int_uv(level);
 	int sram = s2m_get_max_int_voltage(uv);
 	int ret;
 
-	if (sram != (down ? 850000 : 875000))
+	if (sram < 0)
+		return sram;
+	if (sram > 900000 || sram < 850000 || sram % 25000)
 		return -ERANGE;
 	if (down) {
 		ret = set_uv(buck4, uv);
@@ -218,28 +245,38 @@ static int restore_int(void)
 	if (!dirty)
 		return 0;
 	if (scale_voltage)
-		ret = set_int_voltage(false);
+		ret = set_int_voltage(0, false);
 	if (!ret)
 		ret = ready_uv();
 	if (!ret)
 		ret = transition(0);
-	if (ret)
+	if (ret) {
 		pr_err("hero_bus: failed to restore INT: %d\n", ret);
-	else
+	} else {
+		int_row = 0;
 		dirty = false;
+	}
 	return ret;
 }
 
 static int int_get_freq(struct device *dev, unsigned long *freq)
 {
 	guard(mutex)(&bus_lock);
-	*freq = clk_get_rate(cdiv[0]);
-	return verify_clocks(*freq == INT_LOW);
+	*freq = int_opp_hz(full_int, int_row);
+	return verify_clocks(int_row);
 }
+
+static ssize_t bus0_hz_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	guard(mutex)(&bus_lock);
+	return sysfs_emit(buf, "%lu\n", clk_get_rate(cdiv[0]));
+}
+static DEVICE_ATTR_RO(bus0_hz);
 
 static int int_target(struct device *dev, unsigned long *freq, u32 flags)
 {
 	struct dev_pm_opp *opp;
+	unsigned int row;
 	int ret;
 
 	guard(mutex)(&bus_lock);
@@ -248,31 +285,42 @@ static int int_target(struct device *dev, unsigned long *freq, u32 flags)
 		return PTR_ERR(opp);
 	*freq = dev_pm_opp_get_freq(opp);
 	dev_pm_opp_put(opp);
-	if (*freq == INT_BOOT || hold_boot) {
-		*freq = INT_BOOT;
-		return restore_int();
-	}
-	if (*freq != INT_LOW)
+	for (row = 0; row < HERO_INT_OPPS; row++)
+		if (int_row_enabled(full_int, row) && int_opp_hz(full_int, row) == *freq)
+			break;
+	if (row == HERO_INT_OPPS)
 		return -EINVAL;
-	if (dirty) {
-		ret = verify_clocks(1);
-		if (!ret && scale_voltage)
-			ret = verify_uv(buck4, 725000) ?: verify_uv(ldo8, 850000);
-		if (ret)
-			restore_int();
+
+	/* A userspace max_freq cannot override an active MIF/FSYS floor. */
+	if (full_int && int_levels[row] < int_floor)
+		return -ERANGE;
+	if (hold_boot)
+		row = 0;
+	if (bus3_in_use && int_needs_bus3(row))
+		return -EBUSY;
+	*freq = int_opp_hz(full_int, row);
+	if (!row)
+		return restore_int();
+	ret = verify_clocks(int_row) ?: verify_int_voltage(int_row);
+	if (ret) {
+		restore_int();
 		return ret;
 	}
-	ret = ready_uv();
-	if (ret || verify_clocks(0))
-		return ret ?: -EIO;
+	if (int_row == row)
+		return 0;
 	dirty = true;
-	ret = transition(1);
-	if (!ret && scale_voltage)
-		ret = set_int_voltage(true);
+	if (int_uv(row) > int_uv(int_row))
+		ret = set_int_voltage(row, false);
 	if (!ret)
-		ret = verify_clocks(1);
+		ret = transition(row);
+	if (!ret && int_uv(row) < int_uv(int_row))
+		ret = set_int_voltage(row, true);
+	if (!ret)
+		ret = verify_int_voltage(row);
 	if (ret)
 		restore_int();
+	else
+		int_row = row;
 	return ret;
 }
 
@@ -297,6 +345,7 @@ static void int_cleanup(void)
 		devfreq_remove_device(df);
 	restore_int();
 	if (!IS_ERR_OR_NULL(bus_dev)) {
+		device_remove_file(bus_dev, &dev_attr_bus0_hz);
 		dev_pm_opp_remove_all_dynamic(bus_dev);
 		root_device_unregister(bus_dev);
 	}
@@ -308,7 +357,7 @@ static void int_cleanup(void)
 	for (i = 0; i < NCLK; i++) {
 		int j;
 
-		for (j = 0; j < 2; j++)
+		for (j = 0; j < HERO_INT_OPPS; j++)
 			if (!IS_ERR_OR_NULL(source[j][i]))
 				clk_put(source[j][i]);
 		if (!IS_ERR_OR_NULL(cmux[i]))
@@ -340,6 +389,8 @@ static int prepare_int(void)
 	unsigned long rate;
 	int i, j, ret;
 
+	full_int = of_property_read_bool(of_root, "samsung,hero2lte-full-bus-dvfs");
+	profile.initial_freq = int_opp_hz(full_int, 0);
 	np = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-cmu-top");
 	if (!np || of_address_to_resource(np, 0, &res) || res.start != 0x10570000 ||
 	    resource_size(&res) < 0x700)
@@ -363,7 +414,9 @@ static int prepare_int(void)
 		cdiv[i] = top_clk(np, members[i].did);
 		if (IS_ERR(cmux[i]) || IS_ERR(cdiv[i]))
 			return -ENODEV;
-		for (j = 0; j < 2; j++) {
+		for (j = 0; j < HERO_INT_OPPS; j++) {
+			if (!int_row_enabled(full_int, j))
+				continue;
 			source[j][i] = parent_clk(cmux[i], src[j][i]);
 			if (IS_ERR(source[j][i]))
 				return PTR_ERR(source[j][i]);
@@ -378,15 +431,25 @@ static int prepare_int(void)
 	if (IS_ERR_OR_NULL(pmic))
 		return -ENODEV;
 	ret = int_get_freq(NULL, &rate);
-	if (ret || rate != INT_BOOT)
+	if (ret || rate != profile.initial_freq)
 		return ret ?: -EBUSY;
 	ret = ready_uv();
 	if (ret) {
 		dev_err(bus_dev, "INT voltage check failed: %d\n", ret);
 		return ret;
 	}
-	ret = dev_pm_opp_add(bus_dev, INT_BOOT, 825000);
-	if (!ret)
-		ret = dev_pm_opp_add(bus_dev, INT_LOW, scale_voltage ? 725000 : 825000);
-	return ret;
+	for (i = 0; i < HERO_INT_OPPS; i++) {
+		u32 uv = asv.interconnect[i];
+
+		if (!int_row_enabled(full_int, i))
+			continue;
+		if (uv < 650000 || uv > 825000 || uv % 6250 ||
+		    (full_int && i && uv > asv.interconnect[i - 1]))
+			return -ERANGE;
+		ret = dev_pm_opp_add(bus_dev, int_opp_hz(full_int, i),
+			     full_int && scale_voltage ? uv : int_uv(i));
+		if (ret)
+			return ret;
+	}
+	return device_create_file(bus_dev, &dev_attr_bus0_hz);
 }

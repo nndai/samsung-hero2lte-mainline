@@ -135,6 +135,7 @@ static J *interconnect(void)
         snprintf(path, sizeof path, "%s/%s", base, fields[i]);
         put(clock, fields[i], i == 3 ? text(path) : number(path, 1000000));
     }
+    put(clock, "bus0", number("/sys/devices/hero-int/bus0_hz", 1000000));
     put(o, "intClock", clock);
     return o;
 }

@@ -2666,11 +2666,12 @@ static void __init exynos8890_cmu_top_init(struct device_node *np)
 {
 	unsigned int i;
 
-	/* Only use Samsung's 14170 sequence on the storage-free MIF image. */
-	if (!IS_ENABLED(CONFIG_SCSI_UFSHCD) && !IS_ENABLED(CONFIG_MMC) &&
-	    of_machine_is_compatible("samsung,hero2lte") &&
-	    of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test") &&
-	    !of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test")) {
+	bool ram = !IS_ENABLED(CONFIG_SCSI_UFSHCD) && !IS_ENABLED(CONFIG_MMC) &&
+		   of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test") &&
+		   !of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test");
+
+	if (of_machine_is_compatible("samsung,hero2lte") &&
+	    (ram || of_property_read_bool(of_root, "samsung,hero2lte-full-bus-dvfs"))) {
 		for (i = 0; i < ARRAY_SIZE(top_pll_clks); i++)
 			if (top_pll_clks[i].id == CLK_FOUT_BUS3_PLL)
 				top_pll_clks[i].type = pll_14170_bus3;

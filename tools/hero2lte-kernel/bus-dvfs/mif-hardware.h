@@ -96,6 +96,11 @@ static int mif_supply_read(struct regulator *buck, u32 *vth)
 		ret = -ENODEV;
 	uv = ret ?: regulator_get_voltage(buck);
 	if (uv > 0) {
+		u32 raw;
+
+		ret = regmap_read_bypassed(map, reg, &raw);
+		if (ret || uv != S2MPS16_BUCK_MIN1 + (raw & mask) * S2MPS16_BUCK_STEP1)
+			return ret ?: -EIO;
 		ret = regmap_read_bypassed(map, S2MPS16_REG_VTH_OFFSET, vth);
 		if (ret)
 			uv = ret;

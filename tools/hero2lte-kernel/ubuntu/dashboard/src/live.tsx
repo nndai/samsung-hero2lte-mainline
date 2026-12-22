@@ -22,6 +22,7 @@ type Sample = {
   mem: Record<string, number>
   mifMHz?: number | null
   intClock?: {
+    bus0?: number | null
     cur_freq: number | null
     min_freq: number | null
     max_freq: number | null

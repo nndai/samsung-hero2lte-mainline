@@ -45,7 +45,7 @@ static const struct {
 #undef MEMBER
 
 #define NCLK ARRAY_SIZE(members)
-static u8 src[2][NCLK], ratio[2][NCLK];
+static u8 src[INT_LEVELS][NCLK], ratio[INT_LEVELS][NCLK];
 static struct regulator *buck4, *buck5, *ldo8;
 static struct regmap *pmic;
 static struct clk *cmux[NCLK], *cdiv[NCLK];
@@ -76,18 +76,15 @@ static int parse_int(struct ect_view dvfs)
 	}
 	for (i = 0; i < levels; i++)
 		if (!word(&v, &rate) || !word(&v, &en) ||
-		    (!i && (!en || rate != 690000)) ||
-		    (i == 10 && (!en || rate != 468000 || rate < int_min_table[0])))
+		    rate != int_levels[i] || en != (i < HERO_INT_OPPS))
 			return -EINVAL;
 
-	for (i = 0; i <= 10; i++) {
+	for (i = 0; i < levels; i++) {
 		for (j = 0; j < n; j++) {
 			if (!word(&v, &val))
 				return -EINVAL;
-			if (i && i != 10)
-				continue;
 			if (j == 56) {
-				if (val != (i ? 0 : 598000))
+				if (val != (i < 10 ? 598000 : 0))
 					return -EINVAL;
 				continue;
 			}
@@ -95,11 +92,11 @@ static int parse_int(struct ect_view dvfs)
 			if (j < 28 || j == 57) {
 				if (val >= BIT(members[k].width))
 					return -ERANGE;
-				src[!!i][k] = val;
+				src[i][k] = val;
 			} else {
 				if (val > 15)
 					return -ERANGE;
-				ratio[!!i][k] = val;
+				ratio[i][k] = val;
 			}
 		}
 	}

@@ -5,6 +5,7 @@
  * Copyright (c) 2015 Samsung Electronics Co., Ltd.
  */
 #include <linux/cpufreq.h>
+#include <linux/hero2lte-mif.h>
 #include "ect.h"
 
 static bool inspect_only;
@@ -27,6 +28,24 @@ MODULE_PARM_DESC(scale_voltage, "Apply rev9 ASV L10 after clock verification");
 /* 4.4 exynos8890.dtsi active UFS/USB/PCIe floor, in domain kHz. */
 #define FSYS_INT_FLOOR			255000U
 
+static int int_levels_get(char *buf, const struct kernel_param *kp)
+{
+	int row, i, at = 0;
+
+	for (row = 0; row < INT_LEVELS; row++) {
+		at += sysfs_emit_at(buf, at, "%u %u %u %u", int_levels[row],
+				    row < HERO_INT_OPPS, asv.interconnect[row],
+				    row < 10 ? 598000 : 0);
+		for (i = 0; i < NCLK; i++)
+			at += sysfs_emit_at(buf, at, " %x%x", src[row][i], ratio[row][i]);
+		at += sysfs_emit_at(buf, at, "\n");
+	}
+	return at;
+}
+
+static const struct kernel_param_ops int_levels_ops = { .get = int_levels_get };
+module_param_cb(int_all_levels, &int_levels_ops, NULL, 0400);
+
 static int state_get(char *buf, const struct kernel_param *kp)
 {
 	int i, at;
@@ -47,7 +66,7 @@ static int state_get(char *buf, const struct kernel_param *kp)
 
 		at += sysfs_emit_at(buf, at, "%s %08x %08x %08x %lu %u:%u %u:%u\n",
 				    members[i].name, con, stat, div, clk_get_rate(cdiv[i]),
-				    src[0][i], ratio[0][i], src[1][i], ratio[1][i]);
+				    src[0][i], ratio[0][i], src[10][i], ratio[10][i]);
 	}
 	return at;
 }
@@ -235,6 +254,13 @@ static int __init hero_bus_init(void)
 		if (ret)
 			cpufreq_unregister_notifier(&mif_votes_nb, CPUFREQ_TRANSITION_NOTIFIER);
 	}
+	if (!ret && mif_bus3_trial) {
+		ret = hero2lte_bus_register_cold(&mif_cold_nb);
+		if (ret) {
+			unregister_reboot_notifier(&mif_reboot_nb);
+			cpufreq_unregister_notifier(&mif_votes_nb, CPUFREQ_TRANSITION_NOTIFIER);
+		}
+	}
 	if (ret) {
 		int_cleanup();
 		kvfree(blob);
@@ -246,6 +272,8 @@ module_init(hero_bus_init);
 
 static void __exit hero_bus_exit(void)
 {
+	if (mif_bus3_trial)
+		hero2lte_bus_unregister_cold(&mif_cold_nb);
 	unregister_reboot_notifier(&mif_reboot_nb);
 	cpufreq_unregister_notifier(&mif_votes_nb, CPUFREQ_TRANSITION_NOTIFIER);
 	mif_release_int_floor();

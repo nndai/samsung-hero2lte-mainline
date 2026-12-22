@@ -6,6 +6,7 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/iopoll.h>
+#include <linux/hero2lte-mif.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/thermal.h>
@@ -25,6 +26,7 @@ struct cpu_tmu {
 	void __iomem *base;
 	struct clk *cluster;
 	int low, span;
+	unsigned int id;
 };
 
 static int temp_mc(const struct cpu_tmu *t, int code)
@@ -50,7 +52,12 @@ static int read_mc(struct cpu_tmu *t, int *mc)
 
 static int hero_zone_temp(struct thermal_zone_device *tz, int *mc)
 {
-	return read_mc(thermal_zone_device_priv(tz), mc);
+	struct cpu_tmu *t = thermal_zone_device_priv(tz);
+	int ret = read_mc(t, mc);
+
+	if (IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_INT))
+		hero2lte_bus_temperature(t->id, !ret, ret ? 0 : *mc);
+	return ret;
 }
 
 /*
@@ -164,6 +171,7 @@ static int hero_tmu_probe(struct platform_device *pdev)
 		 ret, ret ? 0 : mc, temp_mc(t, trip), readl(t->base + STATUS));
 	if (ret)
 		return ret;
+	t->id = res->start == 0x10064000;
 	tz = devm_thermal_of_zone_register(dev, 0, t, &hero_zone_ops);
 	if (IS_ERR(tz))
 		return dev_err_probe(dev, PTR_ERR(tz), "CPU thermal zone\n");

@@ -167,9 +167,10 @@ config EXYNOS8890_HERO2LTE_INT
 	depends on REGULATOR_S2MPS11
 	select DEVFREQ_GOV_POWERSAVE
 	help
-	  Support the two validated internal bus operating points of the
-	  SM-G935F. Keep the boot point for 40 seconds then follow PM QoS
-	  minimum frequency requests. Leave DRAM clocks unchanged.
+	  Keep the two validated BUS0 rates on stock port DTs. The full
+	  SM-G935F bus DT opts in to Samsung's 15 INT domain OPPs.
+	  After 40 seconds follow the PM QoS floor. A separate MIF client
+	  is required to change DRAM clocks.
 
 source "drivers/devfreq/event/Kconfig"
 

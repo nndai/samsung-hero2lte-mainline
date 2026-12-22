@@ -344,7 +344,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 ['Total CPU', fmt(r.load('cpu'), 2, '%')],
                 ['Cortex-A53', cluster(0)],
                 ['Mongoose M1', cluster(4)],
-                ['INT bus', mhz(s.intClock?.cur_freq)],
+                ['INT bus', mhz(s.intClock?.bus0 ?? s.intClock?.cur_freq)],
               ]}
             />
             <Cores r={r} />
@@ -356,8 +356,8 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                     ['Idle driver', fieldValue(s.idleDriver)],
                     ['Idle governor', fieldValue(s.idleGovernor)],
                     ['INT governor', fieldValue(s.intClock?.governor)],
-                    ['INT minimum', mhz(s.intClock?.min_freq)],
-                    ['INT maximum', mhz(s.intClock?.max_freq)],
+                    ['INT policy min', mhz(s.intClock?.min_freq)],
+                    ['INT policy max', mhz(s.intClock?.max_freq)],
                   ]}
                 />
                 {s.cpuPolicy && (
@@ -422,15 +422,15 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
               ['RAM total', mb(m.MemTotal)],
               ['RAM available', mb(m.MemAvailable)],
               ['RAM (MIF)', mhz(s.mifMHz)],
-              ['INT bus', mhz(s.intClock?.cur_freq)],
+              ['INT bus', mhz(s.intClock?.bus0 ?? s.intClock?.cur_freq)],
             ]} />
             <Grid>
               <Panel title="Memory clocks">
                 <Facts rows={[
                   ['RAM (MIF)', mhz(s.mifMHz)],
-                  ['INT current', mhz(s.intClock?.cur_freq)],
-                  ['INT minimum', mhz(s.intClock?.min_freq)],
-                  ['INT maximum', mhz(s.intClock?.max_freq)],
+                  ['INT domain OPP', mhz(s.intClock?.cur_freq)],
+                  ['INT policy min', mhz(s.intClock?.min_freq)],
+                  ['INT policy max', mhz(s.intClock?.max_freq)],
                   ['INT governor', fieldValue(s.intClock?.governor)],
                 ]} />
               </Panel>

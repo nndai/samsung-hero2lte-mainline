@@ -29,7 +29,7 @@ struct hero_dvfs {
 	struct clk *mif;
 	struct clk *bus;
 	unsigned long mif_source_hz;
-	bool attempted, limit_m1, mif_ready;
+	bool attempted, limit_m1, mif_ready, full_bus;
 };
 
 static void report_clocks(struct hero_dvfs *d, int id)
@@ -224,10 +224,16 @@ int hero2lte_mif_transition(unsigned long from_hz, unsigned long to_hz,
 		return -EIO;
 	for (i = 0; i < ARRAY_SIZE(d->cluster); i++)
 		if (clk_get_rate(d->cluster[i].core) >
-		    hero2lte_mif_cpu_cap(to_hz, i) * 1000UL)
+		    hero2lte_mif_limit(to_hz, i, d->full_bus) * 1000UL)
 			return -EBUSY;
 
-	ret = switch_mif(data);
+	if (d->full_bus) {
+		if (!IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_INT))
+			return -ENODEV;
+		ret = hero2lte_int_guard_mif(hero2lte_mif_uses_bus3(to_hz), switch_mif, data);
+	} else {
+		ret = switch_mif(data);
+	}
 	if (ret)
 		return ret;
 	/* The provider also verifies the four channel muxes and timings. */
@@ -377,7 +383,8 @@ static int hero_target(struct cpufreq_policy *policy, unsigned int idx)
 	if (idx >= c->nr_points)
 		return -EINVAL;
 	idx += c->first;
-	if (table[idx].frequency > hero2lte_mif_cpu_cap(active->mif_source_hz, c->id))
+	if (table[idx].frequency > hero2lte_mif_limit(active->mif_source_hz, c->id,
+						      active->full_bus))
 		return -EBUSY;
 	/* After a fault, only accept requests that reduce frequency from a
 	 * known hardware state. Leave the other policy available.
@@ -601,6 +608,7 @@ static int hero_probe(struct platform_device *pdev)
 	d = devm_kzalloc(dev, sizeof(*d), GFP_KERNEL);
 	if (!d)
 		return -ENOMEM;
+	d->full_bus = of_property_read_bool(of_root, "samsung,hero2lte-full-bus-dvfs");
 	d->limit_m1 = of_property_read_bool(dev->of_node, "samsung,limit-m1-832mhz");
 	d->top = devm_ioremap(dev, 0x10570000, 0x1000);
 	if (!d->top)

@@ -61,9 +61,16 @@ static unsigned int live_level;
 static bool gate_acquired, trial_armed, trial_complete, trial_failed;
 static bool auto_active, auto_full;
 #define MIF_PLL_LAST	6	/* 845 MHz, last row with a dedicated MIF PLL */
+/* The expanded path requires both a matching DT and an explicit request.
+ * Do not silently promote an installed seven-row service to BUS3.
+ */
+static bool mif_bus3_trial, mif_cold;
+module_param(mif_bus3_trial, bool, 0400);
+MODULE_PARM_DESC(mif_bus3_trial, "Include ECT BUS3 rows at 676, 546 and 421 MHz");
+
 static bool mif_pll_trial;
 module_param(mif_pll_trial, bool, 0400);
-MODULE_PARM_DESC(mif_pll_trial, "Samsung Vth command qualification on storage-free 845-1794 MHz boots");
+MODULE_PARM_DESC(mif_pll_trial, "Samsung Vth command qualification for adjacent PLL transitions");
 static bool mif_ubuntu_trial;
 module_param(mif_ubuntu_trial, bool, 0400);
 MODULE_PARM_DESC(mif_ubuntu_trial, "Explicit native Ubuntu UFS qualification, never enable at boot");
@@ -244,7 +251,11 @@ static int mif_set_bus3(u32 khz)
 		p = FIELD_GET(GENMASK(13, 8), val);
 		mif_trace("hero_mif: BUS3 %u kHz con0=%08x lock=%u expected=%u\n",
 			 khz, val, lock, p * 150);
-		if (!p || lock != p * 150 || (val & (BIT(26) | BIT(5))) != BIT(5))
+		/* _clk_pll141xx_set_pms writes bit 5 but does not require
+		 * it to read back. Verify the actual PMS, enable, lock and
+		 * mux instead, including the return to the 1872 MHz source.
+		 */
+		if (!p || lock != p * 150 || !hero2lte_bus3_source_ok(top, hz))
 			return -EIO;
 	}
 	if (!matrix[trial.target][0] && !hero2lte_bus3_pll_ok(top, hz))
@@ -442,6 +453,10 @@ static int mif_validate_source(unsigned int row)
 
 	if (row >= MIF_OPPS)
 		return -EINVAL;
+	if (mif_bus3_trial && (!asv.mif[row] || asv.mif[row] < 600000 ||
+			       asv.mif[row] > 925000 || asv.mif[row] % 6250 ||
+			       (row && asv.mif[row] > asv.mif[row - 1])))
+		return -ERANGE;
 	hz = mif_source_hz(row);
 	if (DIV_ROUND_CLOSEST(hz, 2000000UL) != mif_levels[row] / 1000)
 		return -EINVAL;
@@ -662,8 +677,13 @@ static int mif_live_voltage(u32 uv)
 		writel(man[i] | BIT(0), m);
 	}
 	ret = regulator_set_voltage(live_buck, uv, uv);
-	if (!ret && regulator_get_voltage(live_buck) != uv)
-		ret = -EIO;
+	if (!ret) {
+		u32 vth;
+		int actual = mif_supply_read(live_buck, &vth);
+
+		if (actual != uv)
+			ret = actual < 0 ? actual : -EIO;
+	}
 	for (i = 3; i >= 0; i--) {
 		writel(man[i], mif_pll_reg(i, 0x1a08));
 		writel(val[i], mif_pll_reg(i, 0x0a08));
@@ -839,7 +859,7 @@ static int mif_check_cpu_caps(unsigned int level)
 
 	for (cluster = 0; cluster < 2; cluster++) {
 		struct ect_view v = cluster ? big : little;
-		unsigned int cap = hero2lte_mif_cpu_cap(hz, cluster);
+		unsigned int cap = hero2lte_mif_limit(hz, cluster, mif_bus3_trial);
 
 		if (!word(&v, &count) || !count || count > 64)
 			return -EINVAL;
@@ -883,8 +903,8 @@ static int hardware_switch(void *arg)
 	data.old_freq = mif_levels[live_level];
 	data.new_freq = mif_levels[to];
 	data.new_idx = to;
-	data.old_volt = asv.mif[live_level];
-	data.new_volt = asv.mif[to];
+	data.old_volt = hero2lte_bus_uv(asv.mif[live_level], mif_cold);
+	data.new_volt = hero2lte_bus_uv(asv.mif[to], mif_cold);
 	exynos8890_devfreq_mif_get_switch_freq(data.old_freq, data.new_freq, &data.switch_freq);
 	if (!data.old_volt || !data.new_volt ||
 	    ((!matrix[live_level][0] || !matrix[to][0]) && data.switch_freq != 528000) ||
@@ -897,6 +917,9 @@ static int hardware_switch(void *arg)
 	}
 	trial.uv = data.old_volt;
 	exynos8890_devfreq_mif_get_switch_voltage(data.old_freq, data.new_freq, &data);
+	/* This branch uses the 546 MHz ASV row rather than old/new_volt. */
+	if (data.old_freq <= DEVFREQ_MIF_CMOS_FREQ || data.new_freq <= DEVFREQ_MIF_CMOS_FREQ)
+		data.switch_volt = hero2lte_bus_uv(data.switch_volt, mif_cold);
 	if (regulator_is_supported_voltage(live_buck, data.new_volt, data.new_volt) <= 0 ||
 	    (data.switch_volt && regulator_is_supported_voltage(live_buck, data.switch_volt,
 							       data.switch_volt) <= 0))
@@ -993,6 +1016,12 @@ static int mif_check_profile(void)
 	bool ufs_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ufs-ro-test");
 	bool ram_trial = of_property_read_bool(of_root, "samsung,hero2lte-mif-ram-test");
 
+	if (mif_bus3_trial &&
+	    (!mif_pll_trial || !of_machine_is_compatible("samsung,hero2lte") ||
+	     !of_property_read_bool(of_root, "samsung,hero2lte-full-bus-dvfs") ||
+	     !IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_INT)))
+		return -EPERM;
+
 	if (mif_ubuntu_trial) {
 		if (!inspect_only || !mif_pll_trial || ufs_trial || ram_trial ||
 		    !of_machine_is_compatible("samsung,hero2lte") ||
@@ -1028,7 +1057,8 @@ static int mif_check_supply(void)
 	int ret, uv;
 
 	uv = mif_supply_read(live_buck, &vth);
-	if (uv <= 0 || (u32)uv != asv.mif[live_level] || (vth != 0 && vth != 4))
+	if (uv <= 0 || (u32)uv != hero2lte_bus_uv(asv.mif[live_level], mif_cold) ||
+	    (vth != 0 && vth != 4))
 		return uv < 0 ? uv : -EILSEQ;
 	if (!live_switches && !live_level && !trial_armed)
 		vth_boot_zero = !vth;
@@ -1067,7 +1097,8 @@ static int mif_step(unsigned int to)
 	/* Samsung board floor is 421 MHz. Exclude the two lab-only rows. */
 	if (to >= MIF_OPPS)
 		return -EOPNOTSUPP;
-	if (mif_pll_trial && (to > MIF_PLL_LAST || mif_levels[MIF_PLL_LAST] != 845000 ||
+	if (mif_pll_trial && ((!mif_bus3_trial && to > MIF_PLL_LAST) ||
+			      mif_levels[MIF_PLL_LAST] != 845000 ||
 			      abs((int)to - (int)from) != 1))
 		return -EOPNOTSUPP;
 	if (trial_failed || trial_complete || to == from)
@@ -1184,7 +1215,7 @@ put_buck:
 
 static int live_trial_set(const char *value, const struct kernel_param *kp)
 {
-	unsigned int last = mif_pll_trial ? MIF_PLL_LAST : MIF_OPPS - 1;
+	unsigned int last = mif_pll_trial && !mif_bus3_trial ? MIF_PLL_LAST : MIF_OPPS - 1;
 	unsigned int mhz, to;
 	int ret;
 
@@ -1197,6 +1228,11 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	guard(mutex)(&bus_lock);
 	if (auto_active)
 		return -EBUSY;
+	/* Manual sweeps do not retain the regulator handle between steps.
+	 * Only the automatic service owns it for the entire cold interval.
+	 */
+	if (mif_bus3_trial && hero2lte_bus_cold() && to > live_level)
+		return -EAGAIN;
 	ret = mif_step(to);
 	/* Require the exact physical sweep for the selected range.
 	 * Shadow replays and shorter trials cannot qualify it.

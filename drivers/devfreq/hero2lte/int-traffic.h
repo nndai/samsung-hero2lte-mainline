@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Adapt Samsung 57af758d sec_argos.c's throughput-to-INT QoS request
- * to the two hero2lte native OPPs. Account completed traffic without
+ * to the native OPPs. Account completed traffic without
  * polling devices. Keep the MIF and boot QoS requests independent.
  */
 #if IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_INT) && IS_ENABLED(CONFIG_TRACEPOINTS)
@@ -45,7 +45,7 @@ static void traffic_update(struct work_struct *work)
 	spin_unlock_irqrestore(&traffic_lock, flags);
 	if (traffic_voted == busy)
 		return;
-	ret = dev_pm_qos_update_request(&traffic_qos, busy ? INT_BOOT / HZ_PER_KHZ : 0);
+	ret = dev_pm_qos_update_request(&traffic_qos, busy ? profile.initial_freq / HZ_PER_KHZ : 0);
 	if (ret < 0)
 		dev_warn_ratelimited(bus_dev, "INT traffic QoS failed: %d\n", ret);
 	else
@@ -156,6 +156,7 @@ static void hero_int_traffic_stop(void)
 {
 	if (!traffic_registered)
 		return;
+	traffic_registered = false;
 	unregister_trace_netif_receive_skb(traffic_rx, NULL);
 	unregister_trace_net_dev_xmit(traffic_tx, NULL);
 	unregister_trace_block_rq_complete(traffic_block, NULL);

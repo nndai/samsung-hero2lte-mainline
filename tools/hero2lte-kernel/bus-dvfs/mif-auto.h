@@ -43,8 +43,8 @@ static struct mif_demand mif_demand_now(void)
 	while (req.target) {
 		unsigned long hz = mif_source_hz(req.target);
 
-		if (req.cpu[0] <= hero2lte_mif_cpu_cap(hz, 0) &&
-		    req.cpu[1] <= hero2lte_mif_cpu_cap(hz, 1))
+		if (req.cpu[0] <= hero2lte_mif_limit(hz, 0, mif_bus3_trial) &&
+		    req.cpu[1] <= hero2lte_mif_limit(hz, 1, mif_bus3_trial))
 			break;
 		req.target--;
 	}
@@ -121,6 +121,42 @@ static int mif_auto_check_boot(void)
 	return ret;
 }
 
+/* Called with bus_lock held. The voltage callback needs all four PHY
+ * mappings and a pinned BUCK1 handle, just like the PSCDC path.
+ */
+static int mif_cold_set(bool cold)
+{
+	int ret;
+
+	if (!mif_bus3_trial || cold == mif_cold)
+		return 0;
+	ret = mif_check_supply();
+	if (!ret)
+		ret = mif_pscdc_idle();
+	if (!ret)
+		ret = mif_live_voltage(hero2lte_bus_uv(asv.mif[live_level], cold));
+	if (!ret)
+		mif_cold = cold;
+	return ret;
+}
+
+static int mif_temperature(struct notifier_block *nb, unsigned long cold, void *ptr)
+{
+	int ret;
+
+	guard(mutex)(&bus_lock);
+	if (!auto_active)
+		return NOTIFY_DONE;
+	ret = mif_cold_set(cold);
+	if (ret) {
+		auto_error = ret;
+		pr_err("hero_mif: cold voltage change failed %d\n", ret);
+	}
+	return notifier_from_errno(ret);
+}
+
+static struct notifier_block mif_cold_nb = { .notifier_call = mif_temperature };
+
 static int mif_auto_start(bool full, bool pll)
 {
 	typeof(&hero2lte_mif_transition) interlock;
@@ -136,22 +172,22 @@ static int mif_auto_start(bool full, bool pll)
 	if (!votes.active || auto_active || trial_failed || live_level ||
 	    gate_acquired || bus3_held || mif_dvs_active)
 		return -EBUSY;
-	if (pll != mif_pll_trial)
+	if (mif_bus3_trial ? !full : pll != mif_pll_trial)
 		return -EPERM;
 	if (mif_ubuntu_enable) {
-		if (!pll || !mif_ubuntu_trial ||
+		if ((!pll && !mif_bus3_trial) || !mif_ubuntu_trial ||
 		    !of_property_read_bool(of_root, "samsung,hero2lte-mif-auto-ubuntu") ||
 		    trial_armed || trial_complete || live_switches)
 			return -EPERM;
 	} else if (full || pll) {
 		/* Same module lifetime, both physical Vth directions and
-		 * every selected row. Never expand a storage-enabled profile.
+		 * every selected row before accepting automatic requests.
 		 */
-		if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) && !pll) || !trial_complete ||
+		if ((IS_ENABLED(CONFIG_SCSI_UFSHCD) && !mif_pll_trial) || !trial_complete ||
 		    live_trial_error || manual_steps != 2 * last ||
 		    live_switches != manual_steps)
 			return -EPERM;
-		if (pll && (vth_down != 1 || vth_up != 1))
+		if (mif_pll_trial && (vth_down != 1 || vth_up != 1))
 			return -EPROTO;
 	} else if (trial_armed || trial_complete || live_switches) {
 		return -EBUSY;
@@ -201,6 +237,8 @@ static int mif_auto_start(bool full, bool pll)
 		ret = mif_check_mem_supply();
 	if (!ret)
 		ret = mif_apply_int_floor(0);
+	if (!ret && mif_bus3_trial)
+		ret = mif_cold_set(hero2lte_bus_cold());
 	if (ret || !try_module_get(THIS_MODULE)) {
 		regulator_put(live_buck);
 		memzero_explicit(&auto_training, sizeof(auto_training));
@@ -232,6 +270,8 @@ static int mif_auto_stop(void)
 	guard(mutex)(&bus_lock);
 	auto_boot_hold = false;
 	ret = mif_auto_move(0);
+	if (!ret)
+		ret = mif_cold_set(false);
 	if (!ret)
 		ret = mif_auto_check_boot();
 	if (ret) {
@@ -288,11 +328,73 @@ static const struct kernel_param_ops mif_auto_ops = {
 module_param_cb(mif_auto, &mif_auto_ops, NULL, 0600);
 MODULE_PARM_DESC(mif_auto, "CPU-driven MIF: 1 upper, pll or full after matching RAM sweep, 0 stop");
 
+/* 4.4 exynos8890_bus_mif.c caps MIF at 421 MHz for reboot. The native
+ * port must lower both CPU policies first. Never override a failed vote
+ * or a hardware clock check. Kept separate from a normal service stop.
+ */
+static bool mif_reboot_421;
+module_param(mif_reboot_421, bool, 0400);
+MODULE_PARM_DESC(mif_reboot_421, "Opt in to Samsung's 421 MHz reboot cap after BUS3 qualification");
+
+static int mif_reboot_floor(void)
+{
+	static struct freq_qos_request limit[2];
+	const unsigned int last = MIF_OPPS - 1;
+	unsigned long hz;
+	int ret, i;
+
+	lockdep_assert_held(&auto_control_lock);
+	cancel_delayed_work_sync(&mif_boot_work);
+	scoped_guard(mutex, &bus_lock) {
+		hz = mif_source_hz(last);
+		if (!auto_full || auto_error || mif_levels[last] != 421000 || hz != 841750000UL)
+			return -EPERM;
+		auto_boot_hold = true;
+	}
+
+	/* PRE/POSTCHANGE acquire bus_lock. Leave it free while the governor
+	 * honours the cap. The hardware interlock rechecks the actual PLLs.
+	 */
+	for (i = 0; i < ARRAY_SIZE(limit); i++) {
+		struct cpufreq_policy *policy = cpufreq_cpu_get(4 * i);
+		unsigned int cap = hero2lte_mif_limit(hz, i, true);
+
+		if (!policy)
+			return -ENODEV;
+		ret = freq_qos_add_request(&policy->constraints, &limit[i], FREQ_QOS_MAX, cap);
+		if (ret >= 0) {
+			cpufreq_update_policy(4 * i);
+			ret = cpufreq_driver_target(policy, policy->cpuinfo.min_freq,
+						    CPUFREQ_RELATION_L);
+			if (!ret && cpufreq_quick_get(4 * i) > cap)
+				ret = -EBUSY;
+		}
+		cpufreq_cpu_put(policy);
+		if (ret)
+			return ret;
+	}
+	guard(mutex)(&bus_lock);
+	ret = mif_auto_move(last);
+	if (!ret)
+		ret = mif_check_supply() ?: mif_verify_source(last);
+	if (!ret)
+		ret = verify_ect_clocks(last);
+	return ret;
+}
+
 static int mif_auto_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
 	int ret;
 
 	guard(mutex)(&auto_control_lock);
+	if (mif_reboot_421 && mif_bus3_trial && mif_ubuntu_enable && READ_ONCE(auto_active)) {
+		ret = mif_reboot_floor();
+		if (!ret) {
+			pr_notice("hero_mif: verified 421 MHz reboot floor\n");
+			return NOTIFY_DONE;
+		}
+		pr_err("hero_mif: reboot floor failed %d, restoring boot rate\n", ret);
+	}
 	ret = mif_auto_stop();
 	if (ret)
 		pr_err("hero_mif: cannot restore boot clocks before reboot: %d\n", ret);

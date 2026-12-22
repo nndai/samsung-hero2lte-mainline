@@ -45,12 +45,21 @@ esac
 ufs=0
 native_ubuntu=0
 dt=/sys/firmware/devicetree/base
+expanded=0
+if [ -e "$dt/samsung,hero2lte-full-bus-dvfs" ]; then
+	expanded=1
+	test "$profile" = auto-full
+	test "$(cat "$param/mif_bus3_trial")" = Y
+elif [ "$profile" = auto-full ]; then
+	echo 'Full BUS3 qualification requires the matching device tree'
+	exit 1
+fi
 if [ -e "$dt/samsung,hero2lte-mif-ufs-ro-test" ]; then
-	case "$profile" in upper|auto|auto-pll) ;; *) exit 1 ;; esac
+	case "$profile" in upper|auto|auto-pll|auto-full) ;; *) exit 1 ;; esac
 	test ! -e "$dt/samsung,hero2lte-mif-ram-test"
 	ufs=1
 elif [ -e "$dt/samsung,hero2lte-mif-pmic-test" ]; then
-	test "$profile" = auto-pll
+	test "$profile" = auto-pll || test "$profile" = auto-full
 	test "$(cat "$param/mif_ubuntu_trial")" = Y
 	native_ubuntu=1
 else
@@ -76,7 +85,7 @@ case "$(awk '$2 == "/" {print $3; exit}' /proc/mounts)" in
 		;;
 	overlay)
 		test "$ufs" = 1
-		test "$profile" = auto-pll
+		test "$profile" = auto-pll || test "$profile" = auto-full
 		test "$(cat /probe/ufs-ubuntu-overlay)" = ss7e-ubuntu-overlay
 		ubuntu_overlay=1
 		;;
@@ -105,7 +114,7 @@ else
 	test ! -e /sys/block/mmcblk0
 fi
 case "$profile" in
-	vth-pll|auto-pll)
+	vth-pll|auto-pll|auto-full)
 		test "$ufs" = "${3:-0}"
 		test "$(cat "$param/mif_pll_trial")" = Y
 		test "$(cat "$param/mif_trial")" = 'khz=1794000 switches=0 armed=0 complete=0 error=0'
@@ -113,7 +122,10 @@ case "$profile" in
 	*) test ! -e "$param/mif_pll_trial" || test "$(cat "$param/mif_pll_trial")" = N ;;
 esac
 int_expected=400000000
-if [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then
+if [ "$expanded" = 1 ]; then
+	int_expected=690000000
+	echo "$int_expected" > /sys/class/devfreq/hero-int/min_freq
+elif [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; then
 	int_expected=528000000
 	test "$(cat /sys/class/devfreq/hero-int/min_freq)" = "$int_expected"
 fi
@@ -127,7 +139,7 @@ pmic_state="$(cat "$param/mif_pmic_state")"
 printf '%s\n' "$pmic_state"
 printf '%s\n' "$pmic_state" | grep -q 'buck1_ramp=1$'
 case "$profile" in
-	vth-pll|auto-pll)
+	vth-pll|auto-pll|auto-full)
 		case "$pmic_state" in
 			*' selmif=ff '*) ;;
 			*) echo 'PMIC SELMIF differs from the qualified configuration'; exit 1 ;;
@@ -301,6 +313,26 @@ native_check() {
 	printf 'MIF_UFS_RW_OK %s %s\n' "$1" "$digest"
 }
 
+# Walk every enabled INT domain ID at MIF 845, where BUS3 is free.
+# The FSYS floor excludes the lowest row while UFS is present.
+int_sweep() {
+	intdev=/sys/class/devfreq/hero-int
+	echo "INT_OPPS $(cat "$intdev/available_frequencies")"
+	for step in 690:528 680:528 670:528 660:468 650:468 640:400 630:400 \
+		    620:400 610:400 600:400 468:400 400:400 336:336 255:264 200:200 \
+		    255:264 336:336 400:400 468:400 600:400 610:400 620:400 630:400 \
+		    640:400 650:468 660:468 670:528 680:528 690:528; do
+		kick
+		id=${step%:*}
+		rate=${step#*:}
+		if [ "$id" = 200 ] && [ "$ufs$native_ubuntu" != 00 ]; then continue; fi
+		echo "${id}000000" > "$intdev/min_freq"
+		test "$(cat "$intdev/cur_freq")" = "${id}000000"
+		test "$(cat /sys/devices/hero-int/bus0_hz)" = "${rate}000000"
+		printf 'INT_OK id=%s bus0=%s\n' "$id" "$rate"
+	done
+}
+
 read_phase() {
 	active="$1"
 	cat "$param/mif_trial"
@@ -312,7 +344,7 @@ read_phase() {
 	fi
 	cat "$param/mif_pmic_state"
 	case "$profile" in
-		vth-pll|auto-pll) cat "$param/mif_vth_trace" ;;
+		vth-pll|auto-pll|auto-full) cat "$param/mif_vth_trace" ;;
 	esac
 	sleep 2
 	i=0
@@ -356,6 +388,12 @@ auto_phase() {
 		"active=$((1-$5)) hold=0 a53=$1 m1=$2 "*" khz=${3}000 error=0") ;;
 		*) exit 1 ;;
 	esac
+	if [ "$expanded" = 1 ]; then
+		floor="$(cat "$param/mif_int_floor_khz")"
+		actual="$(cat /sys/class/devfreq/hero-int/cur_freq)"
+		test "$actual" -ge "$((floor * 1000))"
+		echo "INT_AUTO mif=$3 floor=$floor actual=$actual"
+	fi
 	check_phase "$3" "$4" "$5"
 }
 
@@ -382,6 +420,9 @@ if [ "$profile" != auto ]; then
 		complete=0
 		[ "$mhz" != 1794 ] || complete=1
 		count=$((count+1))
+		if [ "$expanded" = 1 ] && [ "$mhz" = 845 ] && [ "$count" = 6 ]; then
+			int_sweep
+		fi
 		check_phase "$mhz" "$count" "$complete"
 	done
 fi
@@ -395,6 +436,7 @@ if [ "$automatic" = 1 ]; then
 			depth=6
 		else
 			test "$count" = 18
+			grep -q '^MIF_VTH trial=1 up=1 down=1 ' "$param/mif_vth_trace"
 			idle=421
 			depth=9
 		fi
@@ -415,6 +457,9 @@ if [ "$automatic" = 1 ]; then
 		kick
 		sleep 1
 	done
+	if [ "$expanded" = 1 ]; then
+		echo 200000000 > /sys/class/devfreq/hero-int/min_freq
+	fi
 	# Only change CPU requests. Check both policies, including two
 	# handoffs that must leave RAM at 1716 without a redundant switch.
 	count=$((count+depth))
@@ -444,7 +489,7 @@ if [ "$automatic" = 1 ]; then
 				kick
 				echo "$request" > "$m1/scaling_setspeed"
 				rate=1794000
-				if [ "$request" = 728000 ]; then rate=845000; fi
+				if [ "$request" = 728000 ]; then rate=${idle}000; fi
 				test "$(cat "$m1/scaling_cur_freq")" = "$request"
 				count=$((count+depth))
 				if ! grep -Fxq "khz=$rate switches=$count armed=1 complete=0 error=0" "$param/mif_trial"; then
@@ -464,6 +509,7 @@ if [ "$automatic" = 1 ]; then
 		done
 		echo "MIF_STRESS_DONE $stress_start $(cut -d ' ' -f1 /proc/uptime)"
 	fi
+	if [ "$expanded" = 1 ]; then echo 690000000 > /sys/class/devfreq/hero-int/min_freq; fi
 	echo 0 > "$param/mif_auto"
 	auto_phase 442000 728000 1794 "$((count+depth))" 1
 	if [ -z "${MIF_STRESS_DIR:-}" ] && { [ "$ubuntu_overlay" = 1 ] || [ "$native_ubuntu" = 1 ]; }; then
@@ -474,8 +520,11 @@ printf 'q\n' >&7
 wait "$retention_pid"
 retention_pid=
 case "$profile" in
-	vth-pll|auto-pll)
-		if [ -n "${MIF_VTH_LOG:-}" ]; then
+	vth-pll|auto-pll|auto-full)
+		if [ "$expanded" = 1 ]; then
+			cat "$param/mif_vth_trace"
+			echo 'INT_MIF_FULL_SWEEP=PASS'
+		elif [ -n "${MIF_VTH_LOG:-}" ]; then
 			grep 'hero_mif: Vth requested=' "$MIF_VTH_LOG"
 		else
 			dmesg | grep 'hero_mif: Vth'
