@@ -204,3 +204,24 @@ Log kết thúc ở xác minh DREX cuối. Lượt này thiếu mốc phát lệ
 CTRL0 pha 2, nên không xác nhận được đoạn tắt IRQ đã hoàn tất
 hoặc chính xác lúc nào máy treo. Các thay đổi chưa xử lý được
 việc chuyển sang 676 MHz trên máy này. Chưa thử trên Ubuntu UFS.
+
+## Đối chiếu lệnh DRAM MR14, MR22 với Samsung 3.18
+
+Nguồn đối chiếu thứ hai là cây Exynos8890 3.18.14 cho hero2lte,
+bản mirror `ae8fca2ef2cc626139d1cda12793cc9ecdee73d7`.
+`pscdc_trans()`, `pscdc_trasition()` và bộ ghi PMS PLL141xx
+giống mã donor 4.4 trong các đoạn dùng cho 845 → 676 MHz.
+
+`pwrcal_dmc_set_dvfs()` ở 3.18 ghi MR14 bằng `DirectCmd_MR14`
+rồi MR22 bằng `DirectCmd_MR22` ở cả hai bộ timing. Nhánh broadcast
+của donor 4.4 và bản port cũ dùng MR22 cho cả hai lệnh, khiến giá
+trị MR14 không được nạp cho bộ tần số đích. Log `write_vref=0`
+của máy cho thấy đường broadcast được sử dụng. Bản port dùng lại
+cặp lệnh từ 3.18, giữ đường hiệu chuẩn từng kênh và cách chọn bảng
+timing của 4.4. Mô hình kiểm tra hiện đếm hai lượt MR22 và hai lượt
+MR14 broadcast, hoặc 16 lượt MR14 khi dùng dữ liệu hiệu chuẩn
+từng kênh và từng rank.
+
+Sai lệch này vẫn có thể tồn tại khi mọi thanh ghi timing DREX
+đều đọc đúng. Bài đo đó chưa đọc mode register của chip DRAM.
+Chưa có kết quả build hoặc chạy phần cứng cho thay đổi này.

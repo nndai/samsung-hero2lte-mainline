@@ -129,8 +129,12 @@ static void record_mr(u32 addr, u32 value)
 {
 	unsigned int i, mr = (value >> 20) & 0x3f;
 
-	if (addr == (unsigned long)ModeRegAddr && mr == DRAM_MR22)
-		trial.mr22++;
+	if (addr == (unsigned long)ModeRegAddr) {
+		if (mr == DRAM_MR14)
+			trial.mr14++;
+		else if (mr == DRAM_MR22)
+			trial.mr22++;
+	}
 	for (i = 0; i < PHY_CH_ALL; i++)
 		if (addr == SMC0_BASE + i * 0x10000 && mr == DRAM_MR14)
 			trial.mr14++;
@@ -483,12 +487,9 @@ static int replay_pair(int from, int to, struct exynos_devfreq_data *data, bool 
 	    sw_gate.val != !matrix[to][0] || sw_mux.val != sw_gate.val ||
 	    pwrcal_readl(DMC_MISC_CON0) != 0x200000)
 		return trial.error ?: -EINVAL;
-	/* The donor's non-trained branch sends the MR14 payload to MR22.
-	 * Keep the original for comparison, never drive the DRAM with it.
-	 */
-	if (training.vref.write.vref ?
-	    (trial.mr14 != 16 || trial.mr22 != 2) :
-	    (trial.mr14 != 0 || trial.mr22 != 4))
+	/* Each phase sets MR22 and either broadcasts MR14 or writes per rank. */
+	if (trial.mr22 != 2 ||
+	    trial.mr14 != (training.vref.num_of_level && training.vref.write.vref ? 16 : 2))
 		return -EBADMSG;
 	for (i = 0; i < MIF_N; i++)
 		if (cells[i + 1].val != matrix[to][i])

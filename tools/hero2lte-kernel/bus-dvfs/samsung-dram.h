@@ -1209,7 +1209,8 @@ static void pwrcal_dmc_set_dvfs(unsigned long long target_mif_freq, unsigned int
 					smc_mode_register_write_per_ch(n, DRAM_MR14, rank, mr14 & 0xff);
 			}
 		} else {
-			smc_mode_register_write(DRAM_MR22, g_dram_dfs_table[target_mif_level_idx].DirectCmd_MR14);
+			/* Samsung 3.18 writes the ECT Vref payload to MR14. */
+			smc_mode_register_write(DRAM_MR14, g_dram_dfs_table[target_mif_level_idx].DirectCmd_MR14);
 		}
 
 		smc_mode_register_write(DRAM_MR22, g_dram_dfs_table[target_mif_level_idx].DirectCmd_MR22);
@@ -1340,7 +1341,7 @@ static void pwrcal_dmc_set_dvfs(unsigned long long target_mif_freq, unsigned int
 					smc_mode_register_write_per_ch(n, DRAM_MR14, rank, mr14 & 0xff);
 			}
 		} else {
-			smc_mode_register_write(DRAM_MR22, g_dram_dfs_table[target_mif_level_switch_idx].DirectCmd_MR14);
+			smc_mode_register_write(DRAM_MR14, g_dram_dfs_table[target_mif_level_switch_idx].DirectCmd_MR14);
 		}
 
 		smc_mode_register_write(DRAM_MR22, g_dram_dfs_table[target_mif_level_switch_idx].DirectCmd_MR22);
