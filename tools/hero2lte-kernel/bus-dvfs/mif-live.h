@@ -527,6 +527,45 @@ static int mif_broadcast_rate(u32 khz)
 	return 0;
 }
 
+/*
+ * Samsung pwrcal_mux_set_src() waits for the one-hot status after
+ * each CCORE parent change. A CCF parent match only checks the cache.
+ */
+static int mif_set_ect_mux(unsigned int i, u32 val)
+{
+	static const struct {
+		u16 id, con;
+		u8 width;
+	} top_muxes[] = {
+		{ CLK_MOUT_TOP_ACLK_CCORE_528, 0x024c, 8 },
+		{ CLK_MOUT_TOP_ACLK_CCORE_264, 0x0244, 4 },
+		{ CLK_MOUT_TOP_ACLK_CCORE_132, 0x0250, 4 },
+		{ CLK_MOUT_TOP_PCLK_CCORE_66, 0x0254, 4 },
+		{ CLK_MOUT_TOP_ACLK_CCORE_G3D_800, 0x0248, 8 },
+	};
+	void __iomem *top = mif_register(CMU_TOP_BASE);
+	unsigned int j;
+	u32 stat, mask;
+	int ret;
+
+	ret = live_mux_set(live_clk[i], val);
+	if (ret || mif_clock_ids[i].provider != 4)
+		return ret;
+	for (j = 0; j < ARRAY_SIZE(top_muxes); j++)
+		if (mif_clock_ids[i].id == top_muxes[j].id)
+			break;
+	if (j == ARRAY_SIZE(top_muxes) || val >= top_muxes[j].width)
+		return -EINVAL;
+
+	mask = BIT(top_muxes[j].width) - 1;
+	ret = readl_poll_timeout_atomic(top + top_muxes[j].con + 0x300, stat,
+				       ((stat >> 12) & mask) == BIT(val), 0, 1000);
+	if (ret)
+		pr_err("hero_mif: %s parent=%u stat=%08x: %d\n",
+		       mif_names[i + 1], val, stat, ret);
+	return ret;
+}
+
 static int mif_live_clock(struct pwrcal_clk *c, u32 val)
 {
 	struct clk *clk;
@@ -557,7 +596,7 @@ static int mif_live_clock(struct pwrcal_clk *c, u32 val)
 		return -EINVAL;
 	clk = live_clk[i];
 	if (is_mux(c))
-		return live_mux_set(clk, val);
+		return mif_set_ect_mux(i, val);
 	if (!is_div(c))
 		return -EINVAL;
 	hz = DIV_ROUND_UP(clk_get_rate(clk_get_parent(clk)), val + 1);

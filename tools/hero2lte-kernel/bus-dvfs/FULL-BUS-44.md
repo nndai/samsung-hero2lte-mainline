@@ -237,3 +237,21 @@ hàng, nên không cần thay đổi quy tắc chọn timing.
 Kiểm tra mô phỏng nay đếm tại thời điểm phát lệnh mode register,
 đối chiếu giá trị MR14 và MR22 broadcast với hàng ECT của từng pha.
 Điều này bắt được cả lỗi chọn sai thanh ghi lẫn sai payload.
+
+## Kết quả MR14 và kiểm tra mux CCORE
+
+`hero_bus.ko` từ `6de6f9b88` được kiểm SHA-256 rồi nạp vào RAM
+của kernel `295c836d2`. Bộ thử tới 845 MHz và đi vào dãy pha 2
+của 676 MHz. Pstore ghi BUS1, BUS3, mux PSCDC và bốn hàng timing
+đã qua xác minh, dừng ở lệnh pha 2 `sci=400 smc=338`. Không có
+bản ghi pha hoàn tất hoặc kiểm giữ dữ liệu tại 676 MHz. Máy lên
+lại RAM qua COM16, module mới không tồn tại qua reboot.
+
+ECT đổi `ACLK_CCORE_G3D_800` sang BUS1 tại hàng 676 MHz.
+Hai input BUS1/2 của clock này bị mô tả là PLL trực tiếp trong
+CCF, trong khi Samsung dùng `TOP_MUX_SCLK_BUS1/2_PLL`.
+Cập nhật alias theo 4.4. Thêm đợi trạng thái one-hot sau khi đổi
+năm mux TOP CCORE trong ECT, theo `pwrcal_mux_set_src()`.
+Sai lệch alias ảnh hưởng cách tính rate/divider trong CCF. Chưa
+chứng minh sai lệch đó làm máy reset, vì lựa chọn mux phần cứng
+vẫn do cùng selector điều khiển.
