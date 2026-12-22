@@ -574,6 +574,60 @@ static int mif_set_ect_mux(unsigned int i, u32 val)
 	return ret;
 }
 
+/* Samsung pwrcal_div_set_ratio() waits for bit 25 to clear. */
+static int mif_wait_ect_div(unsigned int i, u32 val)
+{
+	void __iomem *reg;
+	u32 raw, mask;
+	unsigned int id = mif_clock_ids[i].id;
+	unsigned int ch = mif_clock_ids[i].provider;
+	int ret;
+
+	if (ch < 4) {
+		switch (id) {
+		case CLK_DOUT_MIF0_PCLK_MIF:
+			reg = mif_pll_reg(ch, 0x400);
+			mask = 7;
+			break;
+		case CLK_DOUT_MIF0_PCLK_SMC:
+			reg = mif_pll_reg(ch, 0x404);
+			mask = 7;
+			break;
+		case CLK_DOUT_MIF0_SCLK_HPM_MIF:
+			reg = mif_pll_reg(ch, 0x408);
+			mask = 3;
+			break;
+		default:
+			return -EINVAL;
+		}
+	} else {
+		static const struct { u16 id, offset; } top_divs[] = {
+			{ CLK_DOUT_TOP_ACLK_CCORE_528, 0x03ac },
+			{ CLK_DOUT_TOP_ACLK_CCORE_264, 0x03a4 },
+			{ CLK_DOUT_TOP_ACLK_CCORE_132, 0x03b0 },
+			{ CLK_DOUT_TOP_PCLK_CCORE_66, 0x03b4 },
+			{ CLK_DOUT_TOP_ACLK_CCORE_G3D_800, 0x03a8 },
+		};
+		unsigned int j;
+
+		for (j = 0; j < ARRAY_SIZE(top_divs); j++)
+			if (id == top_divs[j].id)
+				break;
+		if (j == ARRAY_SIZE(top_divs))
+			return -EINVAL;
+		reg = mif_register(CMU_TOP_BASE + top_divs[j].offset);
+		mask = 15;
+	}
+	if (!reg || val > mask)
+		return -EINVAL;
+	ret = readl_poll_timeout_atomic(reg, raw, (raw & (mask | BIT(25))) == val,
+				       0, 1000);
+	if (ret)
+		pr_err("hero_mif: %s divider=%u readback=%08x: %d\n",
+		       mif_names[i + 1], val + 1, raw, ret);
+	return ret;
+}
+
 static int mif_live_clock(struct pwrcal_clk *c, u32 val)
 {
 	struct clk *clk;
@@ -611,7 +665,7 @@ static int mif_live_clock(struct pwrcal_clk *c, u32 val)
 	if (!hz || clk_round_rate(clk, hz) != hz)
 		return -ERANGE;
 	ret = clk_set_rate(clk, hz);
-	return ret ?: (clk_get_rate(clk) == hz ? 0 : -EIO);
+	return ret ?: mif_wait_ect_div(i, val);
 }
 
 static void release_live_resources(void)

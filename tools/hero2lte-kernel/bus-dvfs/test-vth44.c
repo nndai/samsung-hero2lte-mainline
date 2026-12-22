@@ -49,9 +49,9 @@ static int snapshot_bus3(int fd)
 	return 0;
 }
 
-static int freq(void)
+static int read_freq(const char *path)
 {
-	FILE *f = fopen(MIF_CUR, "r");
+	FILE *f = fopen(path, "r");
 	int khz = -1;
 
 	if (f) {
@@ -84,7 +84,7 @@ int main(int argc, char **argv)
 		goto failed;
 	if (read_pmic(mif, 0) != 0x02)
 		goto failed;
-	current = freq();
+	current = read_freq(MIF_CUR);
 	if (current <= 0 || current > 1539000)
 		goto failed;
 	count = read_pmic(mif, 0xff);
@@ -99,7 +99,7 @@ int main(int argc, char **argv)
 		if (write(qos, &stages[i], sizeof(stages[i])) != sizeof(stages[i]))
 			goto failed;
 		for (count = 0; count < 50; count++) {
-			current = freq();
+			current = read_freq(MIF_CUR);
 			if (current == stages[i])
 				break;
 			usleep(20000);
@@ -108,12 +108,16 @@ int main(int argc, char **argv)
 			fprintf(stderr, "requested %d kHz, observed %d kHz\n", stages[i], current);
 			goto failed;
 		}
-		if (stages == bus3 && snapshot_bus3(mif))
-			goto failed;
+		if (stages == bus3) {
+			printf("INT=%d kHz\n",
+			       read_freq("/sys/class/devfreq/17000020.devfreq_int/cur_freq"));
+			if (snapshot_bus3(mif))
+				goto failed;
+		}
 		for (int sample = 0; sample < 6; sample++) {
 			int value = read_pmic(mif, 0xff);
 
-			if (value < 0 || freq() != current)
+			if (value < 0 || read_freq(MIF_CUR) != current)
 				goto failed;
 			printf("phase=%zu MIF=%d Vth=%02x sample=%d\n", i, current, value, sample + 1);
 			usleep(10000);

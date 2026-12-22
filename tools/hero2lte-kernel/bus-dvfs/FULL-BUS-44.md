@@ -310,3 +310,32 @@ Các phép loại trừ này chưa xác minh được nguyên nhân gốc.
 Đối chiếu tiếp cần bằng chứng từ thanh ghi chạy thật của 4.4
 quanh pha 2 và so cùng thời điểm với 7.3. Giá trị danh định
 trong ECT không đủ để chứng minh mux đã chuyển xong.
+
+## Đối chứng yêu cầu INT tại ranh giới BUS3
+
+Recovery 4.4 không cung cấp `kprobe_events` và chỉ có tracer
+`nop`. Không lấy được dấu thanh ghi qua tracefs của bản recovery
+này. Phần đối chứng đọc được qua devfreq, PMIC và ECT vẫn dùng được.
+
+Chạy lại hai vòng trên 4.4 với cùng chương trình `test-vth44 --bus3`
+và đọc INT trong mỗi mẫu. INT luôn ở 200 MHz tại 845 và 676 MHz.
+Trong bộ test 7.3, vòng quét INT kết thúc bằng yêu cầu 690 MHz, nên
+lần đi 845 → 676 tiếp theo chưa đối chứng với INT của 4.4.
+Tùy chọn `--match-44-int` dùng đúng kernel đang nằm trong BOOT.
+Nó tải script đã kiểm hash vào RAM, giữ nguyên phép quét và nhả yêu
+cầu INT về 200 MHz trước bước chuyển tiếp. Xác nhận xung INT qua
+`cur_freq`. Tùy chọn này không áp dụng cho UFS.
+
+Ở 7.3, marker `MIF_SAMSUNG44_INT=200000` đã xuất hiện. Pstore
+vẫn dừng tại `trigger phase 2 sci=400 smc=338`. Điều này loại trừ
+yêu cầu INT 690 MHz của bài quét khỏi các điều kiện cần để tái
+hiện lỗi. Log nằm trong `match-44-int.log` và
+`match-44-int-pstore.log` của thư mục `ram-086fd6b67`.
+
+Đối chiếu `pwrcal_div_set_ratio()` và mô tả divider trong
+`S5E8890-cmu.c`. Bản port trước chỉ so tốc độ CCF sau lệnh
+`clk_set_rate()`. Nay vẫn điều khiển qua CCF, rồi đợi bit bận 25
+hạ và đọc lại trường divider vật lý trước khi đi tiếp. Kiểm cả
+các divider MIF và CCORE trong ECT. Lỗi in tên clock và giá trị
+thanh ghi. Thay đổi này cần xác minh trên thiết bị trước khi
+kết luận ảnh hưởng tới lỗi pha 2.

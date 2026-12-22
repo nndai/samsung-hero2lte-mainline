@@ -422,6 +422,13 @@ if [ "$profile" != auto ]; then
 		count=$((count+1))
 		if [ "$expanded" = 1 ] && [ "$mhz" = 845 ] && [ "$count" = 6 ]; then
 			int_sweep
+			if [ "${MIF_MATCH_44_INT:-0}" = 1 ]; then
+				test "$ufs$native_ubuntu" = 00
+				test -e "$dt/samsung,hero2lte-mif-ram-test"
+				echo 200000000 > /sys/class/devfreq/hero-int/min_freq
+				test "$(cat /sys/class/devfreq/hero-int/cur_freq)" = 200000000
+				echo 'MIF_SAMSUNG44_INT=200000'
+			fi
 		fi
 		check_phase "$mhz" "$count" "$complete"
 	done

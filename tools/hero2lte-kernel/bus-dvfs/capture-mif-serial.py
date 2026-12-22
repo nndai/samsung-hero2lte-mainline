@@ -364,7 +364,7 @@ def connect(timeout, path):
 
 
 def capture(log, probe_only, path, repair_taskset, command, meter, controller,
-            profile, require_ufs, previous=False, packaged=False, trace_int=False, vendor_rails=False, samsung318_timing=False, wfi_only=False):
+            profile, require_ufs, previous=False, packaged=False, trace_int=False, vendor_rails=False, samsung318_timing=False, wfi_only=False, match_44_int=False):
     import serial
 
     with connect(35, path) as port, log.open('xb') as output:
@@ -440,6 +440,9 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
                 args += ' mif_samsung318_timing=1'
         ubuntu_overlay = False
         cycle = '/probe/mif-cycle.sh'
+        if match_44_int:
+            cycle = '/run/mif-cycle.sh'
+            upload(Path(__file__).with_name('mif-cycle.sh'), cycle)
         if profile in PLL_TRIAL:
             if (not controller and not packaged) or command or probe_only or repair_taskset:
                 raise ValueError('PLL trials require --controller and a fresh isolated RAM boot')
@@ -481,7 +484,8 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
         wait_int_ready(port, record, fixed=ubuntu_overlay, expanded=profile == 'auto-full')
         if repair_taskset:
             port.write(b"sed -i '/taskset -c 4/d; s/taskset -c 0 //' /probe/mif-cycle.sh\n")
-        job = f"sh {cycle} 8 {profile} {int(require_ufs)}"
+        env = 'MIF_MATCH_44_INT=1 ' if match_44_int else ''
+        job = f"{env}sh {cycle} 8 {profile} {int(require_ufs)}"
         port.write((job + " || echo MIF_RAM_TEST=FAIL\n").encode())
         data = record(60 + 22 * len(PROFILES[profile]), b"\nMIF_RAM_TEST=PASS\n")
     report(data, profile, require_ufs, vendor_rails)
@@ -538,7 +542,14 @@ if __name__ == '__main__':
                         help='compare the 3.18 timing lookup in the isolated RAM controller')
     parser.add_argument('--wfi-only', action='store_true',
                         help='isolate CPU idle on the packaged RAM-only controller')
+    parser.add_argument('--match-44-int', action='store_true',
+                        help='match the Samsung 4.4 INT floor after the RAM sweep')
     options = parser.parse_args()
+    if options.match_44_int and (options.profile != 'auto-full' or options.require_ufs or
+                                  options.controller or options.meter or options.trace_int or
+                                  options.wfi_only or options.command or options.probe_only or
+                                  options.previous or options.verify_log or options.repair_taskset):
+        parser.error('--match-44-int requires a normal isolated auto-full run')
     if options.wfi_only and (options.profile != 'auto-full' or options.require_ufs or
                              options.controller or options.meter or options.trace_int or
                              options.command or options.probe_only or options.previous or
@@ -575,4 +586,5 @@ if __name__ == '__main__':
         capture(options.log, options.probe_only, options.port, options.repair_taskset,
                 options.command, options.meter, options.controller, options.profile,
                 options.require_ufs, options.previous, options.packaged_controller, options.trace_int,
-                options.vendor_rails, options.samsung318_timing, options.wfi_only)
+                options.vendor_rails, options.samsung318_timing, options.wfi_only,
+                options.match_44_int)
