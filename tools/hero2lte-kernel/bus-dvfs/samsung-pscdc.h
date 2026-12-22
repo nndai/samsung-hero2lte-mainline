@@ -254,9 +254,13 @@ static void pscdc_trans(unsigned int sci_rate,
 		if (trial.error)
 			return;
 	}
-	if (mif_live)
+	if (mif_live) {
 		mif_trace("hero_mif: trigger phase %d sci=%u smc=%u\n",
 			 trial.completed + 1, sci_rate, aclk_mif_rate);
+		if (!trial.error)
+			mif_live_trigger_pscdc(0x40000000 | (mif_pause << 31));
+		return;
+	}
 	pwrcal_writel(PSCDC_CTRL0, 0x40000000 | (mif_pause << 31));
 	mif_wait_pscdc();
 }

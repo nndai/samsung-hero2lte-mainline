@@ -47,7 +47,7 @@ static u32 get_unaligned_le32(const void *p)
 #include "driver.inc"
 
 static void *mif_register(u32 id) { abort(); }
-static void mif_live_wait_pscdc(void) { abort(); }
+static void mif_live_trigger_pscdc(u32 ctrl) { abort(); }
 static int mif_live_bus3_preflight(void) { abort(); }
 static int mif_live_voltage(u32 uv) { abort(); }
 static int mif_live_vth(bool high) { abort(); }

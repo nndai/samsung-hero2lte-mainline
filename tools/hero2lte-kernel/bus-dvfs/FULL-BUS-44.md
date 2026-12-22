@@ -179,3 +179,14 @@ Chặn việc chỉnh BUS3 khi xung điều khiển chưa độc lập với BUS
 Khâu này có thể giải thích lỗi nếu trạng thái boot khác 4.4,
 nhưng log trước đó không ghi mux ACLK_PSCDC nên chưa chứng minh
 được máy thực tế đang lấy xung điều khiển từ nguồn nào.
+
+Trên bản đang chạy `451863771`, CCF báo ACLK_PSCDC 400 MHz và gate
+đang bật sau boot. Điều này làm yếu giả thuyết sai tần số ngay từ
+đầu. Bản sửa bảo đảm đường xung bằng readback trong lúc chuyển MIF,
+thay vì suy từ số xung trong báo cáo khởi động.
+
+Samsung giữ ngắt cục bộ tắt qua thao tác ghi CTRL0 và đợi hai bit
+bận hạ trong `cal_dfs_set_rate()` và `cal_dfs_set_rate_switch()`.
+Bản port giữ điều kiện này trong đúng cửa sổ PSCDC điều khiển xung.
+Không bọc CCF và regulator trong vùng tắt ngắt. Bản 7.3 giữ giới hạn
+chờ để phát hiện lỗi. Chưa build, thử hoặc flash các thay đổi này.

@@ -61,7 +61,7 @@ static struct {
 static void record_mr(u32 addr, u32 value);
 static bool mif_live;
 static void __iomem *mif_register(u32 id);
-static void mif_live_wait_pscdc(void);
+static void mif_live_trigger_pscdc(u32 ctrl);
 static int mif_live_bus3_preflight(void);
 static int mif_live_voltage(u32 uv);
 static int mif_live_vth(bool high);
@@ -182,10 +182,6 @@ static void mif_wait_pscdc(void)
 
 	if (trial.error)
 		return;
-	if (mif_live) {
-		mif_live_wait_pscdc();
-		return;
-	}
 	if (trial.completed >= 2 || value != 0xc0000000 ||
 	    pwrcal_readl(DMC_MISC_CON0) != 0x1200000 ||
 	    pwrcal_readl(bank ? DramTiming0_1 : DramTiming0_0) !=

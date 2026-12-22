@@ -2,6 +2,7 @@
 /* Physical SFR map from Samsung 57af758d S5E8890-sfrbase.h. */
 #include <linux/reboot.h>
 #include <linux/bitfield.h>
+#include <linux/irqflags.h>
 
 static struct mif_window {
 	u32 id, phys, size;
@@ -105,12 +106,22 @@ static void __iomem *mif_register(u32 id)
 static bool mif_parked_on_bus0(void);
 static int mif_verify_source(unsigned int row);
 
-static void mif_live_wait_pscdc(void)
+static void mif_live_trigger_pscdc(u32 ctrl)
 {
+	void __iomem *reg = mif_register((unsigned long)PSCDC_CTRL0);
+	unsigned long flags;
 	u32 val;
 
-	trial.error = readl_poll_timeout_atomic(mif_register((unsigned long)PSCDC_CTRL0),
-					       val, !(val & GENMASK(31, 30)), 1, 1000);
+	/*
+	 * Samsung cal_dfs_set_rate[_switch]() holds dfs->lock with IRQs
+	 * disabled across the request and busy wait. Keep that property
+	 * while PSCDC owns the clocks. CCF operations stay outside it.
+	 */
+	local_irq_save(flags);
+	writel(ctrl, reg);
+	trial.error = readl_poll_timeout_atomic(reg, val,
+					       !(val & GENMASK(31, 30)), 0, 1000);
+	local_irq_restore(flags);
 	if (!trial.error) {
 		trial.completed++;
 		if (trial.completed == 1 &&
