@@ -1,0 +1,14 @@
+diff --git a/block/bio.c b/block/bio.c
+--- a/block/bio.c
++++ b/block/bio.c
+@@ -596,8 +596,10 @@
+ 	bio->bi_io_vec = bio_src->bi_io_vec;
+ 	bio->bi_dio_inode = bio_src->bi_dio_inode;
++#if defined(CONFIG_FMP_DM_CRYPT) || defined(CONFIG_FMP_EXT4CRYPT_FS)
+ 	bio->private_enc_mode = bio_src->private_enc_mode;
+ 	bio->private_algo_mode = bio_src->private_algo_mode;
+ 	bio->key = bio_src->key;
+ 	bio->key_length = bio_src->key_length;
++#endif
+ 	bio_clone_blkcg_association(bio, bio_src);
+ }

@@ -392,6 +392,13 @@ static int mif_live_bus3_preflight(void)
 		ready &= !bank && mask == GENMASK(9, 0);
 	}
 
+	/* Same fields as samsung44-pscdc-snapshot.patch, before CTRL0. */
+	mif_trace("hero_mif: BUS3 snapshot ctl=%08x sci=%08x bus3=%08x memmux=%08x/%08x ccore=%08x pscdc=%08x mifpll=%08x/%08x/%08x/%08x\n",
+		  pwrcal_readl(PSCDC_CTRL0), pwrcal_readl(PSCDC_CTRL1),
+		  readl(top + 0x0160), mux, readl(top + 0x0688),
+		  readl(top + HERO_TOP_CCORE_STAT), readl(top + HERO_TOP_PSCDC_MUX),
+		  readl(mif_pll_reg(0, 0x100)), readl(mif_pll_reg(1, 0x100)),
+		  readl(mif_pll_reg(2, 0x100)), readl(mif_pll_reg(3, 0x100)));
 	if (!ready)
 		pr_err("hero_mif: BUS3 phase 2 blocked by clock or DREX readback\n");
 	return ready ? 0 : -EIO;
