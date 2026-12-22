@@ -1,0 +1,98 @@
+# DVFS INT và RAM trên SM-G935F rev 9
+
+Nhánh `hero2lte/full-int-mif-44` dựa trên `1e22975a5` của cây 7.3. Phần cứng mới cần thử trên thiết bị. Tất cả xác minh của đợt này diễn ra trên PC.
+
+## Nguồn đối chiếu
+
+- Samsung 4.4 tại `57af758d2bf2298690bfba532d461ca79d55afc9`, `arch/arm64/boot/dts/exynos8890.dtsi`. Dùng thứ tự OPP, giới hạn bo mạch, thời gian giữ xung khi boot và thông số bù lạnh.
+- `drivers/devfreq/exynos/{exynos-devfreq8890,exynos8890_bus_int,exynos8890_bus_mif}.c`, `drivers/cpufreq/exynos-mp-cpufreq.c`, `drivers/thermal/cpu_cooling.c` và `drivers/regulator/s2mps16.c` trong 4.4. Dùng quy tắc chặn theo yêu cầu CPU, thứ tự đổi xung và điện áp, ngưỡng Vth, SRAM và trình tự reboot.
+- `drivers/soc/samsung/pwrcal/S5E8890/` trong 4.4. Giữ mã DRAM và PSCDC đã chuyển trong `samsung-dram.h`, `samsung-pscdc.h`. Tầng tương thích dùng Common Clock Framework, regulator, devfreq, thông báo đổi xung và khóa của Linux 7.3.
+- ECT của G935FXXU8ETI2 được đọc ngoại tuyến để đối chiếu với `dvfs-all-levels.json` đã thu từ máy. Khi chạy, kernel dùng ECT và ASV của chip. Không đưa sboot, dữ liệu fuse hay khóa riêng vào Git hoặc ZIP.
+
+## INT
+
+Mức OPP là mã cho một nhóm 29 cặp mux và divider. Cột BUS0/1 là xung thực. Điện áp là giá trị ASV khi ấm của máy thử, đơn vị mV.
+
+| OPP danh định (MHz) | BUS0/1 (MHz) | FSYS (MHz) | BUCK4 (mV) |
+|---:|---:|---:|---:|
+| 690 | 528 | 200 | 825 |
+| 680 | 528 | 200 | 768,75 |
+| 670 | 528 | 200 | 768,75 |
+| 660 | 468 | 200 | 731,25 |
+| 650 | 468 | 200 | 731,25 |
+| 640 | 400 | 200 | 706,25 |
+| 630 | 400 | 200 | 706,25 |
+| 620 | 400 | 200 | 706,25 |
+| 610 | 400 | 200 | 706,25 |
+| 600 | 400 | 200 | 706,25 |
+| 468 | 400 | 200 | 700 |
+| 400 | 400 | 132 | 700 |
+| 336 | 336 | 132 | 675 |
+| 255 | 264 | 132 | 650 |
+| 200 | 200 | 132 | 650 |
+
+ECT vô hiệu hóa 168 và 127. Giao diện đầy đủ trả mã OPP theo Hz ở `/sys/class/devfreq/hero-int/cur_freq`. Xung BUS0 được lấy riêng ở `/sys/devices/hero-int/bus0_hz`. DT cũ vẫn dùng hai giá trị BUS0 400 và 528 MHz. Bộ điều tốc theo yêu cầu tối thiểu và tải UFS/Wi-Fi, nên khi dùng thực tế có thể bỏ qua các nấc chỉ cần cho khách hàng camera hoặc multimedia.
+
+Giữ xung boot 40 giây. Giữ yêu cầu INT ít nhất 255 khi có UFS. Khi chưa có khách MIF, giữ ít nhất 400 theo RAM 1794. Tăng điện áp SRAM trước khi tăng BUCK4, giảm sau khi hạ BUCK4. LDO8 lấy giá trị lớn nhất giữa INT, CAM và ngưỡng ASV rồi cộng delta của chip. Với máy này, ngưỡng là 800 mV và delta 50 mV. Mạch TMU hiện có báo lạnh dưới 15°C. Khi một cụm lạnh hoặc chưa có mẫu hợp lệ, cộng 25 mV theo quy tắc giới hạn của Samsung cho cấu hình đầy đủ. Không có vòng đọc nhiệt riêng. Không sửa ngưỡng hạ xung CPU.
+
+## MIF
+
+| MIF danh định (MHz) | Nguồn (MHz) | BUCK1 (mV) | INT tối thiểu | Trần A53 / M1 (MHz) |
+|---:|---|---:|---:|---:|
+| 1794 | MIF 3588 | 925 | 400 | Theo chính sách CPU |
+| 1716 | MIF 3432 | 925 | 336 | 1586 / 1976 |
+| 1539 | MIF 3078,4 | 900 | 336 | 1586 / 1976 |
+| 1352 | MIF 2704 | 862,5 | 255 | 1586 / 1872 |
+| 1144 | MIF 2288 | 781,25 | 255 | 1586 / 1768 |
+| 1014 | MIF 2028 | 743,75 | 200 | 1586 / 1664 |
+| 845 | MIF 1690 | 725 | 200 | 1170 / 1456 |
+| 676 | BUS3 1352 | 675 | 200 | 858 / 1248 |
+| 546 | BUS3 1092 | 675 | 200 | 650 / 1144 |
+| 421 | BUS3 841,75 | 600 | 200 | 546 / 936 |
+
+Dữ liệu giữ cả 286 và 208 để đọc và đối chiếu. Mức nhỏ nhất của bo mạch theo 4.4 là 421. Mức 208 còn bị tắt trong ECT. Hai mức này không được gửi tới PMIC. Không tăng trần CPU đang có.
+
+- MIF theo mức lớn hơn giữa hai yêu cầu MINLOCK. Tăng trước khi CPU tăng và giảm sau khi CPU giảm. Chỉ đi từng bước liền kề khi đổi thật.
+- Các mức INT 670, 660 và 650 có dùng BUS3. Khóa chung chặn việc đổi tần số BUS3 khi một trong các mức này đang dùng nó. Phải thấy cả bốn kênh RAM trên BUS0 tạm trước khi lập trình lại PLL.
+- Theo `_clk_pll141xx_set_pms`, ghi bit 5 và xóa bit 26 trong lần ghi PMS, đặt bộ đếm khóa bằng P nhân 150. 4.4 chỉ đợi PLL khóa. Log cũ ở 676 có `CON0=0xa09c0300` và `lock=450`, bit 5 đọc lại bằng 0. Bản mới kiểm thêm tần số từ M/P/S, nguồn, mux, khóa và các kênh. Chưa có bằng chứng bản mới chuyển qua được trên máy.
+- Chuyển ở 421 dùng mức 546 cộng 56,25 mV cho pha CMOS, tương ứng 731,25 mV khi ấm. Kiểm BUCK1 qua cả API regulator và thanh ghi. Khi dùng tự động, quản lý thêm bù lạnh. Quét thủ công chặn hạ xung khi TMU báo lạnh.
+- Giữ điều kiện hẹp cho trường hợp Vth không phản hồi ở 1352 lên 1539. Phải ghi thành công, có trạng thái ban đầu phù hợp, đúng chiều, đúng pha và BUCK1, BUCK7, LDO9 hợp lệ. Không có phép đo độc lập nào khẳng định ngưỡng analog thực.
+- Chưa triển khai bộ điều khiển điện áp vòng kín qua firmware APM. Không thay đổi suspend, cpuidle, TLB hoặc lệnh SWRESET. Không suy ra hoạt động giống hệt firmware Samsung ở mọi tình huống.
+
+## Kiểm tra gộp
+
+`verify_bus44.py` thực hiện kiểm tra nguồn, chạy mã C bằng bộ thanh ghi giả, build kernel và module ARM64, rồi thử ZIP cài và ZIP quay lui cho cả bốn cấu hình. Dùng `--help` để xem các đầu vào. Dùng thư mục kết quả mới cho mỗi lần chạy. Ba cây build bên dưới thư mục work là `mif-bus3-ram`, `mif-seven-ro`, `int-7.3`. Mỗi cây cần thư mục `linux` đã cấu hình và các nguồn shim đã ghim. BusyBox lấy từ `mif-bus3-pms/mif-initramfs.cpio.gz`.
+
+- Mô phỏng 15 × 14 chuyển INT, cả bình thường lẫn lạnh. Kiểm tra lỗi divider, mux, quay về xung boot, xung sàn và xung đột BUS3.
+- Chạy lại mã PSCDC của driver với 5 bảng timing 14 × 38, hai trạng thái nhiệt và hai kiểu dữ liệu huấn luyện tổng hợp. Có 10 × 9 cặp chuyển cho mỗi tổ hợp. Kiểm chặn PHY bận. Bộ mô phỏng không xác nhận tín hiệu điện, tốc độ hay tính toàn vẹn vật lý của RAM.
+- Trình thử TWRP dùng lệnh thật trích từ ảnh recovery và tệp giả lập BOOT. Mỗi ZIP có 9 kiểm tra, kể cả sai mã máy, sai bootloader, payload hỏng, sai phân vùng và dữ liệu đọc lại sai.
+
+## Kết quả gộp trên PC
+
+Mã driver `49f0dd533`, bản kiểm tra và nguồn đóng gói `f4f45c6a9`. Đã build ARM64 `7.3.0-hero2lte`, module, dashboard native và giao diện web. Đã qua 420 chuyển INT, 1.800 chuyển MIF mô phỏng, kiểm tra 29 cặp mux và divider với CCF và 72 kiểm tra ZIP. RAM và UFS thật chưa chạy. Hai bản Ubuntu giữ nguyên ramdisk. Cả bốn bản giữ DTBH Samsung có SHA-256 `cb747e2fb5bedd09fc3a1489c3ceabf2e57e6251a7d97413ddccd34d1b7a30a3`.
+
+SHA-256 dự kiến sau khi ghi đủ BOOT, gồm phần đuôi phân vùng được giữ nguyên
+
+```text
+696873446920fed2ed5c8435078e1607be4855a13e90c2042284d6f95cfc802c  ram/expected-full.img
+b67c533d4f7f32bd96828851470b9132e78edd05ba092806f70baba620bfce98  ufs-ro/expected-full.img
+f23cd7ac14455a057f1640e717be278c59d420f29e11320b2ac568e76669f3bf  fixed/expected-full.img
+a56c216664fcfb98b26b2ca129d199866f5d8badca44f76b8a102e11a2d6b876  full/expected-full.img
+```
+
+## Khi có người ở cạnh máy
+
+Bốn gói đều yêu cầu BOOT đầu vào có SHA-256 `0439f686dee93d22bc864942b0b5fcc1b71cb4f1b33e32fbeb27467413d2b750`. Xác minh lại trực tiếp trước khi nạp. Mỗi gói quay lui chỉ áp dụng sau khi cài đúng gói trong cùng thư mục. Không nạp liên tiếp các ZIP cài từ cùng một mốc gốc. Không ghi PIT, bootloader, recovery hay USERDATA trong trình cài.
+
+| Thư mục | Công dụng |
+|---|---|
+| `fixed` | Ubuntu đối chứng, không khởi động INT devfreq hoặc dịch vụ MIF. Đối chiếu lỗi reboot với cùng Image và ramdisk. |
+| `ram` | Không có UFS và microSD. Bộ thử `sh /probe/mif-cycle.sh 4 auto-full` đi qua cả INT và MIF, giữ mẫu RAM qua các bước và kiểm lại. |
+| `ufs-ro` | Kernel chỉ đọc UFS. Bộ thử `sh /probe/mif-cycle.sh 4 auto-full 1` thêm SHA-256 các mẫu từ sda14 và sda18. |
+| `full` | Ubuntu dùng UFS, chỉ dùng sau khi cả hai lượt biệt lập đạt và kiểm tra kết quả filesystem. Dùng module và dịch vụ đi kèm. |
+
+Hai bộ thử biệt lập kết thúc bằng yêu cầu về Recovery. Lỗi kẹt khi vào Recovery chưa xác định được nguyên nhân. Giữ sẵn BOOT quay lui và thu pstore ngay nếu có reset. Nếu bất kỳ bước nào lỗi, dừng trước khi mở ghi UFS.
+
+Dịch vụ Ubuntu nằm tại `/usr/local/lib/ss7e/mif-dvfs` cùng `hero_bus.ko` và `SHA256SUMS`. Unit nằm ở `/etc/systemd/system/ss7e-mif-dvfs.service`. Sao lưu dịch vụ và module cũ khi triển khai. Cùng `uname -r` chưa đảm bảo module khớp ABI. Phải khôi phục chúng nếu quay lại kernel trước.
+
+Trên DT mới, dịch vụ chỉ bật BUS3 khi có `/etc/ss7e-mif-bus3` chứa `hero2lte-421-1794`. Tệp mẫu đi kèm gói full. Thiếu tệp thì giữ 845–1794. Yêu cầu reboot về 421 của Samsung là tùy chọn riêng, chỉ kích hoạt khi có thêm `/etc/ss7e-mif-reboot421` chứa `hero2lte-reboot-421`. Khi đó hạ trần CPU và xác minh đồng hồ trước khi đổi MIF. Nếu chưa bật tùy chọn, dừng tự động sẽ trả RAM về 1794 MHz. Chưa bật tùy chọn này trên máy.
