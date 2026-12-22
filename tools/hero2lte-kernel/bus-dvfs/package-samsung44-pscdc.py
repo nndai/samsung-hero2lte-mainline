@@ -36,21 +36,30 @@ def main():
     vendor = parse_boot(args.vendor_boot.read_bytes())
     cfg = set((args.build / '.config').read_text().splitlines())
     required = {'CONFIG_USB_CONFIGFS_ACM=y', 'CONFIG_DEVTMPFS=y', 'CONFIG_BLK_DEV_INITRD=y'}
-    if not required <= cfg or any(f'{key}={mode}' in cfg
-                                  for key in ('CONFIG_MMC', 'CONFIG_SCSI_UFSHCD', 'CONFIG_BLK_DEV_SD')
-                                  for mode in ('y', 'm')):
-        raise ValueError('Kernel configuration does not match the isolated RAM probe')
+    if not required <= cfg:
+        raise ValueError('Kernel configuration lacks the RAM probe interfaces')
 
     args.out.mkdir(parents=True)
     probe = args.out / 'test-vth44'
     subprocess.run(['aarch64-linux-gnu-gcc', '-O2', '-Wall', '-Wextra', '-static',
                     str(HERE / 'test-vth44.c'), '-o', str(probe)], check=True)
+    reboot = args.out / 'reboot-recovery'
+    subprocess.run(['aarch64-linux-gnu-gcc', '-O2', '-Wall', '-Wextra', '-static',
+                    str(HERE / 'reboot-recovery.c'), '-o', str(reboot)], check=True)
+    busybox = args.out / 'busybox'
+    busybox.write_bytes(CPIO.extract(args.busybox_initrd, 'bin/busybox'))
+    busybox.chmod(0o755)
+    applets = set(subprocess.check_output(['qemu-aarch64-static', str(busybox), '--list'],
+                                          text=True).splitlines())
+    if not {'blockdev', 'mount', 'hostname', 'dmesg', 'sh'} <= applets:
+        raise ValueError('BusyBox lacks an applet required by the RAM reference')
     entries = [(name, stat.S_IFDIR | 0o755, b'') for name in ('bin', 'dev', 'proc', 'sys', 'probe')]
     entries += [(name, stat.S_IFREG | 0o755, data) for name, data in (
         ('init', (HERE / 'init-samsung44-pscdc.sh').read_bytes()),
-        ('bin/busybox', CPIO.extract(args.busybox_initrd, 'bin/busybox')),
+        ('bin/busybox', busybox.read_bytes()),
         ('probe/test-vth44', probe.read_bytes()),
         ('probe/run-comparison.sh', (HERE / 'run-samsung44-pscdc.sh').read_bytes()),
+        ('probe/reboot-recovery', reboot.read_bytes()),
     )]
     cpio = bytearray()
     for inode, (name, mode, payload) in enumerate(entries, 1):

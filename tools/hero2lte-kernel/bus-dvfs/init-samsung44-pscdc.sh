@@ -8,6 +8,15 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t configfs configfs /sys/kernel/config
 hostname hero2lte-samsung44-ram
+# Keep the original vendor drivers for the reference kernel. Do not
+# mount storage and use the block-layer read-only flag for any disks.
+for disk in /sys/block/sd* /sys/block/mmcblk*; do
+	[ -r "$disk/dev" ] || continue
+	dev="/dev/${disk##*/}"
+	test -b "$dev"
+	busybox blockdev --setro "$dev"
+	test "$(cat "$disk/ro")" = 1
+done
 g=/sys/kernel/config/usb_gadget/mif44
 mkdir -p "$g"
 cd "$g"

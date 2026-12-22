@@ -3,8 +3,10 @@
 set -eu
 test "$(hostname)" = hero2lte-samsung44-ram
 case "$(uname -r)" in 4.4.*) ;; *) exit 2 ;; esac
-test ! -e /sys/block/sda
-test ! -e /sys/block/mmcblk0
+for disk in /sys/block/sd* /sys/block/mmcblk*; do
+	[ -r "$disk/dev" ] || continue
+	test "$(cat "$disk/ro")" = 1
+done
 if grep -q '^/dev/block/' /proc/mounts; then
 	exit 2
 fi
