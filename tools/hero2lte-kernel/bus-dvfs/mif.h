@@ -62,6 +62,7 @@ static void record_mr(u32 addr, u32 value);
 static bool mif_live;
 static void __iomem *mif_register(u32 id);
 static void mif_live_wait_pscdc(void);
+static int mif_live_bus3_preflight(void);
 static int mif_live_voltage(u32 uv);
 static int mif_live_vth(bool high);
 struct pwrcal_clk;

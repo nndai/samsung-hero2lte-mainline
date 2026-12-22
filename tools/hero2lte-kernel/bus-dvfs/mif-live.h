@@ -198,6 +198,34 @@ static bool mif_parked_on_bus0(void)
 	return true;
 }
 
+static int mif_live_bus3_preflight(void)
+{
+	void __iomem *top = mif_register(CMU_TOP_BASE);
+	u32 parent = readl(top + 0x20c);
+	u32 mux = readl(top + HERO_MIF_BUS_SEL);
+	bool ready = mif_parked_on_bus0() &&
+		     (parent & BIT(21)) && (mux & BIT(21));
+	unsigned int ch;
+
+	mif_trace("hero_mif: BUS3 pre-trigger parent=%08x mux=%08x ccore=%08x/%08x fifo=%08x/%08x ctrl1=%08x\n",
+		  parent, mux, readl(top + 0x240), readl(top + 0x3a0),
+		  pwrcal_readl(PSCDC_SCI_FIFO_CLK_CON0),
+		  pwrcal_readl(PSCDC_SCI_FIFO_CLK_CON1),
+		  pwrcal_readl(PSCDC_CTRL1));
+	for (ch = 0; ch < 4; ch++) {
+		u32 bank, timing, mask;
+		int ret = mif_timing(ch, trial.target, &bank, &timing, &mask);
+
+		if (ret)
+			return ret;
+		mif_trace("hero_mif: BUS3 channel=%u DREX bank=%u timing=%08x match=%03x\n",
+			  ch, bank, timing, mask);
+		ready &= !bank && mask == GENMASK(9, 0);
+	}
+
+	return ready ? 0 : -EIO;
+}
+
 static int mif_disable_shared_pll(void)
 {
 	void __iomem *shared = mif_register((unsigned long)HERO_MIF_PLL_CTRL);

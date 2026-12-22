@@ -411,19 +411,22 @@ def capture(log, probe_only, path, repair_taskset, command, meter, controller,
             port.write(f'echo "{hashed}  {dest}" | sha256sum -c - && /bin/echo MIF_HASH_OK\n'.encode())
             record(8, b"\nMIF_HASH_OK\n")
 
-        if trace_int:
+        if trace_int or (controller and profile == 'auto-full'):
             port.write(b'cat /proc/sys/kernel/hostname /sys/module/hero_bus/parameters/mif_trial; '
                        b'ls /sys/class/block; /bin/echo INT_TRACE_END\n')
             state = record(5, b'\nINT_TRACE_END\n').splitlines()
             if (b'hero2lte-mif-ram' not in state or
                     b'khz=1794000 switches=0 armed=0 complete=0 error=0' not in state or
                     any(re.search(rb'\b(?:sd[a-z]|mmcblk[0-9])', s) for s in state)):
-                raise RuntimeError('INT trace requires fresh isolated RAM without UFS or SD')
-            upload(Path(__file__).with_name('int-trace') / 'int_trace.ko', '/run/int_trace.ko')
-            port.write(b'insmod /run/int_trace.ko && /bin/echo INT_TRACE_READY\n')
-            record(5, b'\nINT_TRACE_READY\n')
+                raise RuntimeError('BUS diagnostics require fresh isolated RAM without UFS or SD')
+            if trace_int:
+                upload(Path(__file__).with_name('int-trace') / 'int_trace.ko', '/run/int_trace.ko')
+                port.write(b'insmod /run/int_trace.ko && /bin/echo INT_TRACE_READY\n')
+                record(5, b'\nINT_TRACE_READY\n')
 
         args = 'inspect_only=1'
+        if controller and profile == 'auto-full':
+            args += ' mif_pll_trial=1 mif_bus3_trial=1'
         ubuntu_overlay = False
         cycle = '/probe/mif-cycle.sh'
         if profile in PLL_TRIAL:

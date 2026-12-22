@@ -249,6 +249,11 @@ static void pscdc_trans(unsigned int sci_rate,
 	pwrcal_writel(PSCDC_SCI_FIFO_CLK_CON2,	0x80020000 | (ccore_mux_user << 12));
 	pwrcal_writel(PSCDC_SCI_FIFO_CLK_CON3,	0x00000000);
 
+	if (mif_live && trial.completed == 1 && top_mux_bus_pll == 3) {
+		trial.error = mif_live_bus3_preflight();
+		if (trial.error)
+			return;
+	}
 	if (mif_live)
 		mif_trace("hero_mif: trigger phase %d sci=%u smc=%u\n",
 			 trial.completed + 1, sci_rate, aclk_mif_rate);

@@ -115,3 +115,15 @@ Chi phí điện ở trạng thái rảnh cần đo riêng. Bộ ghi sự kiện
 đọc thanh ghi và có thể nạp vào RAM để kiểm chứng. Dùng
 `capture-mif-serial.py --profile auto-full --trace-int` với module
 `int-trace/int_trace.ko` đã build từ đúng cây kernel đang thử.
+
+Trên `f11156f87`, cả 15 mức INT qua được lượt xuống và lên. RAM qua
+1.794 → 845 MHz và kiểm giữ mẫu. Lỗi tiếp theo tái hiện ở 845 → 676 MHz,
+lần đầu chuyển nguồn RAM từ MIF_PLL sang BUS3. PSCDC pha 1 hoàn tất.
+BUS3 báo 1.352 MHz, `CON0=a09c0300` và bộ đếm khóa 450. Kiểm trước
+pha 2 cho thấy cả bốn kênh đã chọn bank 0 và đủ 10 thanh ghi timing
+khớp ECT. Pstore dừng tại lệnh pha 2 với `sci=400 smc=338`. Việc
+kiểm các thanh ghi timing chưa xác minh được tín hiệu BUS3 sau khi
+chuyển mux hay toàn bộ trạng thái PHY. Chưa xác định nguyên nhân làm
+pha 2 không hoàn tất. Các mức 676, 546 và 421 MHz chưa đạt bài kiểm
+giữ dữ liệu trên thiết bị. Bản thử vẫn ở trên BOOT theo yêu cầu, chưa
+nạp bản Ubuntu mở ghi với cấu hình này.
