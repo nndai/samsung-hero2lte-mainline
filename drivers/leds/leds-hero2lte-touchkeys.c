@@ -8,7 +8,6 @@
 #include <linux/regulator/consumer.h>
 
 #define TOUCHKEY_LED_REG	0x00
-#define TOUCHKEY_LED_ON		0x10
 #define TOUCHKEY_LED_OFF	0x20
 
 struct touchkey_backlight {
@@ -23,7 +22,7 @@ static int touchkey_brightness_set(struct led_classdev *led,
 		container_of(led, struct touchkey_backlight, led);
 
 	return i2c_smbus_write_byte_data(backlight->client, TOUCHKEY_LED_REG,
-				brightness ? TOUCHKEY_LED_ON : TOUCHKEY_LED_OFF);
+					 TOUCHKEY_LED_OFF);
 }
 
 static void touchkey_off(void *data)
@@ -61,7 +60,6 @@ static int touchkey_probe(struct i2c_client *client)
 	backlight->client = client;
 	backlight->led.name = "white:status:touchkeys";
 	backlight->led.max_brightness = 1;
-	backlight->led.default_trigger = "default-on";
 	backlight->led.brightness_set_blocking = touchkey_brightness_set;
 
 	ret = touchkey_brightness_set(&backlight->led, LED_OFF);

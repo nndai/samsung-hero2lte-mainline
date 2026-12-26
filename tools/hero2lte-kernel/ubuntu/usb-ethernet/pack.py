@@ -46,6 +46,8 @@ def main():
                     b'    printf "<6>HERO73_CHARGER waiting for a held power key\\n" > /dev/kmsg\n'
                     b'    /ss7e-charger-key || exec /request-recovery\n'
                     b'    printf "<6>HERO73_CHARGER power key accepted\\n" > /dev/kmsg\n'
+                    b'else\n'
+                    b'    /ss7e-charger-key --boot-led\n'
                     b'fi\n'
                 ) + setup
             warning = b'[ -z "${log_usb_failure:-}" ] || printf "<3>SS7E USB gadget setup failed\\n" > /dev/kmsg\n'

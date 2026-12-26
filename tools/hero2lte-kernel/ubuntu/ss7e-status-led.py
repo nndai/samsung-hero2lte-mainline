@@ -26,7 +26,7 @@ UNITS = (
 PATTERNS = {
     "fault": ("red", 200, 200),
     "low": ("red", 0, 0),
-    "online": ("green", 500, 2500),
+    "online": ("green", 2500, 500),
     "ready": ("blue", 0, 0),
     "off": (None, 0, 0),
 }

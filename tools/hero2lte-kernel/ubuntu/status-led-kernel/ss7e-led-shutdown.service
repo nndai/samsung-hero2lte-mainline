@@ -1,0 +1,12 @@
+[Unit]
+Description=Set the Galaxy S7 edge LED red for shutdown
+DefaultDependencies=no
+Before=shutdown.target
+ConditionPathExists=/sys/module/ss7e_status_led/parameters/shutdown
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'printf 1 > /sys/module/ss7e_status_led/parameters/shutdown'
+
+[Install]
+WantedBy=poweroff.target reboot.target halt.target

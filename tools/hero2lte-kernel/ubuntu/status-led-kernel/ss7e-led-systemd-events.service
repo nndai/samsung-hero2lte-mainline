@@ -1,0 +1,13 @@
+[Unit]
+Description=Report systemd faults to the Galaxy S7 edge kernel LED
+After=systemd-modules-load.service dbus.service
+Wants=dbus.service
+ConditionPathExists=/sys/module/ss7e_status_led/parameters/systemd_failed
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/libexec/ss7e-led-report-systemd.py
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
