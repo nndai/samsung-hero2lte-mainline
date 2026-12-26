@@ -835,11 +835,13 @@ static inline bool bdev_read_only(struct block_device *bdev)
 	struct gendisk *disk = bdev->bd_disk;
 
 	if (disk->write_window_len) {
-		bool userdata = bdev_partno(bdev) == 18 &&
+		const bool dualboot = IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_DUALBOOT);
+		bool userdata = bdev_partno(bdev) == (dualboot ? 19 : 18) &&
 			bdev->bd_start_sect == disk->write_window_start &&
 			bdev->bd_nr_sectors == disk->write_window_len &&
 			bdev->bd_meta_info &&
-			!strcmp(bdev->bd_meta_info->volname, "USERDATA");
+			!strcmp(bdev->bd_meta_info->volname,
+				dualboot ? "UBUNTU" : "USERDATA");
 		bool system = IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_SYSTEM) &&
 			bdev_partno(bdev) == 14 && bdev->bd_start_sect == 385024 &&
 			bdev->bd_nr_sectors == 8806400 && bdev->bd_meta_info &&

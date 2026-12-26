@@ -28,11 +28,19 @@ config SCSI_UFS_HERO2LTE_USERDATA
 
 config SCSI_UFS_HERO2LTE_SYSTEM
 	bool "Allow guarded writes to the factory hero2lte SYSTEM for LVM"
-	depends on SCSI_UFS_HERO2LTE_USERDATA && BLK_DEV_DM
+	depends on SCSI_UFS_HERO2LTE_USERDATA && !SCSI_UFS_HERO2LTE_DUALBOOT && BLK_DEV_DM
 	help
 	  Add the exact factory SYSTEM partition to the permitted data writes.
 	  Keep the gaps, partition tables, boot partitions and other LUNs
 	  protected. Enable only in the Ubuntu UFS LVM profile.
+
+config SCSI_UFS_HERO2LTE_DUALBOOT
+	bool "Use the separate hero2lte Ubuntu UFS partition"
+	depends on SCSI_UFS_HERO2LTE_USERDATA
+	help
+	  Guard writes to the exact UBUNTU partition of the hero2lte
+	  dual-boot layout. Keep USERDATA and the other Android partitions
+	  read-only. Enable only with the matching partition table.
 
 config SCSI_UFS_BSG
 	depends on !SCSI_UFS_READ_ONLY

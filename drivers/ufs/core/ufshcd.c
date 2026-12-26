@@ -5758,9 +5758,14 @@ static int ufshcd_sdev_configure(struct scsi_device *sdev,
 	    !strcmp(dev_name(hba->dev), "155a0000.ufs") &&
 	    !sdev->channel && !sdev->id && !sdev->lun &&
 	    !strcmp(sdev->model, "THGBF7G8K4LBATRA")) {
-		/* 512-byte sector coordinates from the verified factory GPT. */
-		sdev->write_window_start = 9703424;
-		sdev->write_window_len = 52748288;
+		/* Exact 512-byte sector coordinates from the selected GPT layout. */
+		if (IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_DUALBOOT)) {
+			sdev->write_window_start = 30674944;
+			sdev->write_window_len = 31776768;
+		} else {
+			sdev->write_window_start = 9703424;
+			sdev->write_window_len = 52748288;
+		}
 	} else if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY)) {
 		sdev->force_read_only = 1;
 	}
