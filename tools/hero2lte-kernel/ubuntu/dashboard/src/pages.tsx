@@ -7,10 +7,10 @@ const currentLogs = logs.filter((entry) => entry.boot === 'current')
 
 function MetricTiles() {
   const items = [
-    { title: 'CPU load', value: '12', unit: '%', note: '8 / 8 cores online', icon: 'cpu', tone: 'green', page: 'hardware', ratio: 12 },
-    { title: 'Memory used', value: '1.26', unit: 'GiB', note: '2.34 GiB available', icon: 'memory', tone: 'blue', page: 'hardware', ratio: 35 },
+    { title: 'CPU load', value: '12', unit: '%', note: '8 / 8 cores online', icon: 'cpu', tone: 'green', page: 'cpu', ratio: 12 },
+    { title: 'Memory used', value: '1.26', unit: 'GiB', note: '2.34 GiB available', icon: 'memory', tone: 'blue', page: 'ram', ratio: 35 },
     { title: 'UFS free', value: '16.8', unit: 'GiB', note: 'of 25.2 GiB USERDATA', icon: 'disk', tone: 'green', page: 'storage', ratio: 67 },
-    { title: 'Peak temperature', value: '47.5', unit: '°C', note: 'Mongoose M1 cluster', icon: 'temp', tone: 'amber', page: 'hardware', ratio: 59.4 },
+    { title: 'Peak temperature', value: '47.5', unit: '°C', note: 'Mongoose M1 cluster', icon: 'temp', tone: 'amber', page: 'cpu', ratio: 59.4 },
   ] as const
   return (
     <div className="metric-grid">
@@ -35,8 +35,8 @@ function HealthPanel() {
     { icon: 'wifi', name: 'Wi-Fi', detail: 'wlp1s0 / −53 dBm', state: 'Connected', page: 'network' },
     { icon: 'box', name: 'Docker', detail: '1 container running', state: 'Running', page: 'services' },
     { icon: 'disk', name: 'Root filesystem', detail: '/dev/sda18 / ext4', state: 'UFS', page: 'storage' },
-    { icon: 'usb', name: 'USB console', detail: 'CDC ACM / ttyGS0', state: 'Ready', page: 'hardware' },
-    { icon: 'screen', name: 'OLED', detail: '60-second console idle timer', state: 'Blanked', page: 'hardware' },
+    { icon: 'usb', name: 'USB console', detail: 'CDC ACM / ttyGS0', state: 'Ready', page: 'cpu' },
+    { icon: 'screen', name: 'OLED', detail: '60-second console idle timer', state: 'Blanked', page: 'cpu' },
   ]
   return (
     <Panel title="Device health">
@@ -130,13 +130,6 @@ export function Hardware() {
         <CoreGrid detailed />
       </Panel>
       <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title="Memory and ZRAM">
-          <Facts rows={[
-            ['Total detected RAM', '3.60 GiB'], ['Memory used', '1.26 GiB'], ['Available RAM', '2.34 GiB'],
-            ['Page cache', '706 MiB'], ['Swap used', '38 / 512 MiB'], ['Physical RAM used by ZRAM', '15 MiB'],
-            ['ZRAM memory limit', '256 MiB'], ['Compression', 'LZ4'], ['Sample allocation failures', '0'],
-          ]}/>
-        </Panel>
         <Panel title="Thermals and clock policy">
           <Facts rows={[
             ['Cortex-A53 cluster', '42.0 °C'], ['Mongoose M1 cluster', '47.5 °C'],
@@ -158,6 +151,25 @@ export function Hardware() {
             ['Operating system', device.os], ['Architecture', device.arch], ['Hostname', device.hostname],
             ['Kernel', device.kernel], ['Uptime', device.uptime], ['PID 1', 'systemd'],
           ]}/>
+        </Panel>
+      </div>
+    </div>
+  )
+}
+
+export function Memory() {
+  return (
+    <div className="page-stack">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Panel title="Memory clocks" note="Demo readings">
+          <Facts rows={[['RAM (MIF)', '845 MHz'], ['Internal bus (INT)', '528 MHz']]} />
+        </Panel>
+        <Panel title="Memory and ZRAM">
+          <Facts rows={[
+            ['Total detected RAM', '3.60 GiB'], ['Available RAM', '2.34 GiB'],
+            ['Page cache', '706 MiB'], ['Swap free', '474 MiB'], ['Swap total', '512 MiB'],
+            ['Physical RAM used by ZRAM', '15 MiB'], ['Compression', 'LZ4'],
+          ]} />
         </Panel>
       </div>
     </div>

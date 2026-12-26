@@ -21,7 +21,19 @@ description: |+
 
 properties:
   compatible:
-    const: syscon-poweroff
+    enum:
+      - syscon-poweroff
+      - samsung,hero2lte-syscon-poweroff
+
+  samsung,power-key-pinctrl:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Exynos8890 ALIVE pin controller containing the Power key input.
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: power-key
 
   reg:
     maxItems: 1
@@ -55,6 +67,20 @@ anyOf:
 additionalProperties: false
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          const: samsung,hero2lte-syscon-poweroff
+    then:
+      required:
+        - samsung,power-key-pinctrl
+        - clocks
+        - clock-names
+    else:
+      properties:
+        samsung,power-key-pinctrl: false
+        clocks: false
+        clock-names: false
   - if:
       not:
         required:

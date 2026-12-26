@@ -127,3 +127,5 @@ obj-y					+= blink/
 
 # Simatic LED drivers
 obj-y					+= simatic/
+
+obj-$(CONFIG_LEDS_HERO2LTE_TOUCHKEYS) += leds-hero2lte-touchkeys.o

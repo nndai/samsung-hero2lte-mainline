@@ -12,6 +12,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
+#include <linux/pstore_ram.h>
 #include <linux/regmap.h>
 
 struct reboot_mode_bits {
@@ -28,12 +29,40 @@ struct reboot_data {
 
 struct syscon_reboot_context {
 	struct regmap *map;
+	bool hero2lte_recovery;
 
 	const struct reboot_data *rd; /* from of match data, if any */
 	struct reboot_mode_bits catchall; /* from DT */
 
 	struct notifier_block restart_handler;
 };
+
+/* Samsung 57af758d: SEC_POWER_RESET, SEC_RESET_REASON_RECOVERY, SWRESET. */
+static int hero2lte_recovery_restart(struct regmap *map)
+{
+	const unsigned int power_reset = 0x12345678;
+	const unsigned int recovery = 0x12345674;
+	unsigned int inform2 = 0, inform3 = 0;
+	int ret;
+
+	ret = regmap_write(map, 0x808, power_reset);
+	if (!ret)
+		ret = regmap_write(map, 0x80c, recovery);
+	if (!ret)
+		ret = regmap_read(map, 0x808, &inform2);
+	if (!ret)
+		ret = regmap_read(map, 0x80c, &inform3);
+	if (!ret && (inform2 != power_reset || inform3 != recovery))
+		ret = -EIO;
+
+	ramoops_reboot_trace("SS7E recovery before SWRESET: INFORM2=%08x INFORM3=%08x ret=%d\n",
+			     inform2, inform3, ret);
+	if (ret)
+		return ret;
+
+	/* SWRESET is a command register. Issue the write unconditionally. */
+	return regmap_write(map, 0x400, 1);
+}
 
 static int syscon_restart_handle(struct notifier_block *this,
 					unsigned long mode, void *cmd)
@@ -42,6 +71,13 @@ static int syscon_restart_handle(struct notifier_block *this,
 			container_of(this, struct syscon_reboot_context,
 					restart_handler);
 	const struct reboot_mode_bits *mode_bits;
+	int ret;
+
+	if (ctx->hero2lte_recovery && cmd && !strcmp(cmd, "recovery")) {
+		ret = hero2lte_recovery_restart(ctx->map);
+		ramoops_reboot_trace("SS7E recovery reset returned: ret=%d\n", ret);
+		goto wait_for_reset;
+	}
 
 	if (ctx->rd) {
 		if (mode < ARRAY_SIZE(ctx->rd->mode_bits) &&
@@ -53,10 +89,24 @@ static int syscon_restart_handle(struct notifier_block *this,
 		mode_bits = &ctx->catchall;
 	}
 
-	/* Issue the reboot */
-	regmap_update_bits(ctx->map, mode_bits->offset, mode_bits->mask,
-			   mode_bits->value);
+	if (ramoops_reboot_trace_enabled() && mode_bits->offset == 0x400) {
+		unsigned int inform2 = 0, inform3 = 0;
+		int ret2, ret3;
 
+		ret2 = regmap_read(ctx->map, 0x808, &inform2);
+		ret3 = regmap_read(ctx->map, 0x80c, &inform3);
+		ramoops_reboot_trace("SS7E before SWRESET: INFORM2=%08x (%d) INFORM3=%08x (%d)\n",
+				     inform2, ret2, inform3, ret3);
+	}
+
+	/* Issue the reboot */
+	ret = regmap_update_bits(ctx->map, mode_bits->offset, mode_bits->mask,
+				 mode_bits->value);
+	ramoops_reboot_trace("SS7E reset register returned: offset=%#x ret=%d\n",
+			     mode_bits->offset, ret);
+
+
+wait_for_reset:
 	mdelay(1000);
 
 	pr_emerg("Unable to restart system\n");
@@ -113,6 +163,13 @@ static int syscon_reboot_probe(struct platform_device *pdev)
 		}
 	}
 
+	ctx->hero2lte_recovery = of_device_is_compatible(dev->of_node,
+							"samsung,hero2lte-recovery-reboot");
+	if (ctx->hero2lte_recovery &&
+	    (!of_machine_is_compatible("samsung,hero2lte") || ctx->catchall.offset != 0x400 ||
+	     ctx->catchall.mask != 1 || ctx->catchall.value != 1))
+		return -EINVAL;
+
 	ctx->restart_handler.notifier_call = syscon_restart_handle;
 	ctx->restart_handler.priority = priority;
 	err = register_restart_handler(&ctx->restart_handler);
@@ -146,6 +203,7 @@ static const struct reboot_data gs101_reboot_data = {
 
 static const struct of_device_id syscon_reboot_of_match[] = {
 	{ .compatible = "google,gs101-reboot", .data = &gs101_reboot_data  },
+	{ .compatible = "samsung,hero2lte-recovery-reboot" },
 	{ .compatible = "syscon-reboot" },
 	{}
 };

@@ -31,6 +31,7 @@ static struct adc_list batt_adc_list[] = {
 	{.name = "adc-dischg-ntc"},
 	{.name = "adc-wpc-temp"},
 	{.name = "adc-slave-chg-temp"},
+	{.name = "adc-coil-temp"},
 };
 
 static void sec_bat_adc_ap_init(struct platform_device *pdev)
@@ -49,6 +50,13 @@ static int sec_bat_adc_ap_read(int channel)
 {
 	int data = -1;
 	int ret = 0;
+
+	if (channel == SEC_BAT_ADC_CHANNEL_COIL_TEMP) {
+		if (!batt_adc_list[channel].is_used)
+			return -ENODATA;
+		ret = iio_read_channel_raw(batt_adc_list[channel].channel, &data);
+		return ret < 0 ? ret : data;
+	}
 
 	ret = (batt_adc_list[channel].is_used) ?
 		iio_read_channel_raw(batt_adc_list[channel].channel, &data) : 0;

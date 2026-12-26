@@ -28,6 +28,7 @@
 #include <linux/regmap.h>
 #include <linux/delay.h>
 #include <linux/math64.h>
+#include <linux/pstore_ram.h>
 
 #define S3C2410_WTCON		0x00
 #define S3C2410_WTDAT		0x04
@@ -915,9 +916,30 @@ static int s3c2410wdt_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int s3c2410wdt_recovery_fallback(struct s3c2410_wdt *wdt)
+{
+	struct watchdog_device *wdd = &wdt->wdt_device;
+	int ret;
+
+	ret = s3c2410wdt_set_heartbeat(wdd, min(15U, wdd->max_timeout));
+	if (!ret)
+		ret = s3c2410wdt_enable(wdt, true);
+	if (!ret)
+		ret = s3c2410wdt_start(wdd);
+
+	ramoops_reboot_trace("SS7E recovery watchdog: timeout=%u ret=%d\n",
+			     wdd->timeout, ret);
+	return ret;
+}
+
 static void s3c2410wdt_shutdown(struct platform_device *dev)
 {
 	struct s3c2410_wdt *wdt = platform_get_drvdata(dev);
+
+	if (ramoops_recovery_trace_active() && !soft_noboot &&
+	    wdt->drv_data == &drv_data_exynos8890 &&
+	    !s3c2410wdt_recovery_fallback(wdt))
+		return;
 
 	s3c2410wdt_enable(wdt, false);
 	s3c2410wdt_stop(&wdt->wdt_device);

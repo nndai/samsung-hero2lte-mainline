@@ -13,7 +13,13 @@ bundle="$out/bundle"
 support="$here/../hero2lte-ram/support"
 recovery=$(realpath "${TWRP_IMAGE:-"$repo/../../assets/rom/TWRP_hero2lte-origin-for-kernel4.4.img"}")
 dtb=$(cat "$out/runtime-dtb")
-test "$dtb" = exynos8890-hero2lte-native-power-c2.dtb
+case "$dtb" in
+	exynos8890-hero2lte-native-power-c2.dtb) ;;
+	exynos8890-hero2lte-native-headless-display.dtb|exynos8890-hero2lte-native-headless-media.dtb|exynos8890-hero2lte-native-mif-pmic.dtb|exynos8890-hero2lte-native-full-bus.dtb|exynos8890-hero2lte-native-fixed-bus.dtb)
+		grep -Fxq 'CONFIG_EXYNOS8890_HERO2LTE_IDLE=y' "$out/linux/.config"
+		;;
+	*) exit 1 ;;
+esac
 [[ "$(cat "$out/source-commit")" == "$(git -C "$repo" rev-parse HEAD)" ]]
 mkdir -p "$bundle"
 python3 -B "$here/boot-assets.py" extract "$baseline" "$baseline_sha" "$bundle" --bootloader "$bootloader"

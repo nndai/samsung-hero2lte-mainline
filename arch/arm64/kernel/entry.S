@@ -455,6 +455,23 @@ alternative_else_nop_endif
 	mte_set_user_gcr tsk, x0, x1
 
 	apply_ssbd 0, x0, x1
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	/*
+	 * Exynos8890 Mongoose M1 can stall on return to EL0. Apply the
+	 * vendor local TLB conflict recovery sequence here, after SW PAN
+	 * restores TTBR0 and before the KPTI trampoline changes TTBR1.
+	 */
+	mrs	x0, midr_el1
+	mov	w1, #0x11
+	movk	w1, #0x531f, lsl #16
+	cmp	w0, w1
+	b.ne	.Lhero_ret_done\@
+	dsb	nshst
+	tlbi	vmalle1
+	dsb	nsh
+	isb
+.Lhero_ret_done\@:
+#endif
 	.endif
 
 	msr	elr_el1, x21			// set up the return data

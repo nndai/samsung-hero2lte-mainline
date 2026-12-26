@@ -20,6 +20,24 @@ type Sample = {
   idleSampleUs?: number
   load: string
   mem: Record<string, number>
+  mifMHz?: number | null
+  intClock?: {
+    bus0?: number | null
+    cur_freq: number | null
+    min_freq: number | null
+    max_freq: number | null
+    governor: string
+  }
+  cpuPolicy?: {
+    scaling_governor: string
+    scaling_driver: string
+    affected_cpus: string
+    cpuinfo_min_freq: number | null
+    cpuinfo_max_freq: number | null
+  }[]
+  onlineCPU?: string
+  idleDriver?: string
+  idleGovernor?: string
   ps: [number, string, string, string, number, number, string, number?, number?, number?][]
   units?: [string, string, string, string][]
   psTime?: number
@@ -31,12 +49,16 @@ type Sample = {
   disks: Record<string, [number, string[]]>
   zram: string
   swap: string
+  zramAlgorithm?: string
+  zramCapacity?: number | null
+  storageInfo?: Record<string, string>
   net: Record<string, number[]>
   dev: string
   link: string
   ip: string
   route: string
   battery: Record<string, string>
+  coilAdc?: number | null
   services: Record<string, string>
   containers: string | null
   events: [number, string, number, string][]

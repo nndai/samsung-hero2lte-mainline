@@ -10,6 +10,8 @@
  * published by the Free Software Foundation.
  */
 #include <linux/battery/sec_battery.h>
+#include <linux/of.h>
+#include <linux/sysfs.h>
 
 #ifdef CONFIG_CCIC_NOTIFIER
 #include <linux/ccic/ccic_notifier.h>
@@ -145,6 +147,7 @@ static struct device_attribute sec_battery_attrs[] = {
 #endif
 	SEC_BATTERY_ATTR(batt_wpc_temp),
 	SEC_BATTERY_ATTR(batt_wpc_temp_adc),
+	__ATTR(coil_temp_adc, 0444, sec_bat_show_attrs, NULL),
 #if defined(CONFIG_WIRELESS_FIRMWARE_UPDATE)
 	SEC_BATTERY_ATTR(batt_wireless_firmware_update),
 	SEC_BATTERY_ATTR(otp_firmware_result),
@@ -3581,7 +3584,9 @@ static void sec_bat_monitor_work(
 	dev_dbg(battery->dev, "%s: Start\n", __func__);
 	c_ts = ktime_to_timespec64(ktime_get_boottime());
 
-	if (!battery->wc_enable) {
+	if (!battery->wc_enable &&
+	    !of_property_read_bool(battery->dev->of_node,
+				   "samsung,disable-wireless-charging")) {
 		pr_info("%s: wc_enable(%d), cnt(%d)\n",
 			__func__, battery->wc_enable, battery->wc_enable_cnt);
 		if (battery->wc_enable_cnt > battery->wc_enable_cnt_value) {
@@ -4589,6 +4594,13 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 				0);
 		}
 		break;
+	case BATT_COIL_TEMP_ADC:
+		if (battery->pdata->temp_adc_type != SEC_BATTERY_ADC_TYPE_AP)
+			return -ENODATA;
+		value.intval = adc_read(battery, SEC_BAT_ADC_CHANNEL_COIL_TEMP);
+		if (value.intval < 0)
+			return value.intval;
+		return sysfs_emit(buf, "%d\n", value.intval);
 #if defined(CONFIG_WIRELESS_FIRMWARE_UPDATE)
 	case BATT_WIRELESS_FIRMWARE_UPDATE:
 		value.intval = SEC_WIRELESS_OTP_FIRM_VERIFY;
@@ -7870,6 +7882,15 @@ static int sec_battery_probe(struct platform_device *pdev)
 	battery->wc_enable = 1;
 	battery->wc_enable_cnt = 0;
 	battery->wc_enable_cnt_value = 3;
+	if (of_property_read_bool(pdev->dev.of_node,
+				  "samsung,disable-wireless-charging") &&
+	    gpio_is_valid(pdata->wpc_en)) {
+		/* Samsung WC_CONTROL=0 drives the active-low WPC_EN high. */
+		if (!gpio_direction_output(pdata->wpc_en, 1))
+			battery->wc_enable = false;
+		else
+			dev_warn(&pdev->dev, "could not disable WPC receiver\n");
+	}
 	battery->pre_chg_temp = 0;
 #if defined(CONFIG_ENG_BATTERY_CONCEPT)
 	battery->stability_test = 0;
@@ -8057,6 +8078,14 @@ static int sec_battery_probe(struct platform_device *pdev)
 		dev_err(battery->dev,
 			"%s : Failed to create_attrs\n", __func__);
 		goto err_req_irq;
+	}
+
+	if (of_machine_is_compatible("samsung,hero2lte") &&
+	    of_property_read_bool(of_root, "samsung,hero2lte-mif-pmic-test")) {
+		ret = sysfs_chmod_file(&battery->psy_bat->dev.kobj,
+				     &sec_battery_attrs[BATT_SLATE_MODE].attr, 0644);
+		if (ret)
+			dev_warn(battery->dev, "could not expose Slate mode for MIF measurements: %d\n", ret);
 	}
 
 	value.intval = POWER_SUPPLY_TYPE_MAINS;

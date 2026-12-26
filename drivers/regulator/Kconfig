@@ -1726,7 +1726,6 @@ config REGULATOR_TPS65185
 	  so it is found in E-Book readers.
 	  If HWWON is enabled, it also provides temperature measurement.
 
-
 config REGULATOR_TPS65217
 	tristate "TI TPS65217 Power regulators"
 	depends on MFD_TPS65217
@@ -1895,5 +1894,15 @@ config REGULATOR_QCOM_LABIBB
 	  based PMIC implementations. LAB can be used as positive
 	  boost regulator and IBB can be used as a negative boost regulator
 	  for LCD display panel.
+
+config REGULATOR_S2MPB02_LDO16
+	tristate "Samsung S2MPB02 touch-key regulator"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable the LDO16 supply used by the Galaxy S7 edge touch keys.
+	  This registers only the 3.3 V rail feeding the touch-key controller.
+	  Other S2MPB02 rails are left at their firmware settings.
+	  The regulator can be controlled by the touch-key backlight driver.
 
 endif

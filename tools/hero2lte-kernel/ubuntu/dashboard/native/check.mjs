@@ -5,9 +5,10 @@ import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { get } from 'node:https'
 import { createHash, X509Certificate } from 'node:crypto'
-const [url, username, password, pin] = readFileSync(homedir() + '/.ss7e/monitor.txt', 'utf8')
+const [savedUrl, username, password, pin] = readFileSync(homedir() + '/.ss7e/monitor.txt', 'utf8')
   .trim()
   .split(/\r?\n/)
+const url = process.env.SS7E_MONITOR_URL || savedUrl
 function workerStatus() {
   if (!process.argv.includes('--ssh'))
     return execFileSync('python', ['native/deploy.py', 'status'], { encoding: 'utf8' })
@@ -87,7 +88,8 @@ try {
   assert.equal(await header.getByLabel('Collapse sidebar').count(), 0)
   for (const [name, field] of Object.entries({
     overview: 'cpu',
-    hardware: 'cores',
+    cpu: 'cores',
+    ram: 'mifMHz',
     power: 'battery',
     storage: 'root',
     network: 'net',
@@ -149,7 +151,19 @@ try {
       await p.locator('.live-pre').waitFor({ timeout: 5000 })
     }
     if (name === 'overview') assert.ok(!info.fields.includes('idle'))
-    if (name === 'hardware') {
+    if (name === 'ram') {
+      const clocks = await p.evaluate((x) => window.framesSeen[x], path)
+      assert.ok(clocks.mifMHz > 0 && clocks.intClock.cur_freq > 0)
+      assert.ok(clocks.mem.MemTotal > 0)
+      assert.ok(!info.fields.includes('cores') && !info.fields.includes('disks'))
+      await p.getByRole('region', { name: 'Memory clocks' }).getByText('RAM (MIF)', { exact: true }).waitFor()
+    }
+    if (name === 'storage') {
+      assert.ok(info.fields.includes('storageInfo') && !info.fields.includes('mem'))
+      await p.getByRole('region', { name: 'UFS link and power' }).waitFor()
+    }
+    if (name === 'cpu') {
+      assert.ok(info.fields.includes('cpuPolicy') && !info.fields.includes('mem'))
       assert.equal(info.cores, 8)
       const panel = p.getByRole('region', { name: 'Thermal zones' })
       for (const zone of ['mngs-cpu', 'apollo-cpu', 'max77854-fuelgauge', 'ac', 'battery']) {
@@ -157,7 +171,7 @@ try {
         assert.match(await row.innerText(), /\d+\.\d °C/)
       }
       console.log('PASS five thermal zones')
-      const available = await p.evaluate(() => window.framesSeen['/events/hardware'].idle)
+      const available = await p.evaluate(() => window.framesSeen['/events/cpu'].idle)
       assert.equal(available.length, 8)
       assert.equal(await p.locator('.core-idle').count(), 8)
       if (available.some((core) => core.some((state) => state !== null))) {
@@ -176,8 +190,8 @@ try {
           { timeout: 14000 },
         )
         await p.evaluate(() => {
-          const stream = [...window.streams].find((item) => item.path === '/events/hardware')
-          const sample = structuredClone(window.framesSeen['/events/hardware'])
+          const stream = [...window.streams].find((item) => item.path === '/events/cpu')
+          const sample = structuredClone(window.framesSeen['/events/cpu'])
           sample.uptime += 0.01
           sample.idleSampleUs += 10000
           for (const row of sample.idle) {
@@ -225,13 +239,13 @@ try {
   await p.evaluate(() => {
     location.hash = 'hardware'
   })
-  await p.waitForFunction(() => [...window.streams].some((stream) => stream.path === '/events/hardware'))
+  await p.waitForFunction(() => [...window.streams].some((stream) => stream.path === '/events/cpu'))
   const before = await p.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
-    return window.framesSeen['/events/hardware'].uptime
+    return window.framesSeen['/events/cpu'].uptime
   })
-  await p.waitForFunction((uptime) => window.framesSeen['/events/hardware'].uptime > uptime + 1, before)
+  await p.waitForFunction((uptime) => window.framesSeen['/events/cpu'].uptime > uptime + 1, before)
   assert.equal(await p.evaluate(() => window.streams.size), 1)
   await p.evaluate(() => (location.hash = 'settings'))
   await p.waitForFunction(() => window.streams.size === 0)

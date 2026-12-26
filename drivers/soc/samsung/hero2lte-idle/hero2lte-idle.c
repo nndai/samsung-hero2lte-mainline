@@ -10,15 +10,22 @@
  */
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/i2c.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/ioport.h>
+#include <linux/mfd/samsung/s2mps16.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <video/mipi_display.h>
+
+#include "disp-poweroff.h"
+#include "gpu-poweroff.h"
+#include "media-poweroff.h"
 
 #define DECON_CONTROL			0x0000
 #define DECON_ENABLE			(BIT(1) | BIT(0))
@@ -37,7 +44,13 @@
 #define DSIM_STATUS_ULPS_CLK		BIT(9)
 #define DSIM_STATUS_ULPS_DAT		GENMASK(7, 4)
 #define DSIM_STATUS_TX_READY_HS_CLK	BIT(10)
+#define DSIM_SWRST			0x000c
+#define DSIM_SWRST_RESET		BIT(0)
 #define DSIM_CLKCTRL			0x0010
+#define DSIM_CLKCTRL_BYTECLK_EN	BIT(17)
+#define DSIM_CLKCTRL_ESCCLK_EN		BIT(16)
+#define DSIM_CLKCTRL_LANE_ESCCLK_EN	GENMASK(12, 8)
+#define DSIM_CLKCTRL_ESC_PRESCALER	GENMASK(15, 0)
 #define DSIM_CLKCTRL_TX_REQUEST_HSCLK	BIT(20)
 #define DSIM_ESCMODE			0x001c
 #define DSIM_ESCMODE_ULPS_ENTER		(BIT(3) | BIT(1))
@@ -46,6 +59,12 @@
 #define DSIM_CONFIG_NONCONTINUOUS_CLOCK_LANE	BIT(31)
 #define DSIM_CONFIG_LANES		GENMASK(4, 0)
 #define DSIM_INTSRC			0x0034
+#define DSIM_INTMSK			0x0038
+#define DSIM_INTMSK_TRANSFER		(BIT(29) | BIT(28) | BIT(24) | BIT(18) | BIT(15))
+#define DSIM_PLLCTRL			0x0094
+#define DSIM_PLLCTRL_PLL_EN		BIT(23)
+#define DSIM_PLL_CTRL1			0x0098
+#define DSIM_PLL_CTRL2			0x009c
 #define DSIM_PKTHDR			0x003c
 #define DSIM_SFR_CTRL			0x0048
 #define DSIM_SFR_CTRL_STANDBY		BIT(4)
@@ -172,9 +191,9 @@ static int decon_reg_wait_linecnt_is_zero_timeout(unsigned long timeout)
 }
 
 /* S6E3HF4 short-write path from the tested hero2lte-panel.c (4848c8bcf). */
-static int panel_display_enable(bool enable)
+static int panel_dcs_short_write(u8 command)
 {
-	u32 command, config, value;
+	u32 config, value;
 	int ret;
 
 	ret = readl_poll_timeout(dsim + DSIM_FIFOCTRL, value,
@@ -185,7 +204,6 @@ static int panel_display_enable(bool enable)
 	config = readl(dsim + DSIM_CMD_CONFIG);
 	writel(config & ~DSIM_PACKET_GO_ENABLE, dsim + DSIM_CMD_CONFIG);
 	writel(DSIM_HEADER_DONE, dsim + DSIM_INTSRC);
-	command = enable ? MIPI_DCS_SET_DISPLAY_ON : MIPI_DCS_SET_DISPLAY_OFF;
 	writel(MIPI_DSI_DCS_SHORT_WRITE | (command << 8), dsim + DSIM_PKTHDR);
 	ret = readl_poll_timeout(dsim + DSIM_INTSRC, value,
 				 value & DSIM_HEADER_DONE, 50, 40000);
@@ -193,6 +211,12 @@ static int panel_display_enable(bool enable)
 		writel(DSIM_HEADER_DONE, dsim + DSIM_INTSRC);
 	writel(config, dsim + DSIM_CMD_CONFIG);
 	return ret;
+}
+
+static int panel_display_enable(bool enable)
+{
+	return panel_dcs_short_write(enable ? MIPI_DCS_SET_DISPLAY_ON :
+					    MIPI_DCS_SET_DISPLAY_OFF);
 }
 
 static bool panel_running(void)
@@ -649,6 +673,230 @@ static void release_panel(void)
 	put_device(&panel->dev);
 }
 
+static void __iomem *map_disabled_cmu(const char *compatible,
+				      resource_size_t base)
+{
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, compatible);
+	struct resource res;
+
+	if (!np || of_device_is_available(np) ||
+	    of_address_to_resource(np, 0, &res) || res.start != base ||
+	    resource_size(&res) != 0x8000)
+		return NULL;
+	return of_iomap(np, 0);
+}
+
+/* Samsung dsim_reg_stop_and_enter_ulps(), after ULPS is acknowledged. */
+static int dsim_finish_poweroff(void)
+{
+	u32 val;
+
+	writel(readl(dsim + DSIM_SFR_CTRL) & ~DSIM_SFR_CTRL_STANDBY,
+	       dsim + DSIM_SFR_CTRL);
+	writel(readl(dsim + DSIM_CLKCTRL) & ~DSIM_CLKCTRL_TX_REQUEST_HSCLK,
+	       dsim + DSIM_CLKCTRL);
+	writel(readl(dsim + DSIM_CONFIG) & ~DSIM_CONFIG_LANES, dsim + DSIM_CONFIG);
+	udelay(300);
+	writel(readl(dsim + DSIM_CLKCTRL) & ~DSIM_CLKCTRL_LANE_ESCCLK_EN,
+	       dsim + DSIM_CLKCTRL);
+	writel(readl(dsim + DSIM_CLKCTRL) & ~DSIM_CLKCTRL_BYTECLK_EN,
+	       dsim + DSIM_CLKCTRL);
+	writel(0, dsim + DSIM_PLL_CTRL1);
+	writel(0, dsim + DSIM_PLL_CTRL2);
+	val = readl(dsim + DSIM_CLKCTRL);
+	val &= ~(DSIM_CLKCTRL_ESCCLK_EN | DSIM_CLKCTRL_ESC_PRESCALER);
+	writel(val | 0xff, dsim + DSIM_CLKCTRL);
+	writel(readl(dsim + DSIM_PLLCTRL) & ~DSIM_PLLCTRL_PLL_EN, dsim + DSIM_PLLCTRL);
+	writel(readl(dsim + DSIM_SWRST) | DSIM_SWRST_RESET, dsim + DSIM_SWRST);
+	return readl_poll_timeout(dsim + DSIM_SWRST, val,
+				  !(val & DSIM_SWRST_RESET), 10, 10000);
+}
+
+static int __init hero_display_poweroff(void)
+{
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "samsung,hero2lte-panel-handoff");
+	struct device_node *fb __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "simple-framebuffer");
+	void __iomem *pmu = NULL, *cmu0 = NULL, *cmu1 = NULL;
+	int ret = -ENODEV;
+
+	if (!np || of_device_is_available(np) || (fb && of_device_is_available(fb)))
+		return -EBUSY;
+
+	cmu0 = map_disabled_cmu("samsung,exynos8890-cmu-disp0", 0x13ad0000);
+	cmu1 = map_disabled_cmu("samsung,exynos8890-cmu-disp1", 0x13f00000);
+	pmu = ioremap(0x105c0000, 0x5000);
+	decon = of_iomap(np, 0);
+	dsim = of_iomap(np, 1);
+	if (!cmu0 || !cmu1 || !pmu || !decon || !dsim)
+		goto out;
+
+	if ((readl(pmu + 0x4084) & 0xf) != 0xf || !panel_running()) {
+		ret = -EIO;
+		goto out;
+	}
+
+	decon_reg_set_trigger(false);
+	ret = decon_reg_wait_linecnt_is_zero_timeout(50000);
+	if (ret)
+		goto out;
+
+	mode = HOLD_FRAME;
+
+	/* Normal-mode exit callback in Samsung's S6E3HF4 panel driver. */
+	ret = panel_display_enable(false);
+	if (ret)
+		goto out;
+	ret = panel_dcs_short_write(MIPI_DCS_ENTER_SLEEP_MODE);
+	if (ret)
+		goto out;
+	msleep(120);
+	writel(readl(dsim + DSIM_INTMSK) | DSIM_INTMSK_TRANSFER, dsim + DSIM_INTMSK);
+	ret = enter_ulps();
+	if (ret)
+		goto out;
+	ret = set_decon_running(false);
+	if (ret)
+		goto out;
+	pr_info("hero2lte-disp: panel asleep, DSIM in ULPS, DECON stopped\n");
+
+	ret = dsim_finish_poweroff();
+	if (ret) {
+		pr_err("hero2lte-disp: DSIM software reset timed out\n");
+		goto out;
+	}
+
+	/* Samsung exynos8890.dtsi makes DISP1 a child of DISP0. */
+	ret = disp_power_off(cmu1, pmu + 0x41a0, disp1_prev, ARRAY_SIZE(disp1_prev));
+	if (ret) {
+		pr_err("hero2lte-disp: DISP1 power-off failed (%d)\n", ret);
+		goto read_state;
+	}
+	ret = disp_power_off(cmu0, pmu + 0x4080, disp0_prev, ARRAY_SIZE(disp0_prev));
+	if (ret)
+		pr_err("hero2lte-disp: DISP0 power-off failed (%d)\n", ret);
+read_state:
+	pr_info("hero2lte-disp: DISP1=%#x/%#x DISP0=%#x/%#x\n",
+		readl(pmu + 0x41a0) & 0xf, readl(pmu + 0x41a4) & 0xf,
+		readl(pmu + 0x4080) & 0xf, readl(pmu + 0x4084) & 0xf);
+out:
+	if (ret)
+		pr_err("hero2lte-disp: shutdown failed (%d)\n", ret);
+	if (dsim)
+		iounmap(dsim);
+	if (decon)
+		iounmap(decon);
+	if (cmu0)
+		iounmap(cmu0);
+	if (cmu1)
+		iounmap(cmu1);
+	if (pmu)
+		iounmap(pmu);
+	return ret;
+}
+
+#ifndef MODULE
+static bool headless_media_off __initdata;
+
+static int __init hero_ddi_rails_off(void)
+{
+	struct device_node *np __free(device_node) = NULL;
+	struct i2c_client *pmic;
+	struct regmap *map;
+	unsigned int value;
+	int ret = -ENODEV;
+
+	np = of_find_compatible_node(NULL, NULL, "maxim,max77838");
+	if (!np)
+		return ret;
+	pmic = of_find_i2c_device_by_node(np);
+	if (!pmic)
+		return ret;
+
+	device_lock(&pmic->dev);
+	map = dev_get_regmap(&pmic->dev, NULL);
+	if (!map || pmic->addr != 0x60)
+		goto out;
+
+	/* EN bits for the 1.8 V and 3.0 V display IC rails. Keep DDR BUCK on. */
+	ret = regmap_update_bits(map, 0x03, BIT(0) | BIT(2), 0);
+	if (!ret)
+		ret = regmap_read(map, 0x03, &value);
+	if (!ret && (value & (BIT(0) | BIT(2))))
+		ret = -EIO;
+	if (!ret)
+		dev_notice(&pmic->dev, "headless DDI LDO1 and LDO3 off\n");
+out:
+	device_unlock(&pmic->dev);
+	put_device(&pmic->dev);
+	return ret;
+}
+
+static int __init hero_unused_rails_off(void)
+{
+	/* SM-G935 common schematic, U7000. Keep the shared BUCK8 input on. */
+	static const struct {
+		unsigned int reg;
+		const char *name;
+	} rails[] = {
+		{ S2MPS16_REG_L11CTRL, "LDO11 G3D SRAM" },
+		{ S2MPS16_REG_B6CTRL1, "BUCK6 G3D" },
+		{ S2MPS16_REG_L25CTRL, "LDO25 GPS" },
+		{ S2MPS16_REG_L31CTRL, "LDO31 codec digital" },
+		{ S2MPS16_REG_L30CTRL, "LDO30 codec IO" },
+		{ S2MPS16_REG_L34CTRL, "LDO34 vibrator" },
+		{ S2MPS16_REG_L37CTRL, "LDO37 NFC" },
+	};
+	struct device_node *np __free(device_node) = NULL;
+	struct i2c_client *pmic;
+	struct regmap *map;
+	unsigned int value;
+	int ret = -ENODEV;
+
+	if (!headless_media_off ||
+	    !of_property_read_bool(of_root, "samsung,hero2lte-unused-rails-off"))
+		return 0;
+
+	np = of_find_compatible_node(NULL, NULL, "samsung,s2mps16-pmic");
+	if (!np)
+		return ret;
+	pmic = of_find_i2c_device_by_node(np);
+	if (!pmic)
+		return ret;
+
+	device_lock(&pmic->dev);
+	map = dev_get_regmap(&pmic->dev, NULL);
+	if (!map || pmic->addr != 0x66)
+		goto out;
+
+	for (size_t i = 0; i < ARRAY_SIZE(rails); i++) {
+		ret = regmap_update_bits(map, rails[i].reg, S2MPS16_ENABLE_MASK, 0);
+		if (!ret)
+			ret = regmap_read_bypassed(map, rails[i].reg, &value);
+		if (!ret && (value & S2MPS16_ENABLE_MASK))
+			ret = -EIO;
+		if (ret) {
+			dev_err(&pmic->dev, "could not disable %s (%d)\n",
+				rails[i].name, ret);
+			break;
+		}
+		dev_notice(&pmic->dev, "headless %s off\n", rails[i].name);
+	}
+out:
+	device_unlock(&pmic->dev);
+	put_device(&pmic->dev);
+	if (!ret) {
+		ret = hero_ddi_rails_off();
+		if (ret)
+			pr_err("hero2lte-disp: DDI rails remain on (%d)\n", ret);
+	}
+	return ret;
+}
+late_initcall_sync(hero_unused_rails_off);
+#endif
+
 static int __init hero_idle_init(void)
 {
 	struct device_node *np;
@@ -658,6 +906,22 @@ static int __init hero_idle_init(void)
 
 	if (!of_device_is_compatible(of_root, "samsung,hero2lte"))
 		return -ENODEV;
+	if (of_property_read_bool(of_root, "samsung,hero2lte-display-poweroff")) {
+		ret = hero_display_poweroff();
+		if (ret || !of_property_read_bool(of_root, "samsung,hero2lte-media-poweroff"))
+			return ret;
+		ret = g3d_poweroff();
+		if (!ret)
+			ret = media_poweroff();
+#ifndef MODULE
+		headless_media_off = !ret;
+#endif
+		if (ret)
+			pr_err("hero_media: headless shutdown incomplete (%d)\n", ret);
+		return ret;
+	}
+	if (IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_IDLE))
+		return 0;
 	np = of_find_compatible_node(NULL, NULL, "samsung,hero2lte-panel-handoff");
 	if (!np)
 		return -ENODEV;
@@ -695,6 +959,8 @@ module_init(hero_idle_init);
 
 static void __exit hero_idle_exit(void)
 {
+	if (!panel)
+		return;
 	sysfs_remove_groups(&panel->dev.kobj, idle_groups);
 	if (set_panel_idle(REFRESH))
 		dev_err(&panel->dev, "Unable to restore panel display\n");

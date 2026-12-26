@@ -66,15 +66,13 @@ struct s2mpg10_regulator_desc {
 	unsigned int pctrlsel_val;
 };
 
-static int get_ramp_delay(int ramp_delay)
+static int get_ramp_code(int steps)
 {
 	unsigned char cnt = 0;
 
-	ramp_delay /= 6250;
-
 	while (true) {
-		ramp_delay = ramp_delay >> 1;
-		if (ramp_delay == 0)
+		steps = steps >> 1;
+		if (steps == 0)
 			break;
 		cnt++;
 	}
@@ -83,6 +81,11 @@ static int get_ramp_delay(int ramp_delay)
 		cnt = 3;
 
 	return cnt;
+}
+
+static int get_ramp_delay(int ramp_delay)
+{
+	return get_ramp_code(ramp_delay / 6250);
 }
 
 static int s2mps11_regulator_set_voltage_time_sel(struct regulator_dev *rdev,
@@ -1808,7 +1811,16 @@ static int s2mps16_set_ramp_delay(struct regulator_dev *rdev, int ramp_delay)
 		return 0;
 	}
 	ramp_reg = S2MPS16_REG_BUCK_RAMP;
-	ramp_val = get_ramp_delay(ramp_delay);
+	/*
+	 * Samsung 57af758d s2m_set_ramp_delay() uses mV/us divided by 6.
+	 * BUCK1 shares its field with BUCK3 and BUCK6, so use the same
+	 * encoding on all three writes. At 12000 uV/us this selects 1.
+	 */
+	if (ramp_shift == S2MPS16_BUCK_RAMP_SHIFT2 &&
+	    of_machine_is_compatible("samsung,hero2lte"))
+		ramp_val = get_ramp_code(ramp_delay / 1000 / 6);
+	else
+		ramp_val = get_ramp_delay(ramp_delay);
 
 	return regmap_update_bits(rdev->regmap, ramp_reg,
 				  S2MPS16_BUCK_RAMP_MASK << ramp_shift,
@@ -1825,6 +1837,29 @@ static const struct regulator_ops s2mps16_ldo_ops = {
 	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
 };
 
+static int s2mps16_voltage_time_sel(struct regulator_dev *rdev,
+				    unsigned int old_sel, unsigned int new_sel)
+{
+	int delay = regulator_set_voltage_time_sel(rdev, old_sel, new_sel);
+	int ramp, old_uv, new_uv;
+
+	/* Carry the MIF part of Samsung s2m_set_voltage_time_sel().
+	 * Preserve any longer delay requested by the regulator core.
+	 */
+	if (delay < 0 || new_sel <= old_sel || rdev_get_id(rdev) != S2MPS16_BUCK1 ||
+	    !of_machine_is_compatible("samsung,hero2lte"))
+		return delay;
+	ramp = rdev->constraints->ramp_delay ?: rdev->desc->ramp_delay;
+	ramp /= 2;
+	if (!ramp)
+		return delay;
+	old_uv = regulator_list_voltage_linear(rdev, old_sel);
+	new_uv = regulator_list_voltage_linear(rdev, new_sel);
+	if (old_uv < 0 || new_uv < 0)
+		return -EINVAL;
+	return max(delay, DIV_ROUND_UP(new_uv - old_uv, ramp));
+}
+
 static const struct regulator_ops s2mps16_buck_ops = {
 	.list_voltage		= regulator_list_voltage_linear,
 	.map_voltage		= regulator_map_voltage_linear,
@@ -1833,7 +1868,7 @@ static const struct regulator_ops s2mps16_buck_ops = {
 	.disable		= regulator_disable_regmap,
 	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
 	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
-	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
+	.set_voltage_time_sel	= s2mps16_voltage_time_sel,
 	.set_ramp_delay		= s2mps16_set_ramp_delay,
 };
 
@@ -2305,6 +2340,57 @@ static int s2mps11_handle_ext_control(struct s2mps11_info *s2mps11,
 	return ret;
 }
 
+static int hero2lte_s2mps16_prepare_mif(struct device *dev, struct regmap *map)
+{
+	/* Samsung 57af758d s2mps16_pmic_probe(), PWREN_MIF sequence.
+	 * hero2lte uses BUCK11 and DT values LDO8/7=05, LDO10/9=63.
+	 */
+	static const u8 seq[] = {
+		0xb4, 0x2c, 0xd4, 0x11, 0xe0, 0x27, 0x93, 0x60,
+		0x87, 0x05, 0x63, 0x50, 0x75, 0x98, 0x00, 0x00,
+		0x21, 0x3f, 0x00, 0x40, 0x40, 0x00, 0x0e, 0x00,
+	};
+	unsigned int id, sel, value;
+	int i, ret;
+
+	ret = regmap_read_bypassed(map, S2MPS16_REG_ID, &id);
+	if (ret)
+		return ret;
+	if (id != 0x02)
+		return -ENODEV;
+	ret = regmap_read_bypassed(map, S2MPS16_REG_SELMIF, &sel);
+	if (ret)
+		return ret;
+	if (sel != 0x00 && sel != 0xff)
+		return -EILSEQ;
+
+	/* Verify the order before giving PWREN_MIF control of the LDOs. */
+	for (i = 0; i < ARRAY_SIZE(seq); i++) {
+		ret = regmap_read_bypassed(map, 0x70 + i, &value);
+		if (ret)
+			return ret;
+		if (value == seq[i])
+			continue;
+		if (sel == 0xff)
+			return -EILSEQ;
+		ret = regmap_write(map, 0x70 + i, seq[i]);
+		if (!ret)
+			ret = regmap_read_bypassed(map, 0x70 + i, &value);
+		if (ret || value != seq[i])
+			return ret ?: -EIO;
+	}
+	if (!sel) {
+		ret = regmap_write(map, S2MPS16_REG_SELMIF, 0xff);
+		if (ret)
+			return ret;
+	}
+	ret = regmap_read_bypassed(map, S2MPS16_REG_SELMIF, &value);
+	if (ret || value != 0xff)
+		return ret ?: -EIO;
+	dev_info(dev, "hero2lte PWREN_MIF sequence verified, SELMIF %02x -> %02x\n", sel, value);
+	return 0;
+}
+
 static int s2mps11_pmic_probe(struct platform_device *pdev)
 {
 	struct sec_pmic_dev *iodev = dev_get_drvdata(pdev->dev.parent);
@@ -2410,6 +2496,14 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
 		ret = s2mps11_handle_ext_control(s2mps11, regulator);
 		if (ret < 0)
 			return ret;
+	}
+
+	if (s2mps11->dev_type == S2MPS16X &&
+	    of_machine_is_compatible("samsung,hero2lte") &&
+	    of_property_read_bool(of_root, "samsung,hero2lte-mif-pmic-test")) {
+		ret = hero2lte_s2mps16_prepare_mif(&pdev->dev, config.regmap);
+		if (ret)
+			dev_warn(&pdev->dev, "hero2lte MIF PMIC setup failed: %d\n", ret);
 	}
 
 	return 0;

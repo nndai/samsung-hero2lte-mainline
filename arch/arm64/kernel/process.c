@@ -24,6 +24,7 @@
 #include <linux/user.h>
 #include <linux/delay.h>
 #include <linux/reboot.h>
+#include <linux/pstore_ram.h>
 #include <linux/interrupt.h>
 #include <linux/init.h>
 #include <linux/cpumask.h>
@@ -131,7 +132,9 @@ void machine_restart(char *cmd)
 {
 	/* Disable interrupts first */
 	local_irq_disable();
+	ramoops_reboot_trace("SS7E restart: before stopping CPUs\n");
 	smp_send_stop();
+	ramoops_reboot_trace("SS7E restart: after stopping CPUs\n");
 
 	/*
 	 * UpdateCapsule() depends on the system being reset via
@@ -142,6 +145,7 @@ void machine_restart(char *cmd)
 
 	/* Now call the architecture specific reboot code. */
 	do_kernel_restart(cmd);
+	ramoops_reboot_trace("SS7E restart: all reset handlers returned\n");
 
 	/*
 	 * Whoops - the architecture was unable to reboot.

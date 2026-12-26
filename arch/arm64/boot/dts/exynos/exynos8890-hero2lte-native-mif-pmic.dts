@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+#include "exynos8890-hero2lte-native-headless-media.dts"
+#include "exynos8890-hero2lte-touchkey-led.dtsi"
+
+/ {
+	ram-reboot {
+		compatible = "samsung,hero2lte-recovery-reboot", "syscon-reboot";
+		priority = <193>;
+	};
+
+	reserved-memory {
+		ramoops@92000000 {
+			samsung,hero2lte-reboot-trace;
+		};
+	};
+};
+
+&pmu_system_controller {
+	/delete-node/ syscon-poweroff;
+};
+
+/ {
+	samsung,hero2lte-mif-pmic-test;
+	samsung,hero2lte-mif-auto-ubuntu;
+	samsung,hero2lte-int-400-ubuntu;
+	/* UFS and Wi-Fi thresholds in Mbit/s for the two native INT OPPs. */
+	samsung,hero2lte-int-traffic-mbps = <128 40>;
+	samsung,hero2lte-unused-rails-off;
+
+	poweroff {
+		compatible = "samsung,hero2lte-syscon-poweroff";
+		regmap = <&pmu_system_controller>;
+		samsung,power-key-pinctrl = <&pinctrl_alive>;
+		clocks = <&cmu_ccore CLK_GOUT_CCORE_PCLK_GPIO_APBIF_ALIVE>;
+		clock-names = "power-key";
+		/* Samsung 4.4 sec_power_off() clears PS_HOLD bit 8. */
+		offset = <0x330c>;
+		mask = <0x100>;
+		value = <0>;
+	};
+};
+
+&s2mps16_buck6 {
+	/delete-property/ regulator-always-on;
+};
+
+&s2mps16_ldo11 {
+	/delete-property/ regulator-always-on;
+};
+
+&s2mps16_ldo25 {
+	/delete-property/ regulator-always-on;
+	/delete-property/ regulator-boot-on;
+};
+
+&s2mps16_ldo30 {
+	/delete-property/ regulator-always-on;
+	/delete-property/ regulator-boot-on;
+};
+
+&{/battery} {
+	samsung,disable-wireless-charging;
+};
+
+&max77838_ldo1 {
+	/delete-property/ regulator-boot-on;
+};
+
+&max77838_ldo3 {
+	/delete-property/ regulator-boot-on;
+};

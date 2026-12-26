@@ -14,7 +14,7 @@ typedef json_object J;
 #define each json_object_object_foreach
 #define encode(x) json_object_to_json_string_ext((x), JSON_C_TO_STRING_PLAIN)
 #define drop json_object_put
-enum page {OVERVIEW,HARDWARE,POWER,STORAGE,NETWORK,SERVICES,LOGS,PROCESSES,NPAGES};
+enum page {OVERVIEW,CPU,POWER,STORAGE,NETWORK,SERVICES,LOGS,PROCESSES,RAM,NPAGES};
 J *snapshot(enum page id, double now);
 J *details(bool docker);
 J *wireless(void);

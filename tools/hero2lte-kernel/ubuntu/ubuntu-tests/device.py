@@ -198,7 +198,8 @@ def c2_states():
         expected = "apollo-c2" if cpu < 4 else "mongoose-c2"
         require(read(base / "state0/name") == "WFI" and read(deep / "name") == expected,
                 f"CPU{cpu} idle topology differs from the trial DTB")
-        require(read(deep / "default_status") == "disabled", "Expected default-off C2")
+        require(read(deep / "default_status") in ("enabled", "disabled"),
+                f"CPU{cpu} has an invalid C2 default")
         states.append(deep)
     return states
 

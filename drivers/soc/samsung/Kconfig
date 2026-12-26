@@ -45,8 +45,9 @@ config EXYNOS8890_HERO2LTE_PANEL
 config EXYNOS8890_HERO2LTE_IDLE
 	tristate "Galaxy S7 edge display idle controls"
 	depends on EXYNOS8890_HERO2LTE_PANEL && !EXYNOS8890_DECON_VCLK
-	depends on m
 	help
+	  A built-in driver powers off the display in the dedicated headless
+	  image and skips initialization on a regular device tree.
 	  Allow the SM-G935F console service to pause command-mode refresh
 	  and send display off/on without losing the firmware's panel setup.
 	  Loading this module leaves the display unchanged. Unloading it

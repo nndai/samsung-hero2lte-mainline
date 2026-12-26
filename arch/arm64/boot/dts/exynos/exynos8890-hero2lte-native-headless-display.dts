@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+#include "exynos8890-hero2lte-native-power-c2.dts"
+
+/ {
+	samsung,hero2lte-display-poweroff;
+};
+
+&{/chosen/framebuffer@e2a00000} {
+	status = "disabled";
+};
+
+&{/soc@0/panel-handoff@13960000} {
+	status = "disabled";
+};
+
+&cmu_disp0 {
+	status = "disabled";
+};
+
+&cmu_disp1 {
+	status = "disabled";
+};

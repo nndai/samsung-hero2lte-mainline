@@ -1,7 +1,7 @@
 import { Fragment, StrictMode, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { device } from './data'
-import { Hardware, LogPage, Network, Overview, Services, Storage } from './pages'
+import { Hardware, Memory, LogPage, Network, Overview, Services, Storage } from './pages'
 import { Icon } from './ui'
 import './style.css'
 import { useTelemetry } from './live'
@@ -19,10 +19,22 @@ const pages = [
     description: 'Resource usage, connectivity and service health.',
   },
   {
-    id: 'hardware',
-    label: 'Hardware',
+    id: 'cpu',
+    label: 'CPU',
     icon: 'cpu',
-    description: 'CPU cores, memory, sensors, battery and display.',
+    description: 'Core clocks, frequency policies and temperatures.',
+  },
+  {
+    id: 'ram',
+    label: 'RAM',
+    icon: 'memory',
+    description: 'Memory, MIF and INT clocks, swap and ZRAM.',
+  },
+  {
+    id: 'storage',
+    label: 'Storage',
+    icon: 'disk',
+    description: 'UFS, microSD, root filesystem and I/O statistics.',
   },
   ...(live
     ? [
@@ -34,12 +46,6 @@ const pages = [
         } as const,
       ]
     : []),
-  {
-    id: 'storage',
-    label: 'Storage',
-    icon: 'disk',
-    description: 'UFS, microSD, root filesystem and I/O statistics.',
-  },
   { id: 'network', label: 'Network', icon: 'wifi', description: 'Wi-Fi, interfaces and traffic counters.' },
   {
     id: 'services',
@@ -71,7 +77,7 @@ type Page = (typeof pages)[number]['id']
 function locationState() {
   const [path, query = ''] = window.location.hash.slice(1).split('?', 2)
   return {
-    page: pages.find((item) => item.id === path) ?? pages[0],
+    page: pages.find((item) => item.id === (path === 'hardware' ? 'cpu' : path)) ?? pages[0],
     params: new URLSearchParams(query),
     key: window.location.hash,
   }
@@ -226,7 +232,8 @@ function App() {
       power: null,
       settings: null,
       overview: <Overview />,
-      hardware: <Hardware />,
+      cpu: <Hardware />,
+      ram: <Memory />,
       storage: <Storage />,
       network: <Network />,
       services: <Services />,

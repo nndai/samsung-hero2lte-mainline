@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/* Control for reboot diagnosis. Use the identical Image and ramdisk. */
+#include "exynos8890-hero2lte-native-full-bus.dts"
+
+/ {
+	/delete-property/ samsung,hero2lte-mif-auto-ubuntu;
+	/delete-property/ samsung,hero2lte-int-traffic-mbps;
+	samsung,hero2lte-bus-boot-only;
+};

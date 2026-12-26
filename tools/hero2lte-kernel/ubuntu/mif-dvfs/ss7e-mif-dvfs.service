@@ -1,0 +1,16 @@
+[Unit]
+Description=SS7E automatic memory frequency
+After=local-fs.target
+ConditionPathExists=/sys/firmware/devicetree/base/samsung,hero2lte-mif-auto-ubuntu
+ConditionPathExists=!/etc/ss7e-mif-fixed
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/local/lib/ss7e/mif-dvfs/mif-service.sh start
+ExecStop=/bin/sh /usr/local/lib/ss7e/mif-dvfs/mif-service.sh stop
+TimeoutStartSec=20
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
