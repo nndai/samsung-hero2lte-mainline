@@ -2,6 +2,8 @@
 #include "exynos8890-hero2lte-native-mif-pmic.dts"
 
 / {
+	/delete-property/ samsung,hero2lte-unused-rails-off;
+
 	/* Samsung INT domain IDs, ECT CPU limits and 14170 BUS3 sequence. */
 	samsung,hero2lte-full-bus-dvfs;
 };
