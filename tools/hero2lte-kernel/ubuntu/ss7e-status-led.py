@@ -1,15 +1,35 @@
 #!/usr/bin/env python3
-"""Drive the front LED from Linux power and network events."""
-import select
-import signal
-import socket
-import time
+# SPDX-License-Identifier: GPL-2.0-only
+"""Report Ubuntu status on the Galaxy S7 edge front RGB LED."""
+
+import json
 from pathlib import Path
+import signal
+import subprocess
 
 LEDS = Path("/sys/class/leds")
-POWER = Path("/sys/class/power_supply")
-WIFI = Path("/sys/class/net/wlp1s0/carrier")
 COLORS = ("red", "green", "blue")
+BATTERY = Path("/sys/class/power_supply/battery/capacity")
+TOUCHKEYS = LEDS / "white:status:touchkeys"
+WIFI = Path("/sys/class/net/wlp1s0/carrier")
+EXT4 = Path("/sys/fs/ext4/sda18/errors_count")
+UNITS = (
+    "systemd-networkd.service",
+    "ss7e-wifi.service",
+    "ss7e-mif-dvfs.service",
+    "ss7e-monitor.socket",
+    "ss7e-monitor.service",
+    "ss7e-monitor-usb.socket",
+    "ss7e-monitor-usb.service",
+)
+# On/off times in milliseconds. A zero off time means steady.
+PATTERNS = {
+    "fault": ("red", 200, 200),
+    "low": ("red", 0, 0),
+    "online": ("green", 500, 2500),
+    "ready": ("blue", 0, 0),
+    "off": (None, 0, 0),
+}
 
 
 def read(path):
@@ -19,52 +39,84 @@ def read(path):
         return ""
 
 
+def unit_states():
+    output = subprocess.check_output(
+        ["systemctl", "show", "--property=Id,ActiveState,SubState", *UNITS],
+        text=True, timeout=4,
+    )
+    return {row["Id"]: row for block in output.strip().split("\n\n")
+            if (row := dict(line.split("=", 1) for line in block.splitlines()))}
+
+
+def has_wifi_ip():
+    if read(WIFI) != "1":
+        return False
+    result = subprocess.run(
+        ["ip", "-j", "-4", "address", "show", "dev", "wlp1s0", "scope", "global"],
+        capture_output=True, text=True, timeout=4,
+    )
+    return result.returncode == 0 and any(
+        entry.get("addr_info") for entry in json.loads(result.stdout)
+    )
+
+
+def choose_state(fault, capacity, wifi_ip, listening):
+    if fault:
+        return "fault"
+    if capacity.isdecimal() and int(capacity) <= 20:
+        return "low"
+    return "online" if wifi_ip and listening else "ready"
+
+
+def status():
+    units = unit_states()
+    errors = read(EXT4)
+    fault = (errors.isdecimal() and int(errors) > 0) or any(
+        unit["ActiveState"] == "failed" for unit in units.values()
+    )
+    listener = units.get("ss7e-monitor.socket", {})
+    listening = (listener.get("ActiveState") == "active"
+                 and listener.get("SubState") in ("listening", "running"))
+    return choose_state(fault, read(BATTERY), has_wifi_ip(), listening)
+
+
 def show(state):
-    indicators = {"ready": ("green",), "wifi": ("red", "green"), "low": ("red",), "off": ()}
+    selected, delay_on, delay_off = PATTERNS[state]
     for color in COLORS:
         led = LEDS / f"{color}:status"
         (led / "trigger").write_text("none\n")
-        level = {"red": 2, "green": 4, "blue": 4}[color] if color in indicators[state] else 0
-        (led / "brightness").write_text(f"{level}\n")
-        if color in indicators[state] and state in ("wifi", "low"):
-            (led / "trigger").write_text("timer\n")
-            (led / "delay_on").write_text("500\n")
-            (led / "delay_off").write_text("5000\n")
-
-
-def stop(*_):
-    raise SystemExit
+        (led / "brightness").write_text("0\n")
+    if selected is None:
+        return
+    led = LEDS / f"{selected}:status"
+    (led / "brightness").write_text(read(led / "max_brightness") + "\n")
+    if delay_off:
+        (led / "trigger").write_text("timer\n")
+        (led / "delay_on").write_text(f"{delay_on}\n")
+        (led / "delay_off").write_text(f"{delay_off}\n")
 
 
 def main():
-    signal.signal(signal.SIGTERM, stop)
-    down_since = None
-    shown = None
-    with socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 0) as routes, \
-            socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 15) as power:
-        routes.bind((0, 1))  # RTMGRP_LINK
-        power.bind((0, 1))  # Kernel device events
-        try:
-            while True:
-                now = time.monotonic()
-                if read(WIFI) == "1":
-                    down_since = None
-                elif down_since is None:
-                    down_since = now
-                capacity = read(POWER / "battery/capacity")
-                low = (capacity.isdecimal() and int(capacity) <= 15 and
-                       read(POWER / "battery/status") == "Discharging" and
-                       all(read(POWER / name / "online") == "0" for name in ("usb", "ac")))
-                wait = None if down_since is None else 60 - (now - down_since)
-                offline = wait is not None and wait <= 0
-                state = "low" if low else "wifi" if offline else "ready"
-                if state != shown:
-                    show(state)
-                    shown = state
-                for sock in select.select((routes, power), (), (), None if offline else wait)[0]:
-                    sock.recv(65536)
-        finally:
-            show("off")
+    from threading import Event
+
+    stopped = Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopped.set())
+    previous = None
+    if TOUCHKEYS.exists():
+        (TOUCHKEYS / "trigger").write_text("none\n")
+        (TOUCHKEYS / "brightness").write_text("0\n")
+    try:
+        while not stopped.is_set():
+            try:
+                state = status()
+            except (subprocess.SubprocessError, ValueError):
+                state = "fault"
+            if state != previous:
+                show(state)
+                previous = state
+            stopped.wait(3)
+    finally:
+        show("off")
 
 
 if __name__ == "__main__":
