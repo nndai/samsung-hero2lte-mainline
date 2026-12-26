@@ -1,6 +1,12 @@
 $ssh = (Get-Command ssh.exe).Source
-$key = Join-Path $env:USERPROFILE '.ssh\id_rsa'
-$knownHosts = Join-Path (Split-Path -Parent $PSCommandPath) 'known_hosts'
+$settings = Split-Path -Parent $PSCommandPath
+$identity = Join-Path $settings 'terminal-identity.txt'
+$key = if (Test-Path -LiteralPath $identity) {
+    Get-Content -LiteralPath $identity -Encoding UTF8 -TotalCount 1
+} else {
+    Join-Path $env:USERPROFILE '.ssh\id_rsa'
+}
+$knownHosts = Join-Path $settings 'known_hosts'
 $options = @('-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
     '-o', ('UserKnownHostsFile=' + $knownHosts), '-o', 'ConnectTimeout=4', '-i', $key)
 

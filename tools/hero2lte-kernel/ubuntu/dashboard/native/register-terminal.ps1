@@ -1,31 +1,37 @@
-param([Parameter(Mandatory)][string]$HostKey)
+param(
+    [Parameter(Mandatory)][string]$HostKey,
+    [ipaddress]$WifiAddress = '192.168.1.64',
+    [string]$IdentityFile = (Join-Path $env:USERPROFILE '.ssh\id_rsa')
+)
 
 $ErrorActionPreference = 'Stop'
 if ($HostKey -cnotmatch '^ssh-ed25519 [A-Za-z0-9+/=]+$') { throw 'Expected verified device host key' }
+if ($WifiAddress.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { throw 'Expected an IPv4 Wi-Fi address' }
 $wt = (Get-Command wt.exe).Source
 $ssh = (Get-Command ssh.exe).Source
 $powershell = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
 if (-not (Test-Path -LiteralPath $powershell -PathType Leaf)) { throw 'Windows PowerShell is missing' }
-$key = Join-Path $env:USERPROFILE '.ssh\id_rsa'
-if (-not (Test-Path -LiteralPath $key)) { throw 'Windows SSH identity is missing' }
+if (-not (Test-Path -LiteralPath $IdentityFile -PathType Leaf)) { throw 'Windows SSH identity is missing' }
+$key = (Resolve-Path -LiteralPath $IdentityFile).ProviderPath
 
 $settings = Join-Path $env:USERPROFILE '.ss7e'
 New-Item -ItemType Directory -Force -Path $settings | Out-Null
 $knownHosts = Join-Path $settings 'known_hosts'
 $launcher = Join-Path $settings 'open-terminal.ps1'
 Set-Content -LiteralPath $knownHosts -Encoding ascii -Value @(
-    "192.168.1.20 $HostKey", "192.168.77.2 $HostKey"
+    "$WifiAddress $HostKey", "192.168.77.2 $HostKey"
 )
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'open-terminal.ps1') -Destination $launcher
 
 $options = @('-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
     '-o', ('UserKnownHostsFile=' + $knownHosts), '-o', 'ConnectTimeout=4', '-i', $key)
 $verified = $false
-foreach ($target in 'ss7e@192.168.77.2', 'ss7e@192.168.1.20') {
+foreach ($target in 'ss7e@192.168.77.2', "ss7e@$WifiAddress") {
     $result = & $ssh @options $target id -un 2>$null
     if ($LASTEXITCODE -eq 0 -and $result -eq 'ss7e') { $verified = $true; break }
 }
 if (!$verified) { throw 'SSH preflight failed on USB and Wi-Fi' }
+Set-Content -LiteralPath (Join-Path $settings 'terminal-identity.txt') -Encoding UTF8 -Value $key
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'open-terminal.ps1') -Destination $launcher
 
 $scheme = 'HKCU:\Software\Classes\ss7e-terminal'
 New-Item -Path "$scheme\shell\open\command" -Force | Out-Null

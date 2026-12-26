@@ -18,6 +18,7 @@ enum page {OVERVIEW,CPU,POWER,STORAGE,NETWORK,SERVICES,LOGS,PROCESSES,RAM,NPAGES
 J *snapshot(enum page id, double now);
 J *details(bool docker);
 J *wireless(void);
+J *addresses(void);
 J *traffic(void);
 J *text(const char *path);
 sd_journal *open_journal(void);

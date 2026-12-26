@@ -91,6 +91,7 @@ function Logs({ r }: { r: Reading }) {
         </button>
       </div>
       <Table
+        layout="journal"
         columns={['Local time', 'Priority', 'Source', 'Message']}
         rows={events.map(([t, s, n, m]) => [
           time(t),
@@ -102,6 +103,22 @@ function Logs({ r }: { r: Reading }) {
         ])}
       />
     </Panel>
+  )
+}
+
+function Usage({ used, total, label, format }: {
+  used: number; total: number; label: string; format: (n: number) => string
+}) {
+  if (!Number.isFinite(used) || !(total > 0)) return null
+  const percent = 100 * used / total
+  return (
+    <div className="usage">
+      <div>
+        <span><strong>{format(used)}</strong> of {format(total)} {label}</span>
+        <strong>{fmt(percent, 1, '%')}</strong>
+      </div>
+      <Progress value={percent} tone="blue" />
+    </div>
   )
 }
 
@@ -137,6 +154,16 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
   const mhz = (value?: number | null) => fmt(value ?? NaN, 0, ' MHz')
   const fieldValue = (value?: string) => value || '—'
   const storageInfo = s.storageInfo ?? {}
+  const [mount, fsType, options] = s.source.trim().split(/\s+/)
+  const [device, directory] = mount.replace(/\]$/, '').split('[')
+  const sdPresent = storageInfo.sdName || s.disks?.mmcblk0 || s.disks?.mmcblk1
+  const addresses = (s.ip ?? '').trim().split('\n').filter(Boolean).map((row) => row.trim().split(/\s+/))
+  const address = (iface: string) => addresses.find(([name]) => name === iface)?.at(-1)
+  const usbIP = address('usb0')
+  const swapRows = (s.swap ?? '').trim().split('\n').slice(1).filter(Boolean).map((line) => {
+    const [path, type, size, used, priority] = line.trim().split(/\s+/)
+    return [path, type, mb(+size), mb(+used), priority]
+  })
   const cluster = (start: number) => {
     const loads = Array.from({ length: 4 }, (_, i) => r.load('cpu' + (start + i))).filter(Number.isFinite)
     return fmt(loads.reduce((a, b) => a + b, 0) / loads.length, 2, '%')
@@ -238,7 +265,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
             [
               'wifi',
               'Wi-Fi',
-              wifi ? field('SSID') + ' · ' + field('signal') : dev || 'No interface',
+              wifi ? [field('SSID'), address(dev), field('signal')].filter(Boolean).join(' · ') : dev || 'No interface',
               wifi ? 'Connected' : 'Offline',
               'network',
               wifi,
@@ -256,12 +283,12 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
             [
               'disk',
               'Root filesystem',
-              s.source.split(' ')[0],
-              s.source.includes('sda18') ? 'UFS' : 'Mounted',
+              [device, fsType].filter(Boolean).join(' · '),
+              device === '/dev/sda18' ? 'UFS' : 'Mounted',
               'storage',
               true,
             ],
-            ['usb', 'USB console', s.hostname, feed.error ? 'Stale' : 'Online', 'cpu', !feed.error],
+            ['usb', 'USB network', usbIP ?? 'No IPv4 address', usbIP ? 'Online' : 'Offline', 'network', !!usbIP],
             [
               'screen',
               'Framebuffer',
@@ -272,7 +299,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
             ],
           ] as const
         )
-          .filter(([icon]) => !native || ['wifi', 'screen', 'disk'].includes(icon))
+          .filter(([icon]) => (icon !== 'screen' || !!s.oled) && (!native || icon !== 'box'))
           .map(([icon, name, detail, state, path, ok]) => (
             <a key={name} href={'#' + path} className="health-row">
               <span className="health-icon">
@@ -344,7 +371,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 ['Total CPU', fmt(r.load('cpu'), 2, '%')],
                 ['Cortex-A53', cluster(0)],
                 ['Mongoose M1', cluster(4)],
-                ['INT bus', mhz(s.intClock?.bus0 ?? s.intClock?.cur_freq)],
+                ['INT bus (BUS0)', mhz(s.intClock?.bus0)],
               ]}
             />
             <Cores r={r} />
@@ -362,6 +389,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 />
                 {s.cpuPolicy && (
                   <Table
+                    layout="metrics"
                     columns={['CPUs', 'Governor', 'Driver', 'Hardware min', 'Hardware max']}
                     rows={s.cpuPolicy.map((policy) => [
                       policy.affected_cpus || '—',
@@ -375,6 +403,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
               </Panel>
               <Panel title="Thermal zones" note="Current readings from the kernel">
                 <Table
+                  layout="sensors"
                   columns={['Sensor', 'Kernel zone', 'Temperature']}
                   rows={Object.entries({ ...s.temp, ...s.thermal }).map(([name, value]) => [
                     zoneNames[name] ?? 'Sensor',
@@ -419,39 +448,62 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
         return (
           <>
             <Summary items={[
-              ['RAM total', mb(m.MemTotal)],
+              ['RAM used', mb(m.MemTotal - m.MemAvailable)],
               ['RAM available', mb(m.MemAvailable)],
               ['RAM (MIF)', mhz(s.mifMHz)],
-              ['INT bus', mhz(s.intClock?.bus0 ?? s.intClock?.cur_freq)],
+              ['INT bus (BUS0)', mhz(s.intClock?.bus0)],
             ]} />
+            {native && (
+              <Grid>
+                <Trend points={feed.points} clocks />
+                <Panel title="Memory clocks" note="BUS0 is the bus clock. INT OPP is the selected operating point.">
+                  <Facts rows={[
+                    ['RAM (MIF)', mhz(s.mifMHz)],
+                    ['INT bus (BUS0)', mhz(s.intClock?.bus0)],
+                    ['INT domain OPP', mhz(s.intClock?.cur_freq)],
+                    ['INT policy range', mhz(s.intClock?.min_freq) + ' – ' + mhz(s.intClock?.max_freq)],
+                    ['INT governor', fieldValue(s.intClock?.governor)],
+                  ]} />
+                </Panel>
+              </Grid>
+            )}
             <Grid>
-              <Panel title="Memory clocks">
+              <Panel title="Physical memory">
+                <Usage used={m.MemTotal - m.MemAvailable} total={m.MemTotal} label="used" format={mb} />
                 <Facts rows={[
-                  ['RAM (MIF)', mhz(s.mifMHz)],
-                  ['INT domain OPP', mhz(s.intClock?.cur_freq)],
-                  ['INT policy min', mhz(s.intClock?.min_freq)],
-                  ['INT policy max', mhz(s.intClock?.max_freq)],
-                  ['INT governor', fieldValue(s.intClock?.governor)],
+                  ['Available', mb(m.MemAvailable)], ['Free', mb(m.MemFree)],
+                  ['Cached', mb(m.Cached)], ['Buffers', mb(m.Buffers)],
+                  ['Active', mb(m.Active)], ['Inactive', mb(m.Inactive)],
                 ]} />
               </Panel>
               <Panel title="Swap and ZRAM">
+                <Usage used={m.SwapTotal - m.SwapFree} total={m.SwapTotal} label="used" format={mb} />
                 <Facts rows={[
-                  ['Swap total', mb(m.SwapTotal)], ['Swap free', mb(m.SwapFree)],
-                  ['ZRAM device size', units(s.zramCapacity ?? NaN)],
+                  ['Swap free', mb(m.SwapFree)],
+                  ['ZRAM device size', mb((s.zramCapacity ?? NaN) / 1024)],
                   ['Compression', fieldValue(s.zramAlgorithm?.match(/\[([^\]]+)\]/)?.[1])],
                   ['Original data', units(original)], ['Compressed data', units(compressed)],
-                  ['Physical memory', units(physical)], ['Memory limit', zramLimit === 0 ? 'Unlimited' : units(zramLimit)],
-                  ['Peak physical memory', units(zramPeak)], ['Identical pages', samePages ?? '—'],
-                  ['Compacted pages', compactedPages ?? '—'], ['Incompressible pages', hugePages ?? '—'],
+                  ['Physical memory', units(physical)],
                 ]} />
-                {s.swap && <pre className="live-pre">{s.swap}</pre>}
               </Panel>
             </Grid>
-            <Panel title="Memory counters" note="Current readings from /proc/meminfo">
+            <details className="panel extra">
+              <summary>Swap devices and ZRAM statistics</summary>
+              {swapRows.length ? (
+                <Table layout="metrics" columns={['Device', 'Type', 'Size', 'Used', 'Priority']} rows={swapRows} />
+              ) : <p className="p-4 muted">No active swap devices</p>}
+              <Facts rows={[
+                ['Memory limit', zramLimit === 0 ? 'Unlimited' : units(zramLimit)],
+                ['Peak physical memory', units(zramPeak)], ['Identical pages', samePages ?? '—'],
+                ['Compacted pages', compactedPages ?? '—'], ['Incompressible pages', hugePages ?? '—'],
+              ]} />
+            </details>
+            <details className="panel extra">
+              <summary>Memory counters <small>/proc/meminfo</small></summary>
               <Table columns={['Counter', 'Value']} rows={Object.entries(m).map(([key, value]) => [
                 <code>{key}</code>, <strong>{fmt(value, 0, ' KiB')}</strong>,
               ])} />
-            </Panel>
+            </details>
           </>
         )
       case 'power':
@@ -493,17 +545,18 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 />
               </Panel>
             </Grid>
-            {s.coilAdc != null && (
-              <Panel title="Wireless coil thermistor">
-                <Facts rows={[
-                  ['ADC channel', '4'],
-                  ['Raw reading', fmt(s.coilAdc, 0) + ' / 4095'],
-                  ['Signal', s.coilAdc >= 3900 ? 'Near full scale' : 'Reading available'],
-                  ['Temperature', 'Calibration unavailable'],
-                ]} />
-              </Panel>
-            )}
-            <Trend points={feed.points} power />
+            <div className={s.coilAdc != null ? 'grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]' : ''}>
+              <Trend points={feed.points} power />
+              {s.coilAdc != null && (
+                <Panel title="Wireless coil thermistor" note="Raw ADC signal · Temperature calibration unavailable">
+                  <Usage used={s.coilAdc} total={4095} label="counts" format={(n) => fmt(n, 0)} />
+                  <Facts rows={[
+                    ['ADC channel', '4'],
+                    ['Signal', s.coilAdc >= 3900 ? 'Near full scale' : 'Reading available'],
+                  ]} />
+                </Panel>
+              )}
+            </div>
             {native ? (
               <Snapshot r={r} power />
             ) : (
@@ -528,16 +581,28 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
               ]}
             />
             <Grid>
-              <Panel title="Root filesystem">
-                <Facts
-                  rows={[
-                    ['Mount', s.source],
-                    ['Total', gib(root[0])],
-                    ['Used', gib(root[1])],
+              <div className="grid content-start gap-4 min-w-0">
+                <Panel title="Root filesystem" action={fsType && <Status tone="neutral">{fsType}</Status>}>
+                  <Usage used={root[1]} total={root[0]} label="used" format={gib} />
+                  <Facts rows={[
+                    ['Device', fieldValue(device)],
+                    ['Root directory', fieldValue(directory)],
+                    ['Mount options', fieldValue(options)],
                     ['Available', gib(root[2])],
-                  ]}
-                />
-              </Panel>
+                  ]} />
+                </Panel>
+                <Panel title="Block device properties">
+                  <Facts rows={[
+                    ['UFS logical sector size', storageInfo.ufsSectorSize ? storageInfo.ufsSectorSize + ' B' : '—'],
+                    ['UFS maximum discard', storageInfo.ufsDiscardMax ? units(Number(storageInfo.ufsDiscardMax)) : '—'],
+                    ['microSD', sdPresent ? storageInfo.sdName || 'Present' : 'Not detected'],
+                  ]} />
+                  {sdPresent && <Facts rows={[
+                    ['microSD type', fieldValue(storageInfo.sdType)],
+                    ['microSD read-only', storageInfo.sdReadOnly === '1' ? 'Yes' : storageInfo.sdReadOnly === '0' ? 'No' : '—'],
+                  ]} />}
+                </Panel>
+              </div>
               <Panel title="UFS link and power">
                 <Facts
                   rows={[
@@ -555,18 +620,10 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                   ]}
                 />
               </Panel>
-              <Panel title="Block device properties">
-                <Facts rows={[
-                  ['UFS logical sector size', storageInfo.ufsSectorSize ? storageInfo.ufsSectorSize + ' B' : '—'],
-                  ['UFS maximum discard', storageInfo.ufsDiscardMax ? units(Number(storageInfo.ufsDiscardMax)) : '—'],
-                  ['microSD name', fieldValue(storageInfo.sdName)],
-                  ['microSD type', fieldValue(storageInfo.sdType)],
-                  ['microSD read-only', storageInfo.sdReadOnly === '1' ? 'Yes' : storageInfo.sdReadOnly === '0' ? 'No' : '—'],
-                ]} />
-              </Panel>
             </Grid>
             <Panel title="Block devices" note="Cumulative I/O since boot">
               <Table
+                layout="metrics"
                 columns={[
                   'Device',
                   'Capacity',
@@ -591,9 +648,9 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 ])}
               />
             </Panel>
-            <Panel title="Swap devices">
-              <pre className="live-pre">{s.swap}</pre>
-            </Panel>
+            <a className="inline-link justify-self-start" href="#ram">
+              Swap and ZRAM details <Icon name="chevron" />
+            </a>
           </>
         )
       case 'network':
@@ -624,11 +681,17 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
                 />
               </Panel>
               <Panel title="IPv4 addresses & routes">
-                <pre className="live-pre">{s.ip + '\n\n' + s.route}</pre>
+                {native ? (
+                  <Facts rows={[
+                    ...addresses.map(([name, ip]): [string, string] => [name, ip]),
+                    ['Default route', s.route || '—'],
+                  ]} />
+                ) : <pre className="live-pre">{s.ip + '\n\n' + s.route}</pre>}
               </Panel>
             </Grid>
             <Panel title="Interface traffic">
               <Table
+                layout="metrics"
                 columns={[
                   'Interface',
                   'Down',

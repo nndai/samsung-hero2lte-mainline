@@ -5,10 +5,15 @@ import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { get } from 'node:https'
 import { createHash, X509Certificate } from 'node:crypto'
-const [savedUrl, username, password, pin] = readFileSync(homedir() + '/.ss7e/monitor.txt', 'utf8')
+const credentials = process.env.SS7E_MONITOR_FILE || homedir() + '/.ss7e/monitor.txt'
+const [savedUrl, username, password, savedPin] = readFileSync(credentials, 'utf8')
   .trim()
   .split(/\r?\n/)
 const url = process.env.SS7E_MONITOR_URL || savedUrl
+const usb = new URL(url).origin === 'https://192.168.77.2:8443'
+const pin = process.env.SS7E_MONITOR_CERT
+  ? 'SHA256 ' + new X509Certificate(readFileSync(process.env.SS7E_MONITOR_CERT)).fingerprint256
+  : savedPin
 function workerStatus() {
   if (!process.argv.includes('--ssh'))
     return execFileSync('python', ['native/deploy.py', 'status'], { encoding: 'utf8' })
@@ -39,7 +44,7 @@ const key = await new Promise((resolve, reject) => {
 })
 console.log('PASS TLS pin and access control')
 const browser = await chromium.launch({
-  channel: 'chrome',
+  channel: process.argv.includes('--chromium') ? undefined : 'chrome',
   args: ['--ignore-certificate-errors-spki-list=' + key],
 })
 try {
@@ -72,20 +77,37 @@ try {
   })
   await p.goto(url)
   const header = p.locator('header.topbar')
-  assert.equal(
-    await header.getByRole('link', { name: 'Open SSH' }).getAttribute('href'),
-    'ss7e-terminal:open',
+  const terminal = header.getByRole('link', { name: 'Open SSH' })
+  const desktop = await p.evaluate(() =>
+    /Windows|Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent),
   )
-  assert.equal(await p.getByRole('link', { name: 'Open SSH' }).count(), 1)
-  assert.equal(await header.getByText('System', { exact: true }).count(), 0)
+  assert.equal(await terminal.count(), desktop ? 1 : 0)
+  if (desktop) assert.equal(await terminal.getAttribute('href'), 'ss7e-terminal:open')
+  await header.getByText(usb ? 'Live · USB' : 'Live · Wi-Fi').waitFor({ timeout: 8000 })
   await p.setViewportSize({ width: 360, height: 800 })
-  assert.ok(await header.getByRole('link', { name: 'Open SSH' }).isVisible())
+  if (desktop) assert.ok(await terminal.isVisible())
+  await p.getByLabel('Open menu').click()
+  const menu = p.getByRole('dialog', { name: 'Dashboard menu' })
+  assert.equal(await menu.locator('nav a').count(), 9)
+  await menu.getByLabel('Close menu').click()
   assert.ok(await header.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await p.setViewportSize({ width: 1280, height: 800 })
+  async function checkMobile(name) {
+    await p.setViewportSize({ width: 360, height: 800 })
+    const fits = await p.evaluate(() =>
+      [document.documentElement, ...document.querySelectorAll('.table-scroll, .wifi-picker-scroll')]
+        .every((el) => el.scrollWidth <= el.clientWidth + 1),
+    )
+    assert.ok(fits, name + ' overflows on mobile')
+    await p.setViewportSize({ width: 1280, height: 800 })
+  }
   const sidebar = p.locator('aside.sidebar')
   await sidebar.getByLabel('Collapse sidebar').click()
   await sidebar.getByLabel('Expand sidebar').click()
   assert.equal(await header.getByLabel('Collapse sidebar').count(), 0)
+  const detailPages = { idle: 'cpu', cpuPolicy: 'cpu', swap: 'ram', mifMHz: 'ram',
+    storageInfo: 'storage', disks: 'storage', coilAdc: 'power', net: 'network',
+    units: 'services', events: 'logs' }
   for (const [name, field] of Object.entries({
     overview: 'cpu',
     cpu: 'cores',
@@ -138,8 +160,12 @@ try {
     }, path)
     if (process.argv.includes('--screens')) await p.screenshot({ path: 'native/' + name + '.png' })
     console.log(name, JSON.stringify(info))
+    await checkMobile(name)
     assert.deepEqual(info.active, [path])
     assert.ok(info.fields.includes(field) && info.body > 200)
+    for (const [key, owner] of Object.entries(detailPages)) {
+      assert.equal(info.fields.includes(key), name === owner, name + ' stream field ' + key)
+    }
     assert.ok(
       !info.fields.includes('ps') && !info.fields.includes('containers') && !info.fields.includes('powerlog'),
     )
@@ -155,12 +181,24 @@ try {
       const clocks = await p.evaluate((x) => window.framesSeen[x], path)
       assert.ok(clocks.mifMHz > 0 && clocks.intClock.cur_freq > 0)
       assert.ok(clocks.mem.MemTotal > 0)
+      for (const metric of ['MIF', 'BUS0', 'INT OPP']) {
+        await p.getByRole('button', { name: metric, exact: true }).click()
+        await p.getByRole('img', { name: metric + ' trend' }).waitFor({ timeout: 8500 })
+        assert.match(await p.locator('.chart-reading').innerText(), /\d+ MHz/)
+      }
+      await p.getByText('Swap devices and ZRAM statistics').click()
+      if (clocks.swap.includes('/dev/zram0')) await p.getByText('/dev/zram0', { exact: true }).waitFor()
+      console.log('PASS live memory clocks and swap details')
       assert.ok(!info.fields.includes('cores') && !info.fields.includes('disks'))
       await p.getByRole('region', { name: 'Memory clocks' }).getByText('RAM (MIF)', { exact: true }).waitFor()
     }
     if (name === 'storage') {
       assert.ok(info.fields.includes('storageInfo') && !info.fields.includes('mem'))
+      const source = await p.evaluate((x) => window.framesSeen[x].source, path)
+      console.log('Root mount', source)
+      if (process.env.SS7E_EXPECT_ROOT) assert.equal(source, process.env.SS7E_EXPECT_ROOT)
       await p.getByRole('region', { name: 'UFS link and power' }).waitFor()
+      assert.equal(await p.getByRole('link', { name: 'Swap and ZRAM details' }).getAttribute('href'), '#ram')
     }
     if (name === 'cpu') {
       assert.ok(info.fields.includes('cpuPolicy') && !info.fields.includes('mem'))
@@ -223,6 +261,7 @@ try {
       await p.getByLabel('Container limit').waitFor({ timeout: 5000 })
       await p.getByText('Show processes').click()
       await p.waitForFunction(() => window.framesSeen['/events/processes']?.ps.length > 0)
+      await checkMobile('processes')
       await p.getByLabel('Process limit').selectOption('20')
       await p
         .getByText('User-space processes')
@@ -233,13 +272,17 @@ try {
       await p.getByText('Parent PID').waitFor()
       await p.getByText('Stop monitoring').click()
       await p.waitForFunction(() => window.streams.size === 1)
+      await p.getByText('Show processes').click()
+      await p.waitForFunction(() => window.streams.size === 2)
     }
     assert.deepEqual(errors, [])
   }
   await p.evaluate(() => {
     location.hash = 'hardware'
   })
-  await p.waitForFunction(() => [...window.streams].some((stream) => stream.path === '/events/cpu'))
+  await p.waitForFunction(() =>
+    window.streams.size === 1 && [...window.streams][0].path === '/events/cpu',
+  )
   const before = await p.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
@@ -247,17 +290,44 @@ try {
   })
   await p.waitForFunction((uptime) => window.framesSeen['/events/cpu'].uptime > uptime + 1, before)
   assert.equal(await p.evaluate(() => window.streams.size), 1)
+  console.log('PASS only the selected dashboard page receives data when the browser tab is hidden')
+  const wifiResponse = usb ? p.waitForResponse((r) => new URL(r.url()).pathname === '/api/wifi') : null
   await p.evaluate(() => (location.hash = 'settings'))
   await p.waitForFunction(() => window.streams.size === 0)
+  if (wifiResponse) {
+    assert.equal((await wifiResponse).status(), 200)
+    const scan = p.getByRole('button', { name: 'Scan networks' })
+    await scan.waitFor()
+    if (process.argv.includes('--scan')) {
+      await scan.click()
+      // The service may still have results from an earlier scan.
+      const phase = (value) => p.locator('.wifi-status[data-phase="' + value + '"]')
+        .waitFor({ state: 'attached', timeout: 16000 })
+      await phase('scanning')
+      await phase('scanned')
+      const found = await p.locator('.wifi-picker tbody tr').count()
+      assert.ok(found > 0, 'No access points available to check the picker')
+      await checkMobile('Wi-Fi scan')
+      console.log('PASS Wi-Fi scan', found, 'access points')
+      await p.getByRole('button', { name: 'Close', exact: true }).click()
+    }
+  } else {
+    await p.getByRole('link', { name: 'Open via USB' }).waitFor()
+  }
+  await checkMobile('settings')
   await p.getByLabel('Sampling interval').selectOption('5')
   await p.reload()
   assert.equal(await p.getByLabel('Sampling interval').inputValue(), '5')
   await p.evaluate(() => (location.hash = 'network'))
   await p.waitForFunction(() => window.framesSeen['/events/network?min=5'])
+  await p.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
+  assert.equal(await p.evaluate(() => window.streams.size), 0)
+  await p.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')))
+  assert.deepEqual(await p.evaluate(() => [...window.streams].map((stream) => stream.path)),
+    ['/events/network?min=5'])
   assert.deepEqual(errors, [])
-  console.log('PASS filters, on-demand collectors and saved preferences')
+  console.log('PASS filters, on-demand collectors, saved preferences and page leave/restore')
   await p.close()
-  console.log('PASS background tab continues receiving samples until closed')
   if (process.argv.includes('--idle')) {
     await new Promise((resolve) => setTimeout(resolve, 18000))
     const status = workerStatus()

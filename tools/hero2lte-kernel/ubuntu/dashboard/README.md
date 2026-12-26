@@ -27,27 +27,36 @@ COM12 are only needed to install the service or run device-side checks.
 Reserve the phone's DHCP address if possible. Do not forward port 8443 to the Internet.
 
 systemd binds the HTTPS socket to wlp1s0 and launches the C server on demand.
-Both workers use CPUs 0–3 at nice +10. The browser opens a Server-Sent Events
-(SSE) stream for the selected dashboard page. Settings has no stream.
-Show processes adds a second stream until stopped or you leave Services. Switching to another browser tab
-keeps that stream open. The server samples data at the intervals below and
-pushes updates over the existing connection. Samples are shared across viewers.
+Both workers use CPUs 0–3 at nice +10. Each browser tab opens a Server-Sent
+Events (SSE) stream for its selected dashboard page. The stream stays open
+when the browser tab loses focus. Switching dashboard pages closes the
+previous stream. Settings uses one-off requests for Wi-Fi over USB.
+Show processes adds a stream only while enabled on Services. The server runs
+the collectors needed by connected viewers and shares cached samples.
 Charts keep history only in the browser. Closing the last stream stops collection.
-The server exits after 10 idle seconds and the container helper after 14 seconds
-without a query. The sockets stay ready. A sudden network loss can take longer.
+The server exits after 5 idle seconds and the container helper after 14 seconds
+without a query. systemd starts the dashboard on the next request.
+A sudden network loss can take longer to detect.
 
 | Page | Data | Update interval |
 | --- | --- | --- |
 | Overview | CPU, RAM, temperatures, battery, Wi-Fi, OLED and root usage | 2 s, slower for Wi-Fi, OLED and root |
-| Hardware | Eight cores, cluster frequencies and residency, RAM, swap and zram | 1 s, swap every 5 s |
-| Power | Battery and charger telemetry, recent power messages | 2 s, messages on demand |
-| Storage | Disk counters, swap and root filesystem | 2–30 s |
+| CPU | Eight cores, idle residency, cluster clocks, temperature and policies | 1 s for cores, 5 s for temperature, up to 15 s for policies |
+| RAM | Memory use, MIF, BUS0, INT operating point, swap and ZRAM | 3–5 s |
+| Power | Battery and charger telemetry, raw coil ADC, recent power messages | 2 s, messages on demand |
+| Storage | Disk counters, UFS link, microSD and root filesystem | 2–30 s |
 | Network | Addresses, traffic and wireless link | 1–5 s |
 | Services | Loaded systemd services, optional processes and Docker | 15 s, processes every 3 s when enabled, containers on demand |
 | Logs | Latest 90 matching journal records from this boot | Journal events, 15 s heartbeat |
 
-Settings stores the row limit, table density, throughput units, background updates
-and minimum interval locally. The fastest connected viewer sets the shared pace
+Clock history starts when the RAM page opens. Each point is a sample.
+Brief changes between samples can be missed. BUS0 shows the measured bus
+clock and INT OPP shows the selected operating point. The two can differ.
+Storage reads mount options from PID 1 because systemd gives the dashboard
+a read-only filesystem view. If PID 1 is inaccessible, the options are omitted.
+
+Settings stores the row limit, table density, throughput units and minimum
+interval locally. The fastest connected viewer sets the shared pace
 for each page. Network units are decimal. Rate fields need two samples.
 Top limits apply after filtering and sorting in the browser. All includes up to
 1024 user processes and 128 containers. Power and Docker snapshots are cached
@@ -66,6 +75,39 @@ Run these from the dashboard directory in WSL.
 bash native/sysroot.sh
 make -C native
 ```
+
+Rebuild both the native server and the frontend before deployment. The
+ignored build products can be older than the checked-out source.
+
+On a Linux PC with Playwright Chromium installed, run the browser checks
+against the USB listener using the saved login and certificate. The optional
+`--scan` flag scans without changing the active Wi-Fi connection.
+
+```bash
+SS7E_MONITOR_FILE="$HOME/.ss7e/monitor-usb.txt" \
+SS7E_MONITOR_CERT="$HOME/.ss7e/monitor-usb-cert.pem" \
+node native/check.mjs --chromium --scan
+```
+
+For Wi-Fi, set `SS7E_MONITOR_URL` to the device's Wi-Fi HTTPS URL and
+`SS7E_MONITOR_CERT` to the corresponding trusted certificate.
+
+### Open SSH
+
+The button beside the connection indicator opens the local terminal after
+one-time registration on that computer. The browser may prompt for permission
+to open the application the first time.
+
+On Linux, configure the `ss7e` and `ss7e-usb` SSH aliases with the verified
+device host key and a working client identity. Run `sh native/register-terminal.sh`
+from the dashboard directory on the desktop PC. The launcher tries Wi-Fi, then USB.
+
+On Windows 11, enroll the Windows public key for the `ss7e` user and run
+`native\register-terminal.ps1` in PowerShell. Pass the verified device public
+host key as `-HostKey` (the first two fields of the device's
+`/etc/ssh/ssh_host_ed25519_key.pub`). Set `-WifiAddress` to the device's current IP
+and `-IdentityFile` to the Windows client private key if it differs from
+`~/.ssh/id_rsa`. Registration checks that at least one route can log in.
 
 On Windows use Node 22.12+, Chrome, Python with pyserial and the trusted
 ss7e-ubuntu USB console. Close any other serial tool before deployment.

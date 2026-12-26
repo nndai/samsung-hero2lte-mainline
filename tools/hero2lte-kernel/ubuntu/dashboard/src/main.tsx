@@ -5,18 +5,21 @@ import { Hardware, Memory, LogPage, Network, Overview, Services, Storage } from 
 import { Icon } from './ui'
 import './style.css'
 import { useTelemetry } from './live'
-import { Preferences, Settings, defaults, loadSettings } from './settings'
+import { Preferences, Settings, defaults, loadSettings, usbDashboard } from './settings'
 import { Monitor } from './monitor'
 
 const native = import.meta.env.MODE === 'native'
 const live = native || import.meta.env.MODE === 'live'
+const desktopTerminal = native && /Windows|Linux/.test(navigator.userAgent) &&
+  !/Android/.test(navigator.userAgent)
+const connection = native && !usbDashboard ? 'Wi-Fi' : 'USB'
 
 const pages = [
   {
     id: 'overview',
     label: 'Overview',
     icon: 'layout',
-    description: 'Resource usage, connectivity and service health.',
+    description: 'Resource usage, connectivity and battery status.',
   },
   {
     id: 'cpu',
@@ -28,7 +31,7 @@ const pages = [
     id: 'ram',
     label: 'RAM',
     icon: 'memory',
-    description: 'Memory, MIF and INT clocks, swap and ZRAM.',
+    description: 'Memory usage, clock history, swap and ZRAM.',
   },
   {
     id: 'storage',
@@ -95,19 +98,22 @@ function Navigation({
   return (
     <nav className="nav" aria-label="Dashboard navigation">
       {pages.map((item) => (
-        <a
-          key={item.id}
-          href={`#${item.id}`}
-          className="nav-link"
-          aria-current={item.id === current ? 'page' : undefined}
-          aria-label={compact ? item.label : undefined}
-          title={compact ? item.label : undefined}
-          onClick={onClick}
-        >
-          <Icon name={item.icon} />
-          <span>{item.label}</span>
-          {item.id === current && <Icon name="chevron" className="nav-chevron" />}
-        </a>
+        <Fragment key={item.id}>
+          {!compact && item.id === 'cpu' && <span className="nav-group">Hardware</span>}
+          {!compact && item.id === 'network' && <span className="nav-group">System</span>}
+          <a
+            href={'#' + item.id}
+            className="nav-link"
+            aria-current={item.id === current ? 'page' : undefined}
+            aria-label={compact ? item.label : undefined}
+            title={compact ? item.label : undefined}
+            onClick={onClick}
+          >
+            <Icon name={item.icon} />
+            <span>{item.label}</span>
+            {item.id === current && <Icon name="chevron" className="nav-chevron" />}
+          </a>
+        </Fragment>
       ))}
     </nav>
   )
@@ -269,27 +275,35 @@ function App() {
               >
                 <Icon name="menu" />
               </button>
-              {native && (
-                <a className="control" href="ss7e-terminal:open" title="Open SSH in Windows Terminal">
-                  <Icon name="terminal" /> Open SSH
+              <span className={'demo-badge ' + (settings ? 'local' : live && !feed.error ? 'online' : '')}>
+                <span aria-hidden="true" />
+                {settings ? 'Local settings' : !live ? 'Demo data' : feed.error
+                  ? 'Connecting' : 'Live · ' + connection}
+              </span>
+              {native && <span className="host-address">{location.hostname}</span>}
+              {desktopTerminal && (
+                <a className="control open-ssh" href="ss7e-terminal:open" title="Open SSH in Terminal" aria-label="Open SSH">
+                  <Icon name="terminal" /> <span>Open SSH</span>
                 </a>
               )}
             </div>
             <div className="topbar-actions">
-              <span className={'demo-badge ' + (live && !feed.error ? 'online' : '')}>
-                <span aria-hidden="true" />
-                {settings
-                  ? 'Local settings'
-                  : native
-                    ? feed.error
-                      ? 'Connecting'
-                      : 'Live · Wi-Fi'
-                    : live
-                      ? feed.error
-                        ? 'Waiting for USB'
-                        : 'Live · USB'
-                      : 'Demo data'}
-              </span>
+              {!settings && (
+                <>
+                  <span className="refresh-status">
+                    {live
+                      ? feed.last && 'Updated ' + feed.last.toLocaleTimeString('en-GB')
+                      : refreshed && 'Reloaded ' + refreshed.toLocaleTimeString('en-GB')}
+                  </span>
+                  <button
+                    className="control refresh-button"
+                    aria-label={live ? 'Refresh' : 'Reload sample'}
+                    onClick={() => (live ? feed.refresh() : setRefreshed(new Date()))}
+                  >
+                    <Icon name="refresh" /> <span>{live ? 'Refresh' : 'Reload sample'}</span>
+                  </button>
+                </>
+              )}
               <button
                 className="control icon-button"
                 onClick={() => setDark(!dark)}
@@ -307,21 +321,6 @@ function App() {
               <h1>{route.page.label}</h1>
               <p>{route.page.description}</p>
             </div>
-            {!settings && (
-              <div className="page-actions">
-                <span className="refresh-status" role="status">
-                  {live
-                    ? feed.last && 'Updated ' + feed.last.toLocaleTimeString('en-US')
-                    : refreshed && `Sample reloaded at ${refreshed.toLocaleTimeString('en-US')}`}
-                </span>
-                <button
-                  className="control refresh-button"
-                  onClick={() => (live ? feed.refresh() : setRefreshed(new Date()))}
-                >
-                  <Icon name="refresh" /> {live ? 'Refresh' : 'Reload sample'}
-                </button>
-              </div>
-            )}
           </div>
           <Fragment key={refreshed?.getTime() ?? 0}>{content}</Fragment>
         </main>

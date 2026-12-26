@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Panel, Status, Facts } from './ui'
 import { Preferences, Limit } from './settings'
 import { Table, Processes, useTelemetry } from './live'
@@ -119,6 +119,7 @@ function Inventory({ r, containers }: { r: Reading; containers?: string }) {
         />
       )}
       <Table
+        layout={docker ? 'metrics' : 'services'}
         columns={docker ? ['Container', 'Image', 'Status'] : ['Service', 'State', 'Substate', 'Description']}
         rows={visible.map((item) => {
           const name = (
@@ -150,22 +151,29 @@ export function Snapshot({ r, power = false }: { r: Reading; power?: boolean }) 
   const [data, set] = useState<string>()
   const [busy, loading] = useState(false)
   const [error, fail] = useState(false)
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+
   async function read() {
+    if (request.current) return
+    const controller = new AbortController()
+    request.current = controller
     loading(true)
     fail(false)
     try {
       const response = await fetch(power ? '/api/power-events' : '/api/containers', {
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
       })
       if (!response.ok) throw Error()
       const result = await response.json()
       const text = power ? result.powerlog.join('\n') : result.containers
       if (typeof text !== 'string') throw Error()
-      set(text)
+      if (!controller.signal.aborted) set(text)
     } catch {
-      fail(true)
+      if (!controller.signal.aborted) fail(true)
     } finally {
-      loading(false)
+      request.current = null
+      if (!controller.signal.aborted) loading(false)
     }
   }
   return (

@@ -138,7 +138,10 @@ function measure(s: Sample, prev?: Sample, idle?: (IdleValue | undefined)[][]) {
     processes,
     rate,
     diskRate,
-    point: { t: s.uptime, CPU: load('cpu'), RAM: ram, Heat: peak, Battery: watts },
+    point: {
+      t: s.uptime, CPU: load('cpu'), RAM: ram, Heat: peak, Battery: watts,
+      MIF: s.mifMHz ?? NaN, BUS0: s.intClock?.bus0 ?? NaN, 'INT OPP': s.intClock?.cur_freq ?? NaN,
+    },
   }
 }
 type Reading = ReturnType<typeof measure>
@@ -230,21 +233,18 @@ export function useTelemetry(enabled: boolean, page: string, prefs = defaults) {
             const same = prev?.boot === s.boot && s.uptime > prev.uptime
             const reading = measure(s, same ? prev : undefined, idle)
             const points = same ? old.points.filter((x) => s.uptime - x.t < 3600) : []
-            if (page === 'overview' || page === 'power') points.push(reading.point)
+            if (page === 'overview' || page === 'power' || page === 'ram') points.push(reading.point)
             return { page, reading, points, last: new Date() }
           })
         }
       }
-      const sync = () => (document.hidden && !prefs.background ? stop() : start())
-      sync()
-      document.addEventListener('visibilitychange', sync)
+      start()
       window.addEventListener('pagehide', stop)
-      window.addEventListener('pageshow', sync)
+      window.addEventListener('pageshow', start)
       return () => {
         stop()
-        document.removeEventListener('visibilitychange', sync)
         window.removeEventListener('pagehide', stop)
-        window.removeEventListener('pageshow', sync)
+        window.removeEventListener('pageshow', start)
       }
     }
     let done = false,
@@ -281,7 +281,7 @@ export function useTelemetry(enabled: boolean, page: string, prefs = defaults) {
       done = true
       clearTimeout(timer)
     }
-  }, [enabled, nonce, page, prefs.background, prefs.interval])
+  }, [enabled, nonce, page, prefs.interval])
   if (page && data.page !== page)
     return {
       points: [] as Point[],
@@ -293,8 +293,12 @@ export function useTelemetry(enabled: boolean, page: string, prefs = defaults) {
   return { ...data, error, refresh: () => reload((x) => x + 1) }
 }
 
-function Trend({ points, power = false }: { points: Point[]; power?: boolean }) {
-  const [metric, select] = useState<Exclude<keyof Point, 't'>>(power ? 'Battery' : 'CPU')
+type Metric = Exclude<keyof Point, 't'>
+const units = { CPU: '%', RAM: '%', Heat: ' °C', Battery: ' W', MIF: ' MHz', BUS0: ' MHz', 'INT OPP': ' MHz' }
+
+function Trend({ points, power = false, clocks = false }: { points: Point[]; power?: boolean; clocks?: boolean }) {
+  const tabs: Metric[] = clocks ? ['MIF', 'BUS0', 'INT OPP'] : ['CPU', 'RAM', 'Heat', 'Battery']
+  const [metric, select] = useState<Metric>(power ? 'Battery' : tabs[0])
   const [span, range] = useState(300)
   const [hover, focus] = useState<number>()
   const id = useId()
@@ -310,18 +314,22 @@ function Trend({ points, power = false }: { points: Point[]; power?: boolean }) 
   const data = points.filter((p) => end - p.t <= span && Number.isFinite(p[metric]))
   const values = data.map((p) => p[metric])
   const low = metric === 'Battery' ? Math.min(0, Math.floor(Math.min(...values))) : 0
-  const high = metric === 'Battery' ? Math.max(1, Math.ceil(Math.max(...values))) : Math.max(100, ...values)
+  const peak = Math.max(...values)
+  const high = metric === 'Battery' ? Math.max(1, Math.ceil(peak))
+    : clocks ? Math.max(metric === 'MIF' ? 2000 : 800, Math.ceil(peak / 400) * 400)
+    : metric === 'CPU' ? [10, 20, 40, 60, 80, 100].find((limit) => peak <= limit) ?? 100
+    : Math.max(100, peak)
   const start = data[0]?.t ?? end
   const x = (p: Point) => 44 + ((right - 44) * (p.t - start)) / Math.max(1, end - start)
   const y = (v: number) => 135 - (121 * (v - low)) / (high - low)
-  const unit = { CPU: '%', RAM: '%', Heat: ' °C', Battery: ' W' }[metric]
+  const unit = units[metric]
   const current = data[hover ?? -1] ?? data.at(-1)
   const line = data
     .map((p, i) => (i && p.t - data[i - 1].t < 18 ? 'L' : 'M') + x(p) + ' ' + y(p[metric]))
     .join(' ')
   return (
     <Panel
-      title={power ? 'Net battery power' : 'System activity'}
+      title={clocks ? 'Clock history' : power ? 'Net battery power' : 'System activity'}
       action={
         <select
           className="control"
@@ -343,7 +351,8 @@ function Trend({ points, power = false }: { points: Point[]; power?: boolean }) 
       <div
         ref={plot}
         className={
-          'chart-body ' + (metric === 'RAM' ? 'chart--blue' : metric === 'Heat' ? 'chart--violet' : '')
+          'chart-body ' + (metric === 'RAM' || metric === 'MIF' ? 'chart--blue'
+            : metric === 'Heat' || metric === 'BUS0' ? 'chart--violet' : '')
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -351,7 +360,7 @@ function Trend({ points, power = false }: { points: Point[]; power?: boolean }) 
             <span className="muted">Positive into cell · Negative out</span>
           ) : (
             <div className="segmented">
-              {(['CPU', 'RAM', 'Heat', 'Battery'] as const).map((m) => (
+              {tabs.map((m) => (
                 <button
                   key={m}
                   aria-pressed={metric === m}
@@ -367,11 +376,11 @@ function Trend({ points, power = false }: { points: Point[]; power?: boolean }) 
           )}
           <strong className="chart-reading">
             <span className="chart-dot" />
-            {current ? fmt(current[metric], metric === 'Battery' ? 2 : 1, unit) : '—'}
+            {current ? fmt(current[metric], clocks ? 0 : metric === 'Battery' ? 2 : 1, unit) : '—'}
           </strong>
         </div>
         {data.length < 2 ? (
-          <div className="h-[155px] grid place-items-center muted">Collecting samples…</div>
+          <div className="h-[155px] grid place-items-center muted">{data.length ? 'Waiting for the next sample…' : 'Waiting for data…'}</div>
         ) : (
           <svg
             className="chart-svg"
@@ -404,9 +413,11 @@ function Trend({ points, power = false }: { points: Point[]; power?: boolean }) 
                   <text x="36" y={y(v) + 4} textAnchor="end" className="chart-text">
                     {+v.toFixed(2)}
                   </text>
-                  <text x={44 + (right - 44) * f} y="154" className="chart-text" textAnchor="middle">
-                    {f === 1 ? 'Now' : '−' + Math.round((end - start) * (1 - f)) + 's'}
-                  </text>
+                  {(f % 0.5 === 0 || (end - start >= 4 && width > 360)) && (
+                    <text x={44 + (right - 44) * f} y="154" className="chart-text" textAnchor="middle">
+                      {f === 1 ? 'Now' : '−' + Math.round((end - start) * (1 - f)) + 's'}
+                    </text>
+                  )}
                 </g>
               )
             })}
@@ -424,11 +435,11 @@ function Trend({ points, power = false }: { points: Point[]; power?: boolean }) 
           </svg>
         )}
         <div className="flex justify-between muted text-xs">
-          <span>{data.length} samples · This session</span>
+          <span>{data.length} {data.length === 1 ? 'sample' : 'samples'} · This session</span>
           <span>
             {current && hover != null
               ? Math.round(end - current.t) + 's ago'
-              : 'Peak ' + fmt(Math.max(...values), 2, unit)}
+              : 'Peak ' + fmt(peak, clocks ? 0 : 2, unit)}
           </span>
         </div>
       </div>
@@ -439,9 +450,13 @@ function Trend({ points, power = false }: { points: Point[]; power?: boolean }) 
 function Grid({ children }: { children: ReactNode }) {
   return <div className="grid min-w-0 gap-4 lg:grid-cols-2">{children}</div>
 }
-function Table({ columns, rows }: { columns: string[]; rows: ReactNode[][] }) {
+function Table({ columns, rows, layout = 'plain' }: {
+  columns: string[]
+  rows: ReactNode[][]
+  layout?: 'plain' | 'metrics' | 'journal' | 'services' | 'sensors'
+}) {
   return rows.length ? (
-    <div className="table-scroll">
+    <div className={`table-scroll table-${layout}`}>
       <table className="data-table">
         <thead>
           <tr>
@@ -454,7 +469,7 @@ function Table({ columns, rows }: { columns: string[]; rows: ReactNode[][] }) {
           {rows.map((r, i) => (
             <tr key={i}>
               {r.map((v, j) => (
-                <td key={j}>{v}</td>
+                <td key={j} data-label={columns[j]}>{v}</td>
               ))}
             </tr>
           ))}
@@ -472,7 +487,7 @@ function Cores({ r }: { r: Reading }) {
       title="CPU cores"
       note={
         r.s.idle
-          ? 'Load and idle over recent samples · Clock at sample time'
+          ? 'Instant clock · Idle states use the last 5–15 s'
           : 'Load over the interval · Clock at sample time'
       }
       action={<Status>{Object.keys(r.s.cpu).length - 1} / 8 online</Status>}
@@ -572,7 +587,7 @@ function Processes({ r, short = false }: { r: Reading; short?: boolean }) {
           </a>
         ) : (
           <span>
-            {visible.length} of {rows.length} processes
+            {visible.length} of {rows.length}
           </span>
         )
       }
@@ -616,7 +631,7 @@ function Processes({ r, short = false }: { r: Reading; short?: boolean }) {
           ]}
         />
       )}
-      <div className="table-scroll">
+      <div className="table-scroll table-processes">
         <table className="data-table">
           <thead>
             <tr>

@@ -73,8 +73,8 @@ J *wireless(void){
     }
     put(o,"dev",str(idx?WIFI:""));put(o,"link",str(link));return o;
 }
-J *traffic(void){
-    J *o=obj(),*net=obj();char ip[2048]="",route[128]="",line[1024],name[64];
+J *addresses(void){
+    J *o=obj();char ip[2048]="";
     struct ifaddrs *all;
     if(!getifaddrs(&all)){
         for(struct ifaddrs *p=all;p;p=p->ifa_next){
@@ -85,6 +85,10 @@ J *traffic(void){
         }
         freeifaddrs(all);
     }
+    put(o,"ip",str(ip));return o;
+}
+J *traffic(void){
+    J *o=obj(),*net=obj();char route[128]="",line[1024],name[64];
     FILE *f=fopen("/proc/net/route","re");unsigned dest,gw;
     while(f&&fgets(line,sizeof line,f)){
         if(sscanf(line,"%63s %x %x",name,&dest,&gw)==3&&!dest){
@@ -107,5 +111,5 @@ J *traffic(void){
         put(net, name, stats);
     }
     if(f)fclose(f);
-    put(o,"net",net);put(o,"ip",str(ip));put(o,"route",str(route));return o;
+    put(o,"net",net);put(o,"route",str(route));return o;
 }

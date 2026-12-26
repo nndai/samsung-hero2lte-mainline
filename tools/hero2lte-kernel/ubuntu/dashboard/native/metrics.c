@@ -65,6 +65,13 @@ static J *other_temperatures(void)
     return out;
 }
 
+static J *cpu_temperatures(void)
+{
+    J *out = obj();
+    put(out, "temp", temperatures(true));
+    return out;
+}
+
 static J *processor(void) {
     char line[512],key[40],path[256];
     J *o=obj(),*cpu=obj(),*freq=arr(),*res=arr();
@@ -72,13 +79,17 @@ static J *processor(void) {
     while(f && fgets(line,sizeof line,f) && !strncmp(line,"cpu",3)){
         int pos;
         if(sscanf(line,"%39s%n",key,&pos)!=1)break;
-        J *ticks=numbers(line+pos,8),*a=arr();
+        J *a=arr();
         long long sum=0,idle=0;
+        char *cursor = line + pos;
         for(int i=0;i<8;i++){
-            long long t=json_object_get_int64(json_object_array_get_idx(ticks,i));
+            char *end;
+            long long t = strtoll(cursor, &end, 10);
+            if (end == cursor) break;
+            cursor = end;
             sum+=t;if(i==3||i==4)idle+=t;
         }
-        add(a,num(sum));add(a,num(idle));put(cpu,key,a);drop(ticks);
+        add(a,num(sum));add(a,num(idle));put(cpu,key,a);
     }
     if(f)fclose(f);
     for(int c=0;c<=4;c+=4){
@@ -100,7 +111,6 @@ static J *processor(void) {
         add(res,states);
     }
     put(o,"cpu",cpu);put(o,"cores",freq);put(o,"residency",res);put(o,"load",text("/proc/loadavg"));
-    put(o,"temp",temperatures(true));
     return o;
 }
 
@@ -175,17 +185,23 @@ static J *rootfs(void) {
         add(a,num(v.f_blocks*v.f_frsize));add(a,num((v.f_blocks-v.f_bfree)*v.f_frsize));
         add(a,num(v.f_bavail*v.f_frsize));
     }
-    put(o,"root",a);char line[2048],dev[128],sub[512],type[64],opts[512],source[1250]="/";
-    FILE *f=fopen("/proc/self/mountinfo","re");
-    while(f&&fgets(line,sizeof line,f)){
-        char *sep=strstr(line," - ");
-        if(sep && sscanf(line,"%*u %*u %*s %511s / %511s",sub,opts)==2 &&
-           strstr(line," / ") && sscanf(sep+3,"%63s %127s",type,dev)==2){
-            char mount[128];if(sscanf(line,"%*u %*u %*s %*s %127s",mount)!=1||strcmp(mount,"/"))continue;
-            snprintf(source,sizeof source,"%s[%s] %s %s",dev,sub,type,opts);break;
+    put(o,"root",a);
+    /* ProtectSystem=strict gives the worker its own read-only mount.
+     * Report the host view, omitting access flags if PID 1 is hidden. */
+    FILE *f = fopen("/proc/1/mountinfo", "re");
+    bool host = f != NULL;
+    if (!host) f = fopen("/proc/self/mountinfo", "re");
+    char line[2048], dev[128], sub[512], type[64], opts[512], source[1250] = "/";
+    while (f && fgets(line, sizeof line, f)) {
+        char mount[128], *sep = strstr(line, " - ");
+        if (sep && sscanf(line, "%*u %*u %*s %511s %127s %511s", sub, mount, opts) == 3 &&
+            !strcmp(mount, "/") && sscanf(sep + 3, "%63s %127s", type, dev) == 2) {
+            snprintf(source, sizeof source, "%s[%s] %s%s%s", dev, sub, type,
+                     host ? " " : "", host ? opts : "");
+            break;
         }
     }
-    if(f)fclose(f);
+    if (f) fclose(f);
     put(o,"source",str(source));return o;
 }
 static J *battery(void){
@@ -423,12 +439,14 @@ static struct collector {
     double sampled;
     J *cache;
 } jobs[]={
-    {SYS,1,processor,0,NULL},{SYS,3600,identity,0,NULL},{P(OVERVIEW)|P(POWER),2,battery,0,NULL},
+    {SYS,1,processor,0,NULL},{SYS,3600,identity,0,NULL},{SYS,5,cpu_temperatures,0,NULL},
+    {P(OVERVIEW)|P(POWER),2,battery,0,NULL},
     {P(POWER),5,coil_thermistor,0,NULL},
     {P(OVERVIEW)|P(RAM),3,memory,0,NULL},{P(RAM),3,memory_clock,0,NULL},
     {P(CPU)|P(RAM),3,interconnect,0,NULL},{P(CPU),15,cpu_policy,0,NULL},
     {P(OVERVIEW)|P(STORAGE),30,rootfs,0,NULL},{P(RAM),5,swapinfo,0,NULL},
     {P(STORAGE),5,storage_info,0,NULL},
+    {P(OVERVIEW)|P(NETWORK),5,addresses,0,NULL},
     {P(STORAGE),2,disks,0,NULL},{P(NETWORK),1,traffic,0,NULL},{P(NETWORK)|P(OVERVIEW),5,wireless,0,NULL},
     {P(PROCESSES),3,processes,0,NULL},{P(SERVICES),15,services,0,NULL},
     {P(OVERVIEW),5,display,0,NULL},{P(CPU),1,cpu_idle,0,NULL},

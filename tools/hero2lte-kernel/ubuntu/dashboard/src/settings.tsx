@@ -1,7 +1,7 @@
 import { createContext, useEffect, useRef, useState } from 'react'
 import { Panel } from './ui'
 
-export const defaults = { interval: 0, limit: 10, bits: false, background: true, compact: false }
+export const defaults = { interval: 0, limit: 10, bits: false, compact: false }
 export type Options = typeof defaults
 export const Preferences = createContext(defaults)
 const key = 'ss7e-monitor-options'
@@ -14,7 +14,6 @@ export function loadSettings(): Options {
       interval: [5, 10].includes(saved.interval) ? saved.interval : 0,
       limit: limits.includes(saved.limit) ? saved.limit : 10,
       bits: saved.bits === true,
-      background: saved.background !== false,
       compact: saved.compact === true,
     }
   } catch {
@@ -48,6 +47,7 @@ type WifiNetwork = {
 }
 type WifiStatus = { phase: string; networks?: WifiNetwork[]; ip?: string; message?: string }
 const usbOrigin = 'https://192.168.77.2:8443'
+export const usbDashboard = window.location.origin === usbOrigin
 
 function WifiSettings() {
   const [status, setStatus] = useState<WifiStatus>({ phase: 'idle' })
@@ -55,7 +55,7 @@ function WifiSettings() {
   const [password, setPassword] = useState('')
   const [waiting, setWaiting] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
-  const usb = window.location.origin === usbOrigin
+  const usb = usbDashboard
   const busy = waiting || status.phase === 'scanning' || status.phase === 'connecting'
   const needsPassword = selected?.security === 'wpa2'
 
@@ -68,6 +68,7 @@ function WifiSettings() {
         const response = await fetch('/api/wifi', { signal: controller.signal })
         if (!response.ok) throw Error()
         const next = await response.json() as WifiStatus
+        if (controller.signal.aborted) return
         setStatus(next)
         if (next.phase === 'scanning' || next.phase === 'connecting') timer = window.setTimeout(update, 900)
       } catch {
@@ -134,7 +135,7 @@ function WifiSettings() {
                 <thead><tr><th>Network / BSSID</th><th>Frequency</th><th>Channel</th><th>RSSI</th><th>Security</th><th></th></tr></thead>
                 <tbody>{networks.map((network) => <tr key={network.bssid}>
                   <td><strong>{network.name}</strong><small className="muted mono">{network.bssid}</small></td>
-                  <td>{network.frequency} MHz</td><td>{network.channel ?? '—'}</td>
+                  <td>{network.frequency} MHz</td><td data-label="Channel">{network.channel ?? '—'}</td>
                   <td>{network.signal} dBm</td>
                   <td title={network.flags}>{network.security === 'open' ? 'Open' :
                     network.security === 'wpa2' ? 'WPA2 Personal' : 'Unsupported'}</td>
@@ -178,7 +179,7 @@ function WifiSettings() {
             {status.message ?? ({
               idle: 'Scan for nearby Wi-Fi networks.',
               scanning: 'Scanning for nearby networks…',
-              scanned: '',
+              scanned: selected ? '' : networks.length ? 'Scan complete.' : 'No networks found.',
               connecting: 'Connecting and waiting for an IP address…',
               connected: 'Wi-Fi connected · ' + status.ip,
               busy: 'Another request is in progress. Open Settings again to check its status.',
@@ -224,16 +225,6 @@ export function Settings({ value, change }: { value: Options; change: (v: Option
             <option value={5}>5 seconds</option>
             <option value={10}>10 seconds</option>
           </select>
-        </label>
-        <label className="preference">
-          <span>
-            Update in background<small>Keep live streams connected when this browser tab is hidden.</small>
-          </span>
-          <input
-            type="checkbox"
-            checked={value.background}
-            onChange={(e) => save({ background: e.target.checked })}
-          />
         </label>
       </Panel>
       <Panel title="Display">

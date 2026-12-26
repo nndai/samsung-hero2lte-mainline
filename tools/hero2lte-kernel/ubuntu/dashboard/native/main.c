@@ -19,6 +19,7 @@
 #include <time.h>
 
 #define LIMIT 24
+#define IDLE_SECONDS 5
 static const char *paths[NPAGES]={"/events/overview","/events/cpu","/events/power","/events/storage",
                                  "/events/network","/events/services","/events/logs","/events/processes",
                                  "/events/ram"};
@@ -50,7 +51,7 @@ static void retire(evutil_socket_t fd,short what,void *arg){
     if(!subscribed(-1))event_base_loopbreak(base);
 }
 static void postpone(void){
-    if(!subscribed(-1))evtimer_add(idle,&(struct timeval){.tv_sec=10});
+    if(!subscribed(-1))evtimer_add(idle,&(struct timeval){.tv_sec=IDLE_SECONDS});
 }
 static void disconnected(struct evhttp_connection *conn,void *arg){
     int i=(int)(intptr_t)arg;
@@ -98,19 +99,31 @@ static void tick(evutil_socket_t fd,short what,void *arg){
         if(!subscribed(p))continue;
         if(next[p]<=now+.015){
             bool initial=next[p]==0;
-            J *o=snapshot(p,now);
-            if(p==LOGS && !initial && !dirty && journal_event)send_page(p,NULL);
-            else if(p==LOGS){
-                dirty=false;
-                put(o,"events",journal_entries(journal,false));
-                const char *value=encode(get(o,"events"));
-                if(!initial&&previous_logs&&!strcmp(previous_logs,value))send_page(p,NULL);
-                else {
-                    free(previous_logs);previous_logs=strdup(value);
-                    send_page(p,encode(o));
+            if (p == LOGS) {
+                if (!initial && !dirty && journal_event) {
+                    send_page(p, NULL);
+                } else {
+                    dirty = false;
+                    J *entries = journal_entries(journal, false);
+                    const char *value = encode(entries);
+                    if (!initial && previous_logs && !strcmp(previous_logs, value)) {
+                        send_page(p, NULL);
+                    } else {
+                        free(previous_logs);
+                        previous_logs = strdup(value);
+                        J *sample = snapshot(p, now);
+                        put(sample, "events", json_object_get(entries));
+                        send_page(p, encode(sample));
+                        drop(sample);
+                    }
+                    drop(entries);
                 }
-            }else send_page(p,encode(o));
-            drop(o);next[p]=now+cadence(p);
+            } else {
+                J *sample = snapshot(p, now);
+                send_page(p, encode(sample));
+                drop(sample);
+            }
+            next[p]=now+cadence(p);
         }
         if(next[p]<due)due=next[p];
     }
