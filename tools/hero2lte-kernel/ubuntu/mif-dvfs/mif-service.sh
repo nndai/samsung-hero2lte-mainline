@@ -30,7 +30,14 @@ fi
 
 case "${1:-}" in
 	start)
-		test "$(cat /etc/ss7e-lvm-root)" = ss7e-ufs-ubuntu-v1
+		root=$(findmnt -rn -o SOURCE,FSTYPE /)
+		if [ "$root" = '/dev/sda18[/ss7e-ubuntu2404] ext4' ]; then
+			test "$(cat /etc/ss7e-root-id)" = ss7e-ubuntu2404-v1
+			test "$(blkid -s PARTLABEL -o value /dev/sda18)" = USERDATA
+			test "$(cat /sys/fs/ext4/sda18/errors_count)" = 0
+		else
+			test "$(cat /etc/ss7e-lvm-root)" = ss7e-ufs-ubuntu-v1
+		fi
 		test ! -d "$params"
 		sha256sum -c SHA256SUMS
 		cat "$int/min_freq" > "$state"

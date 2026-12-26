@@ -64,3 +64,17 @@ Ca kiểm ghi marker đầu và cuối qua pmsg. Với reset cứng, kết quả
 `wifi.pcie-recovery` kiểm bằng chứng endpoint BCM4359 bị mất rồi phục hồi trên cùng boot. Ca này là SKIP cho tới khi journal ghi nhận một sự kiện thật. `ufs.trim` chỉ đọc khả năng discard và lịch fstrim, đủ để phát hiện cấu hình thiếu mà không gửi lệnh TRIM trong bài tải.
 
 Trong lúc test, agent đẩy các dòng kernel liên quan tới Wi-Fi/PCIe, UFS, watchdog và panic qua COM12 để PC ghi ngay vào `serial.log`. `device-logs.json` bổ sung các dòng dmesg, journal, pstore và bootstatus còn truy cập được.
+
+## Xung tự động và LED RGB trên Ubuntu ext4
+
+Chạy `sudo python3 dvfs-rgb.py --expect-mif` trên điện thoại sau khi dịch vụ
+MIF đã hết 40 giây giữ xung ban đầu. Bài thử giữ governor CPU schedutil,
+lấy mẫu lúc ít tải, khi tải CPU, khi tải CPU cùng ghi và đối chiếu SHA-256
+trên UFS, rồi khi tải đã dừng. Bài thử kiểm tra lần đọc đồng nhất của
+nguồn xung và mux trên bốn kênh MIF. Log ghi mức xung quan sát được và
+số lần chuyển do driver báo. Tệp thử UFS được tạo trong `/var/tmp`.
+
+Ba kênh RGB được bật lần lượt trong giới hạn hiện tại của driver. Bài thử
+đọc lại độ sáng qua MAX77854 và trả cả ba kênh về mức ban đầu. Việc đọc
+thanh ghi xác nhận đường điều khiển điện tử. Quan sát màu sáng cần kiểm
+tra trực tiếp trên máy.
