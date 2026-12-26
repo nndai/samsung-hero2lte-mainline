@@ -4,7 +4,11 @@ $knownHosts = Join-Path (Split-Path -Parent $PSCommandPath) 'known_hosts'
 $options = @('-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
     '-o', ('UserKnownHostsFile=' + $knownHosts), '-o', 'ConnectTimeout=4', '-i', $key)
 
-foreach ($target in 'ss7e@192.168.77.2', 'ss7e@192.168.1.20') {
+$addresses = @('192.168.77.2') + @(Get-Content -LiteralPath $knownHosts | ForEach-Object {
+    if ($_ -match '^(\d{1,3}(?:\.\d{1,3}){3})\s+ssh-ed25519\s+') { $Matches[1] }
+})
+foreach ($address in ($addresses | Select-Object -Unique)) {
+    $target = 'ss7e@' + $address
     $result = & $ssh @options -o BatchMode=yes $target id -un 2>$null
     if ($LASTEXITCODE -eq 0 -and $result -eq 'ss7e') {
         & $ssh @options $target

@@ -85,7 +85,7 @@ static void max77854_fg_test_print(struct max77854_fuelgauge_data *fuelgauge)
 	average_vcell += (temp2 << 4);
 
 #ifdef BATTERY_LOG_MESSAGE
-	pr_info("%s: AVG_VCELL(%d), data(0x%04x)\n", __func__,
+	pr_debug("%s: AVG_VCELL(%d), data(0x%04x)\n", __func__,
 		average_vcell, (data[1]<<8) | data[0]);
 
 	reg_data = max77854_read_word(fuelgauge->i2c, FULLCAP_REG);
@@ -145,7 +145,7 @@ static void max77854_fg_periodic_read(struct max77854_fuelgauge_data *fuelgauge)
 			i = 10;
 	}
 
-	pr_info("[FG] %s\n", str);
+	pr_debug("[FG] %s\n", str);
 
 	kfree(str);
 }
@@ -175,7 +175,7 @@ static int max77854_fg_read_vcell(struct max77854_fuelgauge_data *fuelgauge)
 
 	if (!(fuelgauge->info.pr_cnt++ % PRINT_COUNT)) {
 		fuelgauge->info.pr_cnt = 1;
-		pr_info("%s: VCELL(%d), data(0x%04x)\n",
+		pr_debug("%s: VCELL(%d), data(0x%04x)\n",
 			__func__, vcell, (data[1]<<8) | data[0]);
 	}
 
@@ -345,7 +345,7 @@ static int max77854_fg_read_temp(struct max77854_fuelgauge_data *fuelgauge)
 		temper = 20000;
 
 	if (!(fuelgauge->info.pr_cnt % PRINT_COUNT))
-		pr_info("%s: TEMPERATURE(%d), data(0x%04x)\n",
+		pr_debug("%s: TEMPERATURE(%d), data(0x%04x)\n",
 			__func__, temper, (data[1]<<8) | data[0]);
 
 	return temper/100;
@@ -1196,7 +1196,7 @@ static void max77854_fg_get_scaled_capacity(
 	else
 		current_standard = CAPACITY_SCALE_DEFAULT_CURRENT;
 
-	pr_info("%s : current_standard(%d)\n", __func__, current_standard);
+	pr_debug("%s : current_standard(%d)\n", __func__, current_standard);
 
 	if ((cable_val.intval != POWER_SUPPLY_TYPE_BATTERY) &&
 #if defined(CONFIG_BATTERY_SWELLING)
@@ -1216,7 +1216,7 @@ static void max77854_fg_get_scaled_capacity(
 		topoff = fuelgauge->pdata->charging_current[POWER_SUPPLY_TYPE_MAINS].full_check_current_1st;
 		capacity_threshold = topoff + CAPACITY_MAX_CONTROL_THRESHOLD;
 
-		pr_info("%s : curr(%d) topoff(%d) capacity_max(%d)\n", __func__, curr, topoff, max_temp);
+		pr_debug("%s : curr(%d) topoff(%d) capacity_max(%d)\n", __func__, curr, topoff, max_temp);
 
 		if ((curr < capacity_threshold) && (curr > topoff)) {
 			if (!cnt) {
@@ -1271,7 +1271,7 @@ static void max77854_fg_get_scaled_capacity(
 	}
 #endif
 
-	pr_info("%s : CABLE TYPE(%d) INPUT CURRENT(%d) CHARGING MODE(%s)" \
+	pr_debug("%s : CABLE TYPE(%d) INPUT CURRENT(%d) CHARGING MODE(%s)" \
 		"capacity_max (%d) scaled capacity(%d.%d)\n",
 		__func__, cable_val.intval, chg_val.intval, chg_val2.strval,
 		fuelgauge->capacity_max, val->intval/10, val->intval%10);

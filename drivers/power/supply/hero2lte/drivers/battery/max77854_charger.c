@@ -141,7 +141,7 @@ static int max77854_get_vbus_state(struct max77854_charger_data *charger)
 			__func__);
 		break;
 	case 0x03:
-		pr_info("%s: VBUS is valid. CHGIN < CHGIN_OVLO", __func__);
+		pr_debug("%s: VBUS is valid. CHGIN < CHGIN_OVLO", __func__);
 		break;
 	default:
 		break;
@@ -250,7 +250,7 @@ static int max77854_get_charging_health(struct max77854_charger_data *charger)
 			MAX77854_CHG_REG_DETAILS_01, &reg_data);
 	reg_data = ((reg_data & MAX77854_BAT_DTLS) >> MAX77854_BAT_DTLS_SHIFT);
 
-	pr_info("%s: reg_data(0x%x)\n", __func__, reg_data);
+	pr_debug("%s: reg_data(0x%x)\n", __func__, reg_data);
 	switch (reg_data) {
 	case 0x00:
 		pr_info("%s: No battery and the charger is suspended\n",
@@ -306,7 +306,7 @@ static int max77854_get_charging_health(struct max77854_charger_data *charger)
 			max77854_set_charger_state(charger, ENABLE);
 		}
 
-		pr_info("%s: vbus_state : 0x%x, chg_dtls : 0x%x\n", __func__, vbus_state, chg_dtls);
+		pr_debug("%s: vbus_state : 0x%x, chg_dtls : 0x%x\n", __func__, vbus_state, chg_dtls);
 		/*  OVP is higher priority */
 		if (vbus_state == 0x02) { /*  CHGIN_OVLO */
 			pr_info("%s: vbus ovp\n", __func__);
@@ -496,7 +496,7 @@ static void max77854_set_buck(struct max77854_charger_data *charger,
 				0, CHG_CNFG_00_BUCK_MASK);
 	}
 	max77854_read_reg(charger->i2c, MAX77854_CHG_REG_CNFG_00, &reg_data);
-	pr_info("%s : CHG_CNFG_00(0x%02x)\n", __func__, reg_data);
+	pr_debug("%s : CHG_CNFG_00(0x%02x)\n", __func__, reg_data);
 }
 
 static void max77854_change_charge_path(struct max77854_charger_data *charger,
@@ -663,7 +663,7 @@ static void max77854_set_charger_state(struct max77854_charger_data *charger,
 	}
 	max77854_read_reg(charger->i2c, MAX77854_CHG_REG_CNFG_00, &cnfg_00);
 	max77854_read_reg(charger->i2c, MAX77854_CHG_REG_CNFG_12, &cnfg_12);
-	pr_info("%s : CHG_CNFG_00(0x%02x), CHG_CNFG_12(0x%02x)\n", __func__, cnfg_00, cnfg_12);
+	pr_debug("%s : CHG_CNFG_00(0x%02x), CHG_CNFG_12(0x%02x)\n", __func__, cnfg_00, cnfg_12);
 }
 
 static void max77854_check_slow_charging(struct max77854_charger_data *charger,
@@ -866,14 +866,13 @@ static int max77854_chg_get_property(struct power_supply *psy,
 		else if (charger->aicl_on)
 		{
 			val->intval = POWER_SUPPLY_CHARGE_TYPE_SLOW;
-			pr_info("%s: slow-charging mode\n", __func__);
+			pr_debug("%s: slow-charging mode\n", __func__);
 		}
 		else
 			val->intval = POWER_SUPPLY_CHARGE_TYPE_FAST;
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = max77854_get_charging_health(charger);
-		max77854_test_read(charger);
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		val->intval = charger->input_current;

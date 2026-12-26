@@ -1411,7 +1411,7 @@ static bool sec_bat_temperature(
 			battery->pdata->temp_low_threshold_normal;
 	}
 
-	dev_info(battery->dev,
+	dev_dbg(battery->dev,
 		"%s: HLT(%d) HLR(%d) HT(%d), HR(%d), LT(%d), LR(%d)\n",
 		__func__, battery->temp_highlimit_threshold,
 		battery->temp_highlimit_recovery,
@@ -1430,7 +1430,7 @@ static void sec_bat_swelling_check(struct sec_battery_info *battery, int tempera
 
 	psy_do_property(battery->pdata->charger_name, get,
 			POWER_SUPPLY_PROP_VOLTAGE_MAX, val);
-	pr_info("%s: status(%d), swell_mode(%d:%d:%d), cv(0x%02x), temp(%d)\n",
+	pr_debug("%s: status(%d), swell_mode(%d:%d:%d), cv(0x%02x), temp(%d)\n",
 		__func__, battery->status, battery->swelling_mode,
 		battery->charging_block, (battery->current_event & SEC_BAT_CURRENT_EVENT_LOW_TEMP),
 		val.intval, temperature);
@@ -2271,7 +2271,7 @@ static bool sec_bat_wc_heating_time_management(
 	unsigned long wc_heating_time;
 	struct timespec64 ts;
 
-	pr_info("%s: Heating time(%ld), wpc_temp_mode(%d)\n",
+	pr_debug("%s: Heating time(%ld), wpc_temp_mode(%d)\n",
 		__func__, battery->wc_heating_passed_time, battery->wpc_temp_mode);
 
 	if (battery->wc_heating_start_time == 0) {
@@ -2289,7 +2289,7 @@ static bool sec_bat_wc_heating_time_management(
 			wc_heating_time = 0xFFFFFFFF - battery->wc_heating_start_time
 				+ ts.tv_sec;
 		battery->wc_heating_passed_time = wc_heating_time;
-		pr_info("%s: Wireless Charging Heating Time : %ld secs\n", __func__,
+		pr_debug("%s: Wireless Charging Heating Time : %ld secs\n", __func__,
 			battery->wc_heating_passed_time);
 	} else {
 		battery->wc_heating_start_time = 0;
@@ -2732,7 +2732,7 @@ static bool sec_bat_fullcharged_check(
 				__func__, battery->capacity);
 	}
 
-	dev_info(battery->dev,
+	dev_dbg(battery->dev,
 		"%s: Charging Mode : %s\n", __func__,
 		battery->is_recharging ?
 		sec_bat_charging_mode_str[SEC_BATTERY_CHARGING_RECHARGING] :
@@ -2917,7 +2917,7 @@ static void sec_bat_get_battery_info(
 	}
 #endif
 
-	dev_info(battery->dev,
+	dev_dbg(battery->dev,
 		"%s:Vnow(%dmV),Inow(%dmA),Imax(%dmA),SOC(%d%%),Tbat(%d),Tchg(%d),Twpc(%d)"
 #if defined(CONFIG_SW_SELF_DISCHARGING)
 		",sw_self_dis(%d)"
@@ -3725,7 +3725,7 @@ static void sec_bat_monitor_work(
 		sec_bat_wc_cv_mode_check(battery);
 
 continue_monitor:
-	dev_info(battery->dev,
+	dev_dbg(battery->dev,
 		 "%s: Status(%s), mode(%s), Health(%s), Cable(%d), level(%d%%)"
 #if defined(CONFIG_AFC_CHARGER_MODE)
 		", HV(%s), sleep_mode(%d)"
@@ -5964,7 +5964,7 @@ static int sec_bat_get_property(struct power_supply *psy,
 			val->intval = POWER_SUPPLY_TYPE_WIRELESS;
 		else
 			val->intval = battery->cable_type;
-		pr_info("%s cable type = %d sleep_mode = %d\n", __func__, val->intval, sleep_mode);
+		pr_debug("%s cable type = %d sleep_mode = %d\n", __func__, val->intval, sleep_mode);
 		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = battery->pdata->technology;

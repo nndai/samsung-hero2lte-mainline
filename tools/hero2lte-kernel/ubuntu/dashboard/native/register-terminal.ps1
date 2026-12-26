@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 if ($HostKey -cnotmatch '^ssh-ed25519 [A-Za-z0-9+/=]+$') { throw 'Expected verified device host key' }
 $wt = (Get-Command wt.exe).Source
 $ssh = (Get-Command ssh.exe).Source
-$powershell = (Get-Process -Id $PID).Path
+$powershell = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+if (-not (Test-Path -LiteralPath $powershell -PathType Leaf)) { throw 'Windows PowerShell is missing' }
 $key = Join-Path $env:USERPROFILE '.ssh\id_rsa'
 if (-not (Test-Path -LiteralPath $key)) { throw 'Windows SSH identity is missing' }
 

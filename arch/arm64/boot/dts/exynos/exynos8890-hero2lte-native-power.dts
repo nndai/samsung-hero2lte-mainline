@@ -13,7 +13,7 @@
 
 &{/chosen} {
 	/* G935F rev9 S-Boot value consumed by Samsung get_switch_sel(). */
-	bootargs = "maxcpus=8 loglevel=7 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused hero2lte_mixed_cache cpufreq.default_governor=userspace pci=nomsi pstore.compress=none console=tty0 consoleblank=0 fbcon=font:TER16x32 systemd.mask=getty@tty1.service systemd.show_status=false pmic_info=35";
+	bootargs = "maxcpus=8 loglevel=0 panic=5 oops=panic clk_ignore_unused pd_ignore_unused regulator_ignore_unused hero2lte_mixed_cache cpufreq.default_governor=userspace pci=nomsi pstore.compress=none console=tty0 consoleblank=0 fbcon=font:TER16x32 systemd.mask=getty@tty1.service systemd.show_status=false pmic_info=35";
 };
 
 &soc {

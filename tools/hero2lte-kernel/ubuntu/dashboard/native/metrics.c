@@ -252,12 +252,11 @@ static void field(sd_journal *j,const char *key,char *buf,size_t cap){
 }
 static bool routine_charge_log(const char *msg)
 {
-    return !strncmp(msg, "MAX77854 : [", 12) ||
+    return !strncasecmp(msg, "max77", 5) ||
+           !strncmp(msg, "sec-battery ", 12) ||
+           !strncmp(msg, "sec_bat_", 8) ||
            !strncmp(msg, "[FG] ", 5) ||
-           strstr(msg, "sec_bat_monitor_work:") ||
-           strstr(msg, "sec_bat_get_battery_info:") ||
-           strstr(msg, "max77854_get_charging_health:") ||
-           strstr(msg, "max77854_get_vbus_state: VBUS is valid.");
+           !strncmp(msg, "muic_print_reg_", 15);
 }
 
 J *journal_entries(sd_journal *j,bool power){
@@ -268,6 +267,9 @@ J *journal_entries(sd_journal *j,bool power){
         if(!msg[0]||strcasestr(msg,"password")||strcasestr(msg,"token")||strcasestr(msg,"psk")||
            strcasestr(msg,"secret")||strcasestr(msg,"authorization")||strcasestr(msg,"private key")||
            strcasestr(msg,"base64")||strcasestr(msg,"session opened"))continue;
+        field(j,"PRIORITY",pri,sizeof pri);
+        int priority=pri[0]?atoi(pri):6;
+        if(priority>=6&&!strcmp(src,"kernel")&&routine_charge_log(msg))continue;
         if(sd_journal_get_realtime_usec(j,&us)<0)continue;
         if(power){
             if(strcmp(src,"kernel")||!(strstr(msg,"Vnow(")||strstr(msg,"AFC charger")||
@@ -276,9 +278,6 @@ J *journal_entries(sd_journal *j,bool power){
             gmtime_r(&t,&tm);snprintf(line,sizeof line,"%02d:%02d:%02d UTC  %s",tm.tm_hour,tm.tm_min,tm.tm_sec,msg);
             add(a,str(line));if(json_object_array_length(a)>=24)break;
         }else{
-            field(j,"PRIORITY",pri,sizeof pri);
-            int priority=pri[0]?atoi(pri):6;
-            if(priority>=6&&!strcmp(src,"kernel")&&routine_charge_log(msg))continue;
             J *row=arr();add(row,num(us/1000));add(row,str(src[0]?src:"system"));
             add(row,num(priority));add(row,str(msg));add(a,row);
             if(json_object_array_length(a)>=90)break;
