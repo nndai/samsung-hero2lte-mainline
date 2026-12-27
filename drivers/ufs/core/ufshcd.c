@@ -10675,17 +10675,16 @@ static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 		ufshcd_set_timestamp_attr(hba);
 	}
 
-	schedule_delayed_work(&hba->ufs_rtc_update_work,
-			      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
+	/* Match probe: protected hosts cannot write RTC or BKOPS on resume. */
+	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY)) {
+		schedule_delayed_work(&hba->ufs_rtc_update_work,
+				      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
 
-	if (ufshcd_keep_autobkops_enabled_except_suspend(hba))
-		ufshcd_enable_auto_bkops(hba);
-	else
-		/*
-		 * If BKOPs operations are urgently needed at this moment then
-		 * keep auto-bkops enabled or else disable it.
-		 */
-		ufshcd_bkops_ctrl(hba);
+		if (ufshcd_keep_autobkops_enabled_except_suspend(hba))
+			ufshcd_enable_auto_bkops(hba);
+		else
+			ufshcd_bkops_ctrl(hba);
+	}
 
 	if (hba->ee_usr_mask)
 		ufshcd_write_ee_control(hba);

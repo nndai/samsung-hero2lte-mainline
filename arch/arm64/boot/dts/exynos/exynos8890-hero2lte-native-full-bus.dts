@@ -8,6 +8,12 @@
 	samsung,hero2lte-full-bus-dvfs;
 	/* Use the ECT CPU limits even when only the MIF PLL is available. */
 	samsung,hero2lte-mif-pll-minlock;
+	samsung,hero2lte-wifi-powersave;
+	samsung,hero2lte-media-clock-gating;
+};
+
+&ufs {
+	samsung,hero2lte-ufs-idle;
 };
 
 &hsi2c_15 {

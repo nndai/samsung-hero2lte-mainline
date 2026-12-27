@@ -27,11 +27,22 @@ trong chế độ headless để tránh vô tình tắt máy. Dùng SSH hoặc c
 và khôi phục console. Dùng `sudo systemctl enable --now ss7e-oled-idle`
 để bật lại. Chạy ca `oled.headless` để kiểm trạng thái phần cứng.
 
-Wi-Fi dùng `wpa_supplicant` và `ss7e-wifi-recovery`. Ubuntu dùng
-`wifi-event-watch.py` qua drop-in `event-watch.conf`. Tiến trình chờ sự
-kiện lỗi từ kernel và vẫn kiểm PCIe mỗi giây để phục hồi dự phòng sau ba
-lần đọc lỗi liên tiếp. ASPM L1 bật và CLKREQ tắt. Bỏ drop-in, tải lại
-systemd và khởi động lại dịch vụ để dùng lại trình theo dõi shell.
+Wi-Fi dùng `wpa_supplicant` và `ss7e-wifi-recovery`. Ubuntu chạy
+`wifi-event-watch.py` qua drop-in `event-watch.conf`. Trình theo dõi nhận
+sự kiện lỗi PCIe từ kernel và kiểm tra dự phòng mỗi 10 giây trên DT có
+`samsung,hero2lte-wifi-powersave`. Khi đọc được toàn bit 1, nó kiểm tra
+lại cách nhau một giây và phục hồi sau ba lần lỗi liên tiếp. DT cũ giữ
+chu kỳ một giây. Đặt `SS7E_WIFI_FALLBACK_SEC` để đổi chu kỳ dự phòng.
+
+DT `exynos8890-hero2lte-native-full-bus` bật PM_FAST trên BCM4359 và
+cho phép PCIe L1 cùng CLKREQ#. UFS đặt bộ hẹn giờ Auto-Hibern8 ở 20 ms.
+Khi các LU nghỉ, Runtime PM mức 0 cho phép host suspend. HCI và UniPro
+giữ clock để phần cứng tự quản lý link. Vì thế `rpm_target_link_state`
+vẫn báo `ACTIVE`. Khi nghiệm thu cần kiểm tra `runtime_suspended_time`,
+bộ đếm reset host và lỗi đường truyền. Lệnh thoát Hibern8 thủ công ở
+mức 1 từng làm host reset trên UFS Toshiba của máy này.
+Kernel chỉ tắt thêm clock TOP khi đã xác nhận các miền media tắt.
+Các đường ACLK dùng cho INT DVFS được giữ nguyên.
 
 Gói `docker.io` từ Ubuntu cài Docker 29.1.3 với cgroup v2 và snapshotter `overlayfs`. Bộ test Ubuntu chấp nhận `overlayfs` và kiểm cả `/var/lib/docker` lẫn `/var/lib/containerd` nằm trên rootfs UFS. [Tài liệu image store của Docker](https://docs.docker.com/engine/storage/containerd/)
 

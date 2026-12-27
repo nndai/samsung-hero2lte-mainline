@@ -9,6 +9,8 @@
  * Jiun Yu <jiun.yu@samsung.com>, Seuni Park <seuni.park@samsung.com>
  */
 #include <linux/bitfield.h>
+#include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/io.h>
@@ -22,6 +24,8 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <video/mipi_display.h>
+
+#include <dt-bindings/clock/samsung,exynos8890-cmu.h>
 
 #include "disp-poweroff.h"
 #include "gpu-poweroff.h"
@@ -799,6 +803,67 @@ out:
 
 #ifndef MODULE
 static bool headless_media_off __initdata;
+
+/*
+ * TOP remains accessible after the local CMUs have lost power. Only
+ * release firmware gates for verified-off domains. A balanced CCF vote
+ * protects other consumers, but must not toggle an unclaimed PLL.
+ * Leave the MFC, MSCL, ISP and CAM1 ACLK paths alone. INT DVFS verifies
+ * their TOP mux enables even while their end devices are powered off.
+ */
+static int __init hero_media_clocks_off(void)
+{
+	static const struct {
+		unsigned int first, last;
+	} groups[] = {
+		{ CLK_GOUT_TOP_ACLK_DISP0_0_400, CLK_GOUT_TOP_ACLK_DISP1_1_400 },
+		{ CLK_GOUT_TOP_ACLK_CAM0_CSIS0_414, CLK_GOUT_TOP_ACLK_CAM0_TREX_528 },
+		{ CLK_GOUT_TOP_SCLK_DISP0_DECON0_ECLK0, CLK_GOUT_TOP_SCLK_DISP1_DECON1_ECLK1 },
+		{ CLK_GOUT_TOP_SCLK_CAM1_ISP_SPI0, CLK_GOUT_TOP_SCLK_CAM1_ISP_UART },
+		{ CLK_GOUT_TOP_SCLK_ISP_SENSOR0, CLK_GOUT_TOP_SCLK_ISP_SENSOR3 },
+	};
+	struct device_node *top __free(device_node) = NULL;
+	struct of_phandle_args args = { .args_count = 1 };
+	unsigned int i, id, gated = 0;
+
+	if (!headless_media_off ||
+	    !of_property_read_bool(of_root, "samsung,hero2lte-media-clock-gating"))
+		return 0;
+
+	top = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-cmu-top");
+	if (!top)
+		return -ENODEV;
+	args.np = top;
+	for (i = 0; i < ARRAY_SIZE(groups); i++) {
+		for (id = groups[i].first; id <= groups[i].last; id++) {
+			struct clk_hw *hw;
+			struct clk *clk;
+
+			args.args[0] = id;
+			clk = of_clk_get_from_provider(&args);
+			if (IS_ERR(clk))
+				continue;
+			hw = __clk_get_hw(clk);
+			if (!clk_hw_is_enabled(hw) || clk_hw_is_prepared(hw))
+				goto put;
+			while (hw && !clk_hw_is_prepared(hw)) {
+				if (str_has_prefix(clk_hw_get_name(hw), "fout_"))
+					goto put;
+				hw = clk_hw_get_parent(hw);
+			}
+			if (hw && !clk_prepare_enable(clk)) {
+				clk_disable_unprepare(clk);
+				if (!__clk_is_enabled(clk))
+					gated++;
+			}
+put:
+			clk_put(clk);
+		}
+	}
+	pr_info("hero_media: gated %u unused TOP clocks\n", gated);
+	return 0;
+}
+late_initcall_sync(hero_media_clocks_off);
 
 static int __init hero_ddi_rails_off(void)
 {

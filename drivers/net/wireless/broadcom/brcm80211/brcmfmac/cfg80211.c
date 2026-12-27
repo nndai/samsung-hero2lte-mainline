@@ -6879,13 +6879,19 @@ init_priv_mem_out:
 	return -ENOMEM;
 }
 
+static bool brcmf_default_power_save(void)
+{
+	/* Keep PM off on earlier hero2lte firmware/board profiles. */
+	return !of_machine_is_compatible("samsung,hero2lte") ||
+	       of_property_read_bool(of_root, "samsung,hero2lte-wifi-powersave");
+}
+
 static s32 wl_init_priv(struct brcmf_cfg80211_info *cfg)
 {
 	s32 err = 0;
 
 	cfg->scan_request = NULL;
-	/* The hero2lte BCM4359 link is more reliable with PM off. */
-	cfg->pwr_save = !of_machine_is_compatible("samsung,hero2lte");
+	cfg->pwr_save = brcmf_default_power_save();
 	cfg->dongle_up = false;		/* dongle is not up yet */
 	err = brcmf_init_priv_mem(cfg);
 	if (err)
@@ -7711,7 +7717,7 @@ static int brcmf_setup_wiphy(struct wiphy *wiphy, struct brcmf_if *ifp)
 			WIPHY_FLAG_HAVE_AP_SME |
 			WIPHY_FLAG_OFFCHAN_TX |
 			WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL;
-	if (of_machine_is_compatible("samsung,hero2lte"))
+	if (!brcmf_default_power_save())
 		wiphy->flags &= ~WIPHY_FLAG_PS_ON_BY_DEFAULT;
 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_TDLS))
 		wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;

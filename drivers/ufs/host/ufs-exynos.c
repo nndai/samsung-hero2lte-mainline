@@ -1116,6 +1116,11 @@ static int exynos_ufs_setup_clocks(struct ufs_hba *hba, bool on,
 	if (!ufs)
 		return 0;
 
+	/* The 8890 link stays under hardware control during runtime PM. */
+	if ((ufs->opts & EXYNOS_UFS_OPT_KEEP_LINK_CLOCKS) &&
+	    ufshcd_is_link_active(hba))
+		return 0;
+
 	if (on && status == PRE_CHANGE) {
 		if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
 			exynos_ufs_disable_auto_ctrl_hcc(ufs);
@@ -2268,6 +2273,7 @@ static const struct exynos_ufs_drv_data exynos_ufs_drvs = {
 
 static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 {
+	struct ufs_hba *hba = ufs->hba;
 	struct arm_smccc_res res;
 
 	arm_smccc_smc(EXYNOS8890_SMC_CMD_FMP, EXYNOS8890_FMP_SECURITY,
@@ -2285,6 +2291,30 @@ static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 		dev_warn(ufs->hba->dev, "SMU init SMC failed: %ld\n", res.a0);
 		if (IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY))
 			return -EIO;
+	}
+
+	if (of_machine_is_compatible("samsung,hero2lte") &&
+	    of_property_read_bool(hba->dev->of_node, "samsung,hero2lte-ufs-idle")) {
+		struct ufs_clk_info *clki;
+
+		/*
+		 * Match Samsung 4.4's 20 ms LINK_H8_DELAY using the host timer.
+		 * The core programs AHIT only on controllers advertising it.
+		 */
+		hba->ahit = FIELD_PREP(UFSHCI_AHIBERN8_TIMER_MASK, 20) |
+			    FIELD_PREP(UFSHCI_AHIBERN8_SCALE_MASK, 3);
+		/*
+		 * The protected root disk does not permit START STOP UNIT.
+		 * Explicit DME_HIBER_EXIT can fail on this board. Leave H8
+		 * to AHIT and retain the HCI and UniPro clocks while the
+		 * link is logically active, including during autosuspend.
+		 */
+		ufs->opts |= EXYNOS_UFS_OPT_KEEP_LINK_CLOCKS;
+		list_for_each_entry(clki, &hba->clk_list_head, list)
+			clki->keep_link_active = true;
+
+		hba->rpm_lvl = UFS_PM_LVL_0;
+		hba->caps |= UFSHCD_CAP_RPM_AUTOSUSPEND;
 	}
 
 	return 0;

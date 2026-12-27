@@ -53,9 +53,14 @@ def recover():
     print(f"PCIe Wi-Fi config after recovery: {ident.hex() or 'unavailable'}", flush=True)
 
 
+def probe_delay(interval, failures):
+    # Confirm an all-ones read promptly even with a long idle interval.
+    return 1 if failures else interval
+
+
 def main():
-    # Keep the deployed three-sample fallback interval during qualification.
-    interval = float(os.environ.get("SS7E_WIFI_FALLBACK_SEC", "1"))
+    idle = Path("/sys/firmware/devicetree/base/samsung,hero2lte-wifi-powersave")
+    interval = float(os.environ.get("SS7E_WIFI_FALLBACK_SEC", "10" if idle.exists() else "1"))
     if not 1 <= interval <= 60:
         raise ValueError("Fallback interval must be between 1 and 60 seconds")
     with socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 15) as events:
@@ -86,7 +91,7 @@ def main():
                 if not (DRIVER / HOST).is_symlink():
                     raise RuntimeError("PCIe Wi-Fi host is unbound")
                 failures = failures + 1 if config_id() == b"\xff" * 4 else 0
-                probe_at = now + interval
+                probe_at = now + probe_delay(interval, failures)
                 if failures >= 3 and reason is None:
                     reason = "config-fallback"
             if reason is None or now < ready_at:

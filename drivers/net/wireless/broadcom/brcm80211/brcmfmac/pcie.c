@@ -2264,6 +2264,16 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	if (ret)
 		goto fail;
 
+	/* GPJ1-0 carries CLKREQ#. Keep L0s and unadvertised L1SS disabled. */
+	if (devinfo->pdev->device == 0x4415 &&
+	    of_machine_is_compatible("samsung,hero2lte") &&
+	    of_property_read_bool(of_root, "samsung,hero2lte-wifi-powersave")) {
+		ret = pci_enable_link_state(devinfo->pdev, PCIE_LINK_STATE_L1 |
+					   PCIE_LINK_STATE_CLKPM);
+		if (ret)
+			pci_warn(devinfo->pdev, "Wi-Fi link power policy unavailable: %d\n", ret);
+	}
+
 	brcmf_pcie_bus_console_read(devinfo, false);
 
 	brcmf_pcie_fwcon_timer(devinfo, true);

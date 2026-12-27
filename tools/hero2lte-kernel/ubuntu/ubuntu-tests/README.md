@@ -78,3 +78,22 @@ Ba kênh RGB được bật lần lượt trong giới hạn hiện tại của 
 đọc lại độ sáng qua MAX77854 và trả cả ba kênh về mức ban đầu. Việc đọc
 thanh ghi xác nhận đường điều khiển điện tử. Quan sát màu sáng cần kiểm
 tra trực tiếp trên máy.
+
+## Kiểm tra tiết kiệm điện trên UFS
+
+Chạy từ thư mục này trên PC với SSH đã cấu hình cho S7 Edge, Wi-Fi
+đã kết nối và debugfs đã mount trên Ubuntu. Dùng DT full-bus có
+Power Save, UFS runtime PM và tắt clock media.
+
+```sh
+ssh ss7e 'sudo -n python3 -u -' < idle-power.py
+```
+
+Bài kiểm tra xác nhận Wi-Fi, PCIe, DVFS, UFS và clock media. Mặc định
+chạy tám vòng và kiểm tra bộ đếm lỗi sau từng lần thức. Thêm
+`--cycles 20` sau `python3 -u -` để thử lâu hơn.
+Mỗi vòng ghi 4 MiB vào cùng một tệp tạm trong
+`/var/tmp`, chờ host UFS nghỉ, đọc qua `O_DIRECT` rồi so SHA-256.
+Tệp tự đóng khi thoát. Dừng các tải I/O khác để UFS có thể nghỉ trong
+thời hạn 20 giây mỗi vòng. Thời gian đọc gồm cả lúc host thức dậy.
+Đo công suất pin riêng sau khi bài thử kết thúc.

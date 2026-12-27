@@ -27,6 +27,10 @@ class RecoveryEventTests(unittest.TestCase):
     def test_mailbox_fault_on_wifi_endpoint(self):
         self.assertEqual(self.signal(self.endpoint, b"mailbox"), "mailbox")
 
+    def test_confirm_failed_read_without_waiting_for_next_idle_probe(self):
+        self.assertEqual([watch.probe_delay(10, n) for n in (0, 1, 2, 0)], [10, 1, 1, 10])
+        self.assertEqual(watch.probe_delay(1, 0), 1)
+
     def test_wrong_sources_and_events(self):
         self.assertIsNone(self.signal(self.host, b"mailbox"))
         self.assertIsNone(self.signal(self.endpoint, b"link-down"))
