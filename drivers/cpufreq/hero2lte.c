@@ -455,7 +455,8 @@ static int hero_init(struct cpufreq_policy *policy)
 	policy->driver_data = c;
 	policy->freq_table = c->table;
 	policy->cpuinfo.transition_latency = 2000000;
-	policy->transition_delay_us = 20000;
+	/* Limit repeated CPU and MIF voltage requests during short bursts. */
+	policy->transition_delay_us = 26000;
 	cpumask_clear(policy->cpus);
 	for (cpu = id * 4; cpu < id * 4 + 4; cpu++)
 		cpumask_set_cpu(cpu, policy->cpus);
