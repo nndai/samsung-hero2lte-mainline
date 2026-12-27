@@ -125,7 +125,16 @@ def run_driver(buf, saved):
             ",\n".join("{" + ",".join(str(mhz[k]*1000) for k in sub) + "}" for sub in parents)
             + "};\n" + section(driver/"int.h", "#define INT_LOW", "static ssize_t bus0_hz_show")
             + section(driver/"int.h", "static int int_target", "static struct devfreq_dev_profile"))
-        data = ["#define INT_LEVELS 17", '#include "levels.h"',
+        cpu = section(KERNEL/"drivers/cpufreq/hero2lte.c",
+                      "static struct cpufreq_frequency_table points", "static const unsigned int count")
+        policies = []
+        for rows, count in zip(cpu.split("CPUFREQ_TABLE_END"), (12, 16)):
+            rates = re.findall(r"\.frequency = (\d+)", rows)
+            check(len(set(rates)) == len(rates) == count, "CPU frequency table")
+            policies.append(",".join(rates))
+        data = ["static const u32 a53_rates[] = {" + policies[0] + "};",
+                "static const u32 m1_rates[] = {" + policies[1] + "};",
+                "#define INT_LEVELS 17", '#include "levels.h"',
                 "static struct {int error; u32 version, thr, delta, mif[12], interconnect[17];} asv = {" +
                 ".mif={" + ",".join(map(str, volt)) + "},.interconnect={" +
                 ",".join(map(str, ivolt)) + "}};",
@@ -133,7 +142,7 @@ def run_driver(buf, saved):
                 "#define MEMBER" + (driver/"members.h").read_text().split("#define MEMBER", 1)[1],
                 section(driver/"ect.h", "static int check_mif", "static int __init"),
                 section(HERE/"hero_bus.c", "#define DEVFREQ_MIF_SWITCH_FREQ_HI", "static int int_levels_get"),
-                section(HERE/"hero_bus.c", "static int exynos8890_devfreq_mif_get_switch_freq", "static int minlock_get"),
+                section(HERE/"hero_bus.c", "static int exynos_mp_cpufreq_parse_minlock", "static int minlock_get"),
                 section(HERE/"hero_bus.c", "static int dfs_get_lv", "static int plan_get"),
                 section(HERE/"mif.h", "#define MIF_N", "static int replay_get"),
                 section(KERNEL/"include/linux/hero2lte-mif.h", "#define HERO2LTE_MIF_BOOT_PLL",

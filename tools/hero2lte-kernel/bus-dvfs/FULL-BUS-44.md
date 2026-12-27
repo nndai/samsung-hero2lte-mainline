@@ -1,6 +1,6 @@
 # DVFS INT và RAM trên SM-G935F rev 9
 
-Nhánh `hero2lte/full-int-mif-44` dựa trên `1e22975a5` của cây 7.3. Phần cứng mới cần thử trên thiết bị. Tất cả xác minh của đợt này diễn ra trên PC.
+Nhánh `hero2lte/full-int-mif-44` dựa trên `1e22975a5` của cây 7.3. Đợt đầu chỉ kiểm tra trên PC. Xem kết quả trên SM-G935F ở cuối tài liệu.
 
 ## Nguồn đối chiếu
 
@@ -463,8 +463,7 @@ Module 7.3 trước đó chỉ kiểm PLL đã tắt khi đi vào BUS3.
 Bản thử hiện tại phục hồi cả hai trình tự tại ranh giới BUS3.
 Có thể tìm marker `hero_mif: MIF PLL mux select=0 on all channels`
 khi đi xuống và `select=1` khi quay lại. Build module đạt.
-Còn cần xác nhận chuyển hai chiều, dữ liệu RAM và dải tự động
-trên máy thật.
+Bài thử RAM #16 bên dưới kiểm tra cả hai chiều và dải tự động.
 
 Bộ kiểm log yêu cầu selector của PLL và trạng thái one-hot cả bốn
 kênh tại từng mốc nếu module mới cung cấp dữ liệu. Khi xác nhận
@@ -473,3 +472,40 @@ auto-full --require-pll-mux` để từ chối luôn log thiếu toàn bộ trư
 mux. Test fixture kiểm cả chiều về PLL và trường hợp một kênh
 còn báo nguồn cũ. Log pstore giữ marker kiểm mux và mốc PHY
 cho trường hợp máy reset trước khi bài thử hoàn tất.
+
+## Kiểm tra BUS3 trên SM-G935F với Linux 7.3
+
+Bản #16 chạy từ RAM, tắt UFS và MMC. Profile `auto-full` với
+`--match-44-int` qua 18 bước thủ công và 36 bước tự động. Cả 26
+lần kiểm tra RAM đều đạt. Khi qua 845 → 676 MHz, cả bốn kênh có
+`mif_pll_mux=0 status=1/1/1/1`. Chiều về ghi nhận PLL khóa và
+`mif_pll_mux=1 status=2/2/2/2`. Tại 845 MHz đã kiểm tra 29 điểm INT
+trên 15 mức từ 200 tới 690 MHz. Đây là phép thử sau khi phục hồi
+trình tự mux, chưa tách riêng ảnh hưởng của từng thay đổi.
+
+Trên PC Ubuntu, để giữ quyền console thử nghiệm sau mỗi lần USB
+kết nối lại, đặt dòng sau vào `/etc/udev/rules.d/99-ss7e-mif.rules`.
+Đổi `dai` thành tài khoản chạy bài thử rồi chạy `sudo udevadm control
+--reload-rules`. Quy tắc chỉ áp dụng cho serial của initramfs MIF.
+
+```udev
+SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ATTRS{serial}=="SS7E-RAM-MIF", OWNER="dai", MODE="0660"
+```
+
+Bản #17 dùng UFS chỉ đọc và `--profile auto-full --require-ufs
+--require-pll-mux` khi xác minh. Kết quả đạt 54 lần chuyển, 26
+lượt kiểm RAM, 28 điểm INT trên 14 mức (tối thiểu 255 MHz). Sáu
+mẫu gốc 4 MiB ở đầu, giữa và cuối sda14, sda18 khớp cả 150 lần
+đọc trực tiếp sau đó. Các phép thử này không xác nhận toàn bộ UFS
+hay điện áp analog. Cả #16 và #17 vẫn ghi nhận `unconfirmed=3`
+và `no_echo=1` ở Vth.
+
+Trên Ubuntu #15 với ext4 ở sda19, kiểm tra lần lượt 12 × 16 tổ
+hợp CPU, so với MINLOCK trong ECT rồi trả giới hạn CPU ban đầu.
+Cả 192 tổ hợp đều khớp. Mức 1716 là bước trung gian, không phải
+đích của các yêu cầu từ hai cụm CPU đang hoạt động đủ tám lõi.
+`test-native-bus.py --profile full` ghi nhận 10 lần đổi nguồn
+trong các mẫu và 181 lượt I/O đạt kiểm tra dữ liệu tệp tạm.
+Với schedutil, tải kết hợp đưa MIF lên 1794 MHz. Sau tải đã thấy
+A53/M1 ở 442/728, MIF 421 và INT 255 MHz. Không bật tùy chọn
+`ss7e-mif-reboot421`. Khi dừng dịch vụ, RAM trở về 1794 MHz.

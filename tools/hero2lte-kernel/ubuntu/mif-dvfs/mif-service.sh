@@ -31,12 +31,24 @@ fi
 case "${1:-}" in
 	start)
 		root=$(findmnt -rn -o SOURCE,FSTYPE /)
-		if [ "$root" = '/dev/sda18[/ss7e-ubuntu2404] ext4' ]; then
+		case "$root" in
+			'/dev/sda18[/ss7e-ubuntu2404] ext4')
+				rootdev=sda18
+				partlabel=USERDATA
+				;;
+			'/dev/sda19[/ss7e-ubuntu2404] ext4')
+				rootdev=sda19
+				partlabel=UBUNTU
+				;;
+			*)
+				rootdev=
+				test "$(cat /etc/ss7e-lvm-root)" = ss7e-ufs-ubuntu-v1
+				;;
+		esac
+		if [ -n "$rootdev" ]; then
 			test "$(cat /etc/ss7e-root-id)" = ss7e-ubuntu2404-v1
-			test "$(blkid -s PARTLABEL -o value /dev/sda18)" = USERDATA
-			test "$(cat /sys/fs/ext4/sda18/errors_count)" = 0
-		else
-			test "$(cat /etc/ss7e-lvm-root)" = ss7e-ufs-ubuntu-v1
+			test "$(blkid -s PARTLABEL -o value "/dev/$rootdev")" = "$partlabel"
+			test "$(cat "/sys/fs/ext4/$rootdev/errors_count")" = 0
 		fi
 		test ! -d "$params"
 		sha256sum -c SHA256SUMS

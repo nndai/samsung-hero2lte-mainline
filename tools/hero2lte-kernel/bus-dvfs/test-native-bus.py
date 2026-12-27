@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise the running Ubuntu MIF governor without forcing clocks or power rails."""
 from pathlib import Path
+import argparse
 import hashlib
 import json
 import re
@@ -33,7 +34,7 @@ def fields(line):
     return {k: int(v) for k, v in (item.split('=') for item in line.split())}
 
 
-def sample():
+def sample(full):
     # A CPU transition can land between two sysfs reads. Only compare
     # snapshots bracketed by the same hardware switch counter.
     for _ in range(10):
@@ -49,6 +50,8 @@ def sample():
     rate = state['khz']
     check(not state['error'] and not before['error'] and state['active'] and not state['hold'], state)
     check(rate == before['khz'] and rate in LOW | HIGH, before)
+    target = max(state['floor'], 421000 if full else 845000)
+    check(rate == state['target'] == target, state)
     expected = {1794000: 400000, 1716000: 336000, 1539000: 336000}.get(rate, 255000)
     check(floor == expected and floor <= actual // 1000, (floor, actual))
     pll = int(rate in HIGH)
@@ -63,7 +66,7 @@ def sample():
     return dict(mif=rate, switches=before['switches'], int_hz=actual, floor=floor, pll=pll)
 
 
-def run(directory):
+def run(directory, full):
     helper = Path(__file__).with_name('native-ufs-integrity.py')
     workers = []
     counts = {}
@@ -80,7 +83,7 @@ def run(directory):
                         workers.append(subprocess.Popen(['yes'], stdout=subprocess.DEVNULL))
                 elif not int(elapsed // 10) % 2:
                     stop(workers)
-                row = sample()
+                row = sample(full)
                 counts[row['mif']] = counts.get(row['mif'], 0) + 1
                 if last is not None and last != row['pll']:
                     changes += 1
@@ -104,7 +107,11 @@ def run(directory):
     check(digest == lines[-1].split('sha256=')[-1], 'UFS digest changed')
     print(lines[-1])
     print(json.dumps(dict(samples=counts, observed_handovers=changes)))
-    check(changes >= 2 and 421000 in counts, 'Insufficient coverage of both memory sources')
+    if full:
+        check(changes >= 2 and 421000 in counts, 'Insufficient coverage of both memory sources')
+    else:
+        check(not changes and 845000 in counts and max(counts) > 845000,
+              'Expected MIF PLL load and idle rates')
 
 
 def stop(workers):
@@ -115,10 +122,36 @@ def stop(workers):
     workers.clear()
 
 
+def check_root():
+    root = subprocess.check_output(['findmnt', '-rn', '-o', 'SOURCE,FSTYPE', '/'],
+                                   text=True).strip()
+    native = {'/dev/sda19[/ss7e-ubuntu2404] ext4': ('sda19', 'UBUNTU'),
+              '/dev/sda18[/ss7e-ubuntu2404] ext4': ('sda18', 'USERDATA')}
+    if root in native:
+        disk, label = native[root]
+        check(read(Path('/etc/ss7e-root-id')) == 'ss7e-ubuntu2404-v1', root)
+        actual = subprocess.check_output(['blkid', '-s', 'PARTLABEL', '-o', 'value',
+                                          '/dev/' + disk], text=True).strip()
+        check(label == actual, actual)
+        check(read(Path('/sys/fs/ext4') / disk / 'errors_count') == '0', disk)
+    else:
+        check(read(Path('/etc/ss7e-lvm-root')) == 'ss7e-ufs-ubuntu-v1', 'Not Ubuntu UFS')
+    stats = read(Path('/sys/kernel/debug/ufshcd/155a0000.ufs/stats')).splitlines()
+    check(stats and 'Host Resets: 0' in stats and all(
+        int(line.rsplit(':', 1)[1]) == 0 for line in stats), stats)
+
+
 def main():
-    check(read(Path('/etc/ss7e-lvm-root')) == 'ss7e-ufs-ubuntu-v1', 'Not Ubuntu UFS')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('full', 'pll'), default='full',
+                        help='Expected active MIF range. Does not reconfigure the module.')
+    full = parser.parse_args().profile == 'full'
+    check_root()
     check((DT / 'samsung,hero2lte-full-bus-dvfs').exists(), 'Missing full DT')
-    check(read(PARAM / 'mif_bus3_trial') == 'Y', 'BUS3 disabled')
+    check(read(PARAM / 'mif_bus3_trial') == ('Y' if full else 'N'), 'Wrong BUS3 mode')
+    check(read(PARAM / 'mif_pll_trial') == 'Y', 'MIF PLL disabled')
+    if not full:
+        check((DT / 'samsung,hero2lte-mif-pll-minlock').exists(), 'Missing ECT PLL limits')
     check(read(Path('/sys/devices/system/cpu/online')) == '0-7', 'Need eight CPUs')
     check(int(read(Path('/sys/class/power_supply/battery/capacity'))) >= 20, 'Charge first')
     boot = read(BOOT)
@@ -127,15 +160,17 @@ def main():
         directory = Path(d)
         check(directory.stat().st_dev == Path('/').stat().st_dev, 'Scratch must be on root UFS')
         check(shutil.disk_usage(d).free > 512 * 1024**2, 'Insufficient free space')
-        run(directory)
+        run(directory, full)
+    check_root()
     check(read(BOOT) == boot, 'Restarted')
     check(read(Path('/sys/class/net/wlp1s0/carrier')) == '1', 'Wi-Fi disconnected')
     journal = subprocess.check_output(['dmesg'], text=True, errors='replace')
     rails = [name for name in RAILS if re.search(fr'headless {name} .* off$', journal, re.M)]
     print('rails verified off:', ' '.join(rails))
-    check(len(rails) == len(RAILS), 'Missing readback for headless rails')
+    if (DT / 'samsung,hero2lte-unused-rails-off').exists():
+        check(len(rails) == len(RAILS), 'Missing readback for headless rails')
     errors = re.findall(r'^.*(?:I/O error|EXT4-fs error|ufs.*(?:abort|fatal)|soft lockup|hard LOCKUP|'
-                        r'Oops:|Kernel panic|hero_mif:.*(?:failed|refused)|could not disable LDO).*$',
+                        r'\bOops:|Kernel panic|hero_mif:.*(?:failed|refused)|could not disable LDO).*$',
                         journal, re.M | re.I)
     check(not errors, errors[-5:])
     print('MIF_UBUNTU_UFS_PASS')

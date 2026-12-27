@@ -9,8 +9,15 @@ service and module have already been staged on Ubuntu.
 Install `hero_bus.ko` and `mif-service.sh` in `/usr/local/lib/ss7e/mif-dvfs`
 and create `SHA256SUMS` for both files there. Install the unit in
 `/etc/systemd/system` and enable it. The service checks the DT and
-Ubuntu root before enabling MIF and holds INT at 528 MHz, matching
-the writable UFS qualification.
+Ubuntu root before enabling MIF. It accepts the native ext4 Ubuntu
+subdirectory on sda19 (dual boot, UBUNTU) or sda18 (USERDATA) after
+checking the root ID, partition label and ext4 error counter. The original
+LVM installation remains supported.
+
+On full-bus DTs the service starts at INT OPP 690 and releases its request
+to 200 MHz. The UFS floor keeps INT at or above 255 MHz. The seven PLL
+rates remain the default. The lower three rates require the BUS3 path and
+separate hardware qualification. See [the hardware notes](../../bus-dvfs/FULL-BUS-44.md).
 
 Set `/etc/ss7e-mif-fixed` as an empty file and stop
 `ss7e-mif-dvfs.service` to return to fixed 1794 MHz. This stop and module

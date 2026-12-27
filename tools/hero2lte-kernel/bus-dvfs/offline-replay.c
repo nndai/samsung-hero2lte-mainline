@@ -92,6 +92,39 @@ static void check_pll_votes(void)
 	puts("PASS PLL MINLOCK, legacy caps, 845 floor, boot/error holds and BUS3");
 }
 
+/* Check actual cpufreq policies against both deployment profiles. */
+static void check_cpu_pairs(void)
+{
+	unsigned int i, j, pairs = 0;
+
+	mif_pll_trial = true;
+	mif_pll_minlock = true;
+	for (i = 0; i < ARRAY_SIZE(a53_rates); i++) {
+		for (j = 0; j < ARRAY_SIZE(m1_rates); j++) {
+			u32 a, b, floor;
+
+			votes.rate[0] = a53_rates[i];
+			votes.rate[1] = m1_rates[j];
+			assert(!exynos_mp_cpufreq_parse_minlock(little, votes.rate[0], &a));
+			assert(!exynos_mp_cpufreq_parse_minlock(big, votes.rate[1], &b));
+			assert(a || !i);
+			assert(b || !j);
+			floor = a > b ? a : b;
+			if (floor < 421000)
+				floor = 421000;
+			votes.level = dfs_get_lv(floor);
+			assert(votes.level < MIF_OPPS && mif_levels[votes.level] == floor);
+			auto_full = mif_bus3_trial = true;
+			assert(mif_levels[mif_demand_now().target] == floor);
+			auto_full = mif_bus3_trial = false;
+			assert(mif_levels[mif_demand_now().target] ==
+			       (floor < 845000 ? 845000 : floor));
+			pairs++;
+		}
+	}
+	printf("PASS %u CPU pairs x PLL and BUS3 profiles\n", pairs);
+}
+
 int main(void)
 {
 	char output[4096];
@@ -159,6 +192,7 @@ int main(void)
 	assert(!hero2lte_mif_limit(572000000, 0, true));
 	assert(!hero2lte_mif_limit(416000000, 1, true));
 	check_pll_votes();
+	check_cpu_pairs();
 	check_int();
 	free(blob);
 	return 0;
