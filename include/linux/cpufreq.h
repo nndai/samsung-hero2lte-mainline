@@ -173,6 +173,8 @@ struct cpufreq_policy {
 
 	/* Optional minimum interval before a schedutil downshift. */
 	unsigned int		down_transition_delay_us;
+	/* Extra schedutil headroom during concurrent load on a slow PLL. */
+	bool			shared_ramp;
 };
 
 DEFINE_GUARD(cpufreq_policy_write, struct cpufreq_policy *,

@@ -15,16 +15,24 @@
 
 enum traffic_source { UFS_TRAFFIC, WIFI_TRAFFIC, TRAFFIC_COUNT };
 
+/* Only use OPPs independent of BUS3. Higher tiers expire separately
+ * so a stream of small packets cannot keep a previous peak pinned.
+ */
+enum traffic_tier { TRAFFIC_LOW, TRAFFIC_MID, TRAFFIC_HIGH, TRAFFIC_TIERS };
+static const u32 traffic_khz[] = { 336000, 400000, 690000 };
 static struct traffic_window {
 	unsigned long start;
-	u32 bytes, threshold;
+	u32 bytes, threshold[TRAFFIC_TIERS];
+	unsigned int next;
 } traffic_windows[TRAFFIC_COUNT];
 static struct device_node *traffic_ufs;
 static struct dev_pm_qos_request traffic_qos;
 static DEFINE_SPINLOCK(traffic_lock);
-static unsigned long traffic_until;
+static unsigned long traffic_until[TRAFFIC_TIERS];
 static bool traffic_registered;
-static bool traffic_voted;
+static u32 traffic_voted;
+module_param_named(traffic_khz, traffic_voted, uint, 0444);
+MODULE_PARM_DESC(traffic_khz, "Active INT traffic vote before ECT and boot floors");
 
 static void traffic_update(struct work_struct *work);
 static DECLARE_DELAYED_WORK(traffic_work, traffic_update);
@@ -32,47 +40,57 @@ static DECLARE_DELAYED_WORK(traffic_work, traffic_update);
 static void traffic_update(struct work_struct *work)
 {
 	unsigned long flags, now;
-	bool busy;
-	int ret;
+	u32 khz = 0;
+	int ret, i;
 
 	spin_lock_irqsave(&traffic_lock, flags);
 	now = jiffies;
-	busy = traffic_until && time_before(now, traffic_until);
-	if (busy)
-		mod_delayed_work(system_freezable_wq, &traffic_work, traffic_until - now);
-	else
-		traffic_until = 0;
+	for (i = TRAFFIC_HIGH; i >= 0; i--) {
+		if (traffic_until[i] && time_before(now, traffic_until[i])) {
+			khz = full_int ? traffic_khz[i] : profile.initial_freq / HZ_PER_KHZ;
+			mod_delayed_work(system_freezable_wq, &traffic_work,
+					 traffic_until[i] - now);
+			break;
+		}
+		traffic_until[i] = 0;
+	}
 	spin_unlock_irqrestore(&traffic_lock, flags);
-	if (traffic_voted == busy)
+	if (traffic_voted == khz)
 		return;
-	ret = dev_pm_qos_update_request(&traffic_qos, busy ? profile.initial_freq / HZ_PER_KHZ : 0);
+	ret = dev_pm_qos_update_request(&traffic_qos, khz);
 	if (ret < 0)
 		dev_warn_ratelimited(bus_dev, "INT traffic QoS failed: %d\n", ret);
 	else
-		traffic_voted = busy;
+		WRITE_ONCE(traffic_voted, khz);
 }
 
 static void traffic_account(enum traffic_source source, unsigned int bytes)
 {
 	struct traffic_window *window = &traffic_windows[source];
-	unsigned long flags, now = jiffies;
+	unsigned long flags, now;
+	bool wake = false;
 
 	spin_lock_irqsave(&traffic_lock, flags);
+	now = jiffies;
 	if (!window->start ||
 	    time_after_eq(now, window->start + msecs_to_jiffies(TRAFFIC_WINDOW_MS))) {
 		window->start = now;
 		window->bytes = 0;
+		window->next = 0;
 	}
-	if (window->bytes >= window->threshold)
+	if (window->next == TRAFFIC_TIERS)
 		goto out;
-	window->bytes += min(bytes, window->threshold - window->bytes);
-	if (window->bytes >= window->threshold) {
-		bool wake = !traffic_until || time_after_eq(now, traffic_until);
+	window->bytes += min(bytes, window->threshold[TRAFFIC_HIGH] - window->bytes);
+	while (window->next < TRAFFIC_TIERS &&
+	       window->bytes >= window->threshold[window->next]) {
+		unsigned long *until = &traffic_until[window->next++];
 
-		traffic_until = now + msecs_to_jiffies(TRAFFIC_HOLD_MS);
-		if (wake)
-			mod_delayed_work(system_freezable_wq, &traffic_work, 0);
+		if (!*until || time_after_eq(now, *until))
+			wake = true;
+		*until = now + msecs_to_jiffies(TRAFFIC_HOLD_MS);
 	}
+	if (wake)
+		mod_delayed_work(system_freezable_wq, &traffic_work, 0);
 out:
 	spin_unlock_irqrestore(&traffic_lock, flags);
 }
@@ -107,7 +125,8 @@ static void traffic_tx(void *data, struct sk_buff *skb, int rc,
 
 static int hero_int_traffic_start(void)
 {
-	u32 mbps[TRAFFIC_COUNT];
+	u32 mbps[TRAFFIC_COUNT], tiers[TRAFFIC_COUNT * 2];
+	bool staged = full_int && of_property_present(of_root, "samsung,hero2lte-int-tiers-mbps");
 	int ret, i;
 
 	if (!of_property_present(of_root, "samsung,hero2lte-int-traffic-mbps"))
@@ -116,10 +135,22 @@ static int hero_int_traffic_start(void)
 					 mbps, ARRAY_SIZE(mbps));
 	if (ret)
 		return ret;
+	if (staged) {
+		ret = of_property_read_u32_array(of_root, "samsung,hero2lte-int-tiers-mbps",
+						 tiers, ARRAY_SIZE(tiers));
+		if (ret)
+			return ret;
+	}
 	for (i = 0; i < TRAFFIC_COUNT; i++) {
-		if (!mbps[i] || mbps[i] > 10000)
+		u32 *limit = traffic_windows[i].threshold;
+		u32 mid = staged ? tiers[i * 2] : mbps[i];
+		u32 high = staged ? tiers[i * 2 + 1] : mbps[i];
+
+		if (!mbps[i] || mbps[i] > mid || mid > high || high > 10000)
 			return -ERANGE;
-		traffic_windows[i].threshold = mbps[i] * (125 * TRAFFIC_WINDOW_MS);
+		limit[TRAFFIC_LOW] = mbps[i] * (125 * TRAFFIC_WINDOW_MS);
+		limit[TRAFFIC_MID] = mid * (125 * TRAFFIC_WINDOW_MS);
+		limit[TRAFFIC_HIGH] = high * (125 * TRAFFIC_WINDOW_MS);
 	}
 	traffic_ufs = of_find_compatible_node(NULL, NULL, "samsung,exynos8890-ufs");
 	if (!traffic_ufs)

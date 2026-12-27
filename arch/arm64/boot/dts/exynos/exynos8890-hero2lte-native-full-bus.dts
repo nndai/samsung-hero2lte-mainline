@@ -6,6 +6,8 @@
 
 	/* Samsung INT domain IDs, ECT CPU limits and 14170 BUS3 sequence. */
 	samsung,hero2lte-full-bus-dvfs;
+	/* Above the 128/40 Mbit/s entry votes: UFS mid/high, Wi-Fi mid/high. */
+	samsung,hero2lte-int-tiers-mbps = <384 1024 80 150>;
 	/* Use the ECT CPU limits even when only the MIF PLL is available. */
 	samsung,hero2lte-mif-pll-minlock;
 	samsung,hero2lte-wifi-powersave;
@@ -19,6 +21,7 @@
 &hsi2c_15 {
 	/* S2MPS16. Stay in Fast mode without Samsung's HS/APM batcher. */
 	clock-frequency = <400000>;
+	samsung,hero2lte-pmic-fifo;
 };
 
 /* Soften sustained M1 load before the existing 76 C / 1872 MHz trip. */
@@ -35,4 +38,32 @@
 		trip = <&mngs_72>;
 		cooling-device = <&m1_cpu0 2 2>;
 	};
+};
+
+/*
+ * Relative work per MHz. The median single-thread speed ratio across
+ * integer, branch, floating point, array and SHA workloads was 1.65.
+ * Linux multiplies these weights by the maximum policy frequencies.
+ */
+&cpu0 { capacity-dmips-mhz = <1000>; };
+&cpu1 { capacity-dmips-mhz = <1000>; };
+&cpu2 { capacity-dmips-mhz = <1000>; };
+&cpu3 { capacity-dmips-mhz = <1000>; };
+
+&m1_cpu0 { capacity-dmips-mhz = <1143>; };
+&m1_cpu1 { capacity-dmips-mhz = <1143>; };
+&m1_cpu2 { capacity-dmips-mhz = <1143>; };
+&m1_cpu3 { capacity-dmips-mhz = <1143>; };
+
+/* Leave the PMIC on CPU0. Target separate little cores for bulk I/O. */
+&ufs {
+	samsung,hero2lte-irq-cpu = <&cpu1>;
+};
+
+&{/pcie@157a0000} {
+	samsung,hero2lte-irq-cpu = <&cpu2>;
+};
+
+&usbdrd30_dwc3 {
+	samsung,hero2lte-irq-cpu = <&cpu3>;
 };

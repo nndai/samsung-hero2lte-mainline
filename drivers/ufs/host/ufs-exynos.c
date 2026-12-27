@@ -18,6 +18,7 @@
 #include <linux/of_address.h>
 #include <linux/mfd/syscon.h>
 #include <linux/phy/phy.h>
+#include <linux/hero2lte-irq.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 
@@ -2143,6 +2144,11 @@ static int exynos_ufs_probe(struct platform_device *pdev)
 	err = ufshcd_pltfrm_init(pdev, vops);
 	if (err)
 		dev_err(dev, "ufshcd_pltfrm_init() failed %d\n", err);
+	else {
+		struct ufs_hba *hba = platform_get_drvdata(pdev);
+
+		hero2lte_place_irq(dev, hba->irq);
+	}
 
 	return err;
 }

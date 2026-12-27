@@ -4,6 +4,7 @@
  */
 #include <linux/clk.h>
 #include <linux/cpufreq.h>
+#include <linux/energy_model.h>
 #include <linux/iopoll.h>
 #include <linux/mfd/samsung/s2mps16.h>
 #include <linux/regmap.h>
@@ -152,7 +153,11 @@ static int set_uv(struct hero_cluster *c, unsigned int old_uv, unsigned int uv)
 		return ret;
 	/* Largest difference is 412.5 mV, ramp is 12000 uV/us. */
 	usleep_range(50, 100);
-	if (supply_uv(c) != uv || regulator_get_voltage(c->supply) != uv)
+	/* check_boot() validates the conversion against the regulator.
+	 * Keep the uncached selector readback after every change. A second
+	 * query for the same selector adds a full PMIC transaction.
+	 */
+	if (supply_uv(c) != uv)
 		return -EIO;
 	if (c->sysreg && (!mngs_tracking_ok(c, uv) ||
 			 (uv > old_uv && mngs_set_ema(c, uv))))
@@ -458,6 +463,7 @@ static int hero_init(struct cpufreq_policy *policy)
 	/* Respond to bursts sooner, but coalesce CPU and MIF downshifts. */
 	policy->transition_delay_us = active->full_bus ? 12000 : 26000;
 	policy->down_transition_delay_us = active->full_bus ? 26000 : 0;
+	policy->shared_ramp = active->full_bus && id == 1;
 	cpumask_clear(policy->cpus);
 	for (cpu = id * 4; cpu < id * 4 + 4; cpu++)
 		cpumask_set_cpu(cpu, policy->cpus);
@@ -475,7 +481,51 @@ static int hero_verify(struct cpufreq_policy_data *policy)
 	return cpufreq_generic_frequency_table_verify(policy);
 }
 
+/*
+ * Samsung 4.4 exynos-mp-cpufreq.c get_power_value(), per core at full
+ * load. Keep the calibrated microvolts until the final division. This
+ * estimates dynamic power only, with no contribution from MIF or INT.
+ */
+static int hero_active_power(struct device *dev, unsigned long *power,
+			     unsigned long *freq)
+{
+	unsigned int id = dev->id / 4;
+	unsigned int i;
+
+	if (id >= ARRAY_SIZE(points))
+		return -EINVAL;
+	for (i = 0; i < count[id]; i++) {
+		const struct cpufreq_frequency_table *opp = &points[id][i];
+		u64 uv = opp->driver_data;
+
+		if (opp->frequency < *freq)
+			continue;
+		*freq = opp->frequency;
+		*power = div64_u64(uv * uv * (id ? 68 : 10) * (*freq / 1000),
+				   100000000000ULL);
+		return 0;
+	}
+	return -ERANGE;
+}
+
+static void hero_register_em(struct cpufreq_policy *policy)
+{
+	struct hero_cluster *c = policy->driver_data;
+	struct em_data_callback cb = EM_DATA_CB(hero_active_power);
+	int ret;
+
+	if (!active->full_bus || c->first || c->nr_points != count[c->id] ||
+	    !IS_ENABLED(CONFIG_ENERGY_MODEL))
+		return;
+
+	ret = em_dev_register_perf_domain(get_cpu_device(policy->cpu), c->nr_points,
+					  &cb, policy->related_cpus, true);
+	if (ret && ret != -EEXIST)
+		pr_warn("hero8890: CPU%u Energy Model unavailable: %d\n", policy->cpu, ret);
+}
+
 static struct cpufreq_driver hero_freq = {
+	.register_em = hero_register_em,
 	.name = "hero8890",
 	.flags = CPUFREQ_IS_COOLING_DEV,
 	.init = hero_init,

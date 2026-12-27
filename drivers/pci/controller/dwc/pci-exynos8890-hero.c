@@ -18,6 +18,7 @@
 #include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/pci.h>
+#include <linux/hero2lte-irq.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/workqueue.h>
@@ -247,8 +248,10 @@ static int exynos8890_init(struct dw_pcie_rp *port)
 		return irq;
 	ret = devm_request_irq(pci->dev, irq, exynos8890_irq, IRQF_SHARED,
 			       dev_name(pci->dev), host);
-	if (!ret)
+	if (!ret) {
+		hero2lte_place_irq(pci->dev, irq);
 		writel(ELBI_INTX, host->elbi + ELBI_IRQ_ENABLE);
+	}
 	return ret;
 }
 

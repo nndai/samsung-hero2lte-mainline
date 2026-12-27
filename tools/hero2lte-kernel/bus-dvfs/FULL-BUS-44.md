@@ -509,3 +509,123 @@ trong các mẫu và 181 lượt I/O đạt kiểm tra dữ liệu tệp tạm.
 Với schedutil, tải kết hợp đưa MIF lên 1794 MHz. Sau tải đã thấy
 A53/M1 ở 442/728, MIF 421 và INT 255 MHz. Không bật tùy chọn
 `ss7e-mif-reboot421`. Khi dừng dịch vụ, RAM trở về 1794 MHz.
+
+## Phối hợp xung trên Ubuntu với cấu hình full-bus
+
+### Phân phối tác vụ
+
+Các trọng số DT là ước lượng tương đối trên chiếc SM-G935F thử nghiệm.
+Mỗi bài đơn luồng chạy ba lần ở xung tối đa của từng cụm. Tỷ số tốc độ
+M1/A53 theo trung vị của từng bài là 1,65 cho chuỗi phép tính số nguyên
+độc lập, 1,12 cho nhánh phụ thuộc dữ liệu, 3,75 cho số thực, 4,24 cho
+vòng lặp xử lý mảng và 1,44 cho SHA256. Lấy trung vị năm tỷ số chia cho
+2288/1586 được khoảng 1,143 lần trên mỗi MHz. Linux chuẩn hóa trọng số
+thành 621 cho A53 và 1024 cho M1 khi CPUFreq đăng ký đủ hai cụm.
+
+Driver đăng ký 12 mức năng lượng A53 và 16 mức M1. Công suất động mỗi
+nhân được ước tính theo hàm `get_power_value()` trong
+`exynos-mp-cpufreq.c` của Samsung 4.4, hệ số tương ứng 10 và 68.
+Nhân hệ số với xung MHz và bình phương điện áp µV rồi chia cho 10¹¹
+để lấy µW. Mô hình chưa tính dòng rò, DRAM và liên kết bus. EAS tham gia
+chọn CPU khi hệ thống còn dư năng lực. Thiết lập affinity, cơ chế cân bằng
+khi quá tải và bảo vệ nhiệt `step_wise` vẫn có hiệu lực.
+
+Trên M1, schedutil xét các nhân đang có tác vụ sẵn sàng chạy, yêu cầu
+ít nhất 25% năng lực và không bị hạ trần bởi uclamp. Ngoài nhân có yêu
+cầu cao nhất, mỗi nhân còn lại đóng góp 1/4 yêu cầu của nó, tối đa 1/8
+năng lực một nhân. Tổng được chặn ở 100% và chỉ dùng khi cao hơn yêu
+cầu thông thường. Tải đơn luồng giữ cách tính cũ. CPUFreq áp dụng
+giới hạn QoS và kiểm tra MIF trước khi tăng xung.
+
+### Ngắt và lưu lượng
+
+Khi khởi tạo, UFS dùng CPU1, PCIe dùng CPU2 và DWC3 dùng CPU3. PMIC vẫn
+ở CPU0. Linux có thể đổi đích ngắt sau khi hotplug hoặc thay affinity.
+
+Khi hệ thống đang chạy, HSI2C của S2MPS16 xử lý trực tiếp FIFO cho giao
+dịch 1–2 byte với địa chỉ 0x66 ngoài ngữ cảnh atomic. Nếu có lỗi, driver
+vô hiệu hóa đường xử lý ngắn và ghi `PMIC FIFO disabled` vào dmesg.
+Điện áp CPU vẫn được đọc lại từ thanh ghi sau khi chờ ổn định. Các mức
+điện áp OPP giữ nguyên.
+
+UFS và Wi-Fi đếm riêng số byte đã truyền trong cửa sổ 100 ms. Mỗi mức
+giữ yêu cầu tối thiểu trong 300 ms kể từ lúc vượt ngưỡng. Cả ba mức đều
+tránh dùng BUS3 làm nguồn xung. Các mức sàn do boot, ECT và UFS vẫn có
+thể nâng xung thực tế.
+
+| UFS Mbit/s | Wi-Fi Mbit/s | INT yêu cầu MHz | BUS0 MHz |
+| --- | --- | --- | --- |
+| 128 | 40 | 336 | 336 |
+| 384 | 80 | 400 | 400 |
+| 1024 | 150 | 690 | 528 |
+
+Đọc `/sys/module/hero_int/parameters/traffic_khz` cùng với
+`/sys/devices/hero-int/bus0_hz`. Khi yêu cầu lưu lượng bằng 0, các mức
+sàn khác vẫn áp dụng. PCIe L1.2 có chính sách riêng. DT cũ thiếu thuộc
+tính phân cấp lưu lượng vẫn giữ một ngưỡng yêu cầu xung đỉnh.
+
+### Kiểm tra
+
+Sau khi hết thời gian giữ xung lúc boot, chạy `sudo bash test-coordination.sh`
+với debugfs đã mount để đọc trạng thái EAS, Energy Model, đích ngắt, MIF
+và lỗi ext4. Chạy riêng `test-pressure.sh` với chương trình `pressure-copy`
+để kiểm tra yêu cầu xung RAM.
+
+Dùng `sudo bash test-traffic.sh` khi không chạy tải khác để kiểm tra ba
+ngưỡng INT và nhả yêu cầu. Phép thử cần fio và 96 MiB trống trong
+`/var/tmp` trên ext4. Script chỉ ghi tệp tạm, kiểm tra SHA-256 sau khi
+đọc rồi xóa tệp. Lưu lượng Wi-Fi đồng thời có thể làm thay đổi kết quả.
+
+### Đo trên SM-G935F, Ubuntu 7.3, bản #28
+
+Cùng máy và cùng bài đo, #25 làm mốc. Máy cắm USB, bật Wi-Fi. Số ngắt
+và CPU bận lấy từ cửa sổ 20 giây, không quy đổi thành công suất pin.
+Tốc độ sao chép RAM trên A53 là trung vị ba lượt ghim cụm A53 ở
+1586 MHz và M1 ở 728 MHz. Thử UFS bằng fio với direct I/O trên tệp tạm.
+
+| Phép đo | #25 | #28 |
+| --- | ---: | ---: |
+| Ngắt HSI2C PMIC mỗi giây khi tải nền | 1456 | 719 |
+| CPU bận trong cùng cửa sổ | 0,82% | 0,86% |
+| Sao chép RAM A53 với MIF tự động, MB/s | 4218 | 4235 |
+| UFS đọc ngẫu nhiên 4 KiB QD8, IOPS | 5406 | 5479 |
+| UFS đọc ngẫu nhiên 4 KiB QD8, p99 µs | 2212 | 1909 |
+| BUS0 khi ổn định ở tải trên, MHz | 528 | 336 |
+| UFS đọc tuần tự 256 KiB QD8, MB/s | 228,5 | 231,0 |
+
+Trong bài luân phiên tải nhẹ, nặng, nhẹ không ghim CPU, EAS đặt 633/655
+mẫu vòng lặp nhẹ lên A53 và 22235/22688 mẫu nặng lên M1. Đây là số lần
+lấy mẫu đầu mỗi vòng lặp. Khi tắt EAS trong hai lượt đối chứng, cả ba pha
+đều ở M1. Sau khi kiểm tra đã bật lại EAS.
+
+Đọc UFS ở 8, 27, 70 và 170 MiB/s lần lượt cho yêu cầu INT 0, 336,
+400 và 690 MHz. Khi tải dừng, yêu cầu về 0. Tải kết hợp CPU, RAM, UFS
+và Wi-Fi đưa MIF lên 1794 MHz. Dữ liệu tệp tạm khớp SHA-256. Các ngưỡng
+Wi-Fi được kiểm tra bằng mô phỏng riêng. Mạng 2,4 GHz trong lần đo này
+không đủ nhanh để xác minh toàn bộ ngưỡng trên máy.
+
+Bài tải ngắn dùng bốn tác vụ ghim vào từng cụm trong 220 ms, đo thời
+gian tới 90% trần xung. Với cùng sáu lượt mỗi cụm, trung vị A53/M1 là
+55,7/125,2 ms ở #25 và 32,8/110,1 ms ở #28. Tính cả 12 lượt bổ sung trên
+#28, trung vị là 50,2/118,3 ms. Cả 18 lượt trên mỗi cụm đều giảm về tối
+đa 546 MHz trên A53 và 936 MHz trên M1 trong cửa sổ 200 ms sau tải.
+Khi kết thúc phép thử sao chép, đã ghi nhận A53/M1 ở 442/728 MHz,
+MIF ở 421 MHz và BUS0 ở 264 MHz.
+
+Với OpenSSL SHA-256, 8 tiến trình, khối 8192 byte trong 20 giây, khi
+cùng bắt đầu ở 45,4 °C, #25 đạt 5958 MB/s và #28 đạt 5754 MB/s
+(giảm 3,4%). Nhiệt đỉnh đều 75,4 °C. Bộ giới hạn nhiệt hoạt động ở
+66/83 mẫu trên #25 và 74/83 mẫu trên #28. Nhiệt độ pin cuối các lượt
+và trạng thái sạc khác nhau, nên chưa thể tách riêng tác động của
+thuật toán và điều kiện tản nhiệt. Không thay đổi ngưỡng bảo vệ.
+
+Lặp lại cùng bài SHA-256 trên #28 từ 42,1 °C, máy đạt 5950 MB/s,
+thấp hơn 0,13% so với lượt #25. Xung M1 trung bình đạt 2108 MHz,
+nhiệt đỉnh 75,4 °C và 67/83 mẫu bị giới hạn nhiệt. Do nhiệt độ đầu
+khác nhau, kết quả này chưa đủ để kết luận hai bản có hiệu năng
+tương đương ở cùng điều kiện nhiệt.
+
+Cuối bài thử, CPU DVFS, MIF, PCIe và ext4 không ghi nhận lỗi. PMIC
+vẫn không xác nhận được Vth khi tăng xung MIF qua 1539 MHz. Bộ đếm
+`unconfirmed` tăng 145 lần trong 145 lần chuyển lên. Chưa xác minh
+được điện áp ngưỡng này bằng phép đo phần cứng.

@@ -177,6 +177,8 @@ struct exynos5_i2c {
 	struct i2c_msg		*msg;
 	struct completion	msg_complete;
 	unsigned int		msg_ptr;
+	bool			pmic_fifo;
+	bool			short_msg;
 
 	unsigned int		irq;
 
@@ -570,8 +572,9 @@ static irqreturn_t exynos5_i2c_irq(int irqno, void *dev_id)
 		break;
 	}
 
-	if ((i2c->msg->flags & I2C_M_RD) && (int_status &
-			(HSI2C_INT_TRAILING | HSI2C_INT_RX_ALMOSTFULL))) {
+	if ((i2c->msg->flags & I2C_M_RD) &&
+	    ((int_status & (HSI2C_INT_TRAILING | HSI2C_INT_RX_ALMOSTFULL)) ||
+	     (i2c->short_msg && i2c->trans_done))) {
 		fifo_status = readl(i2c->regs + HSI2C_FIFO_STATUS);
 		fifo_level = HSI2C_RX_FIFO_LVL(fifo_status);
 		len = min(fifo_level, i2c->msg->len - i2c->msg_ptr);
@@ -581,6 +584,13 @@ static irqreturn_t exynos5_i2c_irq(int irqno, void *dev_id)
 				readl(i2c->regs + HSI2C_RX_DATA);
 			i2c->msg->buf[i2c->msg_ptr++] = byte;
 			len--;
+		}
+		/* If DONE raced the final byte, wait for the regular FIFO IRQ. */
+		if (i2c->short_msg && i2c->trans_done && i2c->msg_ptr < i2c->msg->len) {
+			u32 en = readl(i2c->regs + HSI2C_INT_ENABLE);
+
+			writel(en | HSI2C_INT_RX_ALMOSTFULL_EN | HSI2C_INT_TRAILING_EN,
+			       i2c->regs + HSI2C_INT_ENABLE);
 		}
 		i2c->state = 0;
 	} else if (int_status & HSI2C_INT_TX_ALMOSTEMPTY) {
@@ -761,6 +771,16 @@ static void exynos5_i2c_message_start(struct exynos5_i2c *i2c, int stop)
 	 * miss any INT_I2C interrupts.
 	 */
 	spin_lock_irqsave(&i2c->lock, flags);
+	/* Exynos8890 PMIC register transfers fit in the FIFO. Feed TX
+	 * immediately after MASTER_RUN and drain RX at TRANS_DONE. Keep
+	 * all error interrupts, timeouts and the atomic transfer path.
+	 */
+	i2c->short_msg = i2c->pmic_fifo && !i2c->atomic &&
+			 system_state == SYSTEM_RUNNING && i2c->msg->addr == 0x66 &&
+			 i2c->msg->len && i2c->msg->len <= 2 &&
+			 (readl(i2c->regs + HSI2C_FIFO_STATUS) & HSI2C_TX_FIFO_EMPTY);
+	if (i2c->short_msg)
+		int_en = HSI2C_INT_I2C_TRANS;
 	writel(int_en, i2c->regs + HSI2C_INT_ENABLE);
 
 	if (stop == 1)
@@ -768,6 +788,10 @@ static void exynos5_i2c_message_start(struct exynos5_i2c *i2c, int stop)
 	i2c_auto_conf |= i2c->msg->len;
 	i2c_auto_conf |= HSI2C_MASTER_RUN;
 	writel(i2c_auto_conf, i2c->regs + HSI2C_AUTO_CONF);
+	if (i2c->short_msg && !(i2c->msg->flags & I2C_M_RD)) {
+		while (i2c->msg_ptr < i2c->msg->len)
+			writel(i2c->msg->buf[i2c->msg_ptr++], i2c->regs + HSI2C_TX_DATA);
+	}
 	spin_unlock_irqrestore(&i2c->lock, flags);
 }
 
@@ -821,6 +845,11 @@ static int exynos5_i2c_xfer_msg(struct exynos5_i2c *i2c,
 		ret = exynos5_i2c_wait_bus_idle(i2c);
 
 	if (ret < 0) {
+		if (i2c->short_msg) {
+			/* Never replay a failed voltage write. */
+			i2c->pmic_fifo = false;
+			dev_warn(i2c->dev, "PMIC FIFO disabled after error %d\n", ret);
+		}
 		exynos5_i2c_reset(i2c);
 		if (ret == -ETIMEDOUT)
 			dev_warn(i2c->dev, "%s timeout\n",
@@ -951,6 +980,8 @@ static int exynos5_i2c_probe(struct platform_device *pdev)
 	}
 
 	i2c->variant = of_device_get_match_data(&pdev->dev);
+	i2c->pmic_fifo = i2c->variant->hw == I2C_TYPE_EXYNOS8895 &&
+			 of_property_read_bool(np, "samsung,hero2lte-pmic-fifo");
 
 	ret = exynos5_hsi2c_clock_setup(i2c);
 	if (ret)

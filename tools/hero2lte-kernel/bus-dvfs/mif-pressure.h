@@ -6,6 +6,11 @@
 #include <linux/perf_event.h>
 
 #define PRESSURE_LEVEL 3 /* 1352 MHz, below the Vth crossing */
+/* Ignore isolated scheduler spikes. Shorten only the first interval
+ * after opening counters, not the steady-state sampling period.
+ */
+#define PRESSURE_START_MS 24
+#define PRESSURE_FIRST_MS 32
 #define PRESSURE_MS 60
 #define PRESSURE_ON 2048 /* decimal MB/s */
 #define PRESSURE_OFF 1280
@@ -53,7 +58,7 @@ static void pressure_kick(void)
 {
 	if (pressure_clusters())
 		queue_delayed_work(system_unbound_wq, &pressure_work,
-				   msecs_to_jiffies(PRESSURE_MS));
+				   msecs_to_jiffies(PRESSURE_START_MS));
 }
 
 static void pressure_sample(struct work_struct *work)
@@ -65,7 +70,7 @@ static void pressure_sample(struct work_struct *work)
 	};
 	unsigned int mask, sampled, cpu, failures = 0;
 	u32 mbps[2] = {};
-	bool prev;
+	bool prev, opened = false;
 
 	scoped_guard(mutex, &bus_lock)
 		mask = pressure_clusters();
@@ -85,6 +90,7 @@ static void pressure_sample(struct work_struct *work)
 				failures++;
 				continue;
 			}
+			opened = true;
 			r->count = perf_event_read_value(r->event, &enabled, &r->running);
 			continue;
 		}
@@ -117,7 +123,7 @@ static void pressure_sample(struct work_struct *work)
 	/* Always run one last cleanup after a concurrent downshift. */
 	if (pressure_ready && (sampled || pressure_clusters()))
 		queue_delayed_work(system_unbound_wq, &pressure_work,
-				   msecs_to_jiffies(PRESSURE_MS));
+				   msecs_to_jiffies(opened ? PRESSURE_FIRST_MS : PRESSURE_MS));
 }
 
 static void pressure_stop(void)

@@ -75,8 +75,10 @@ by 64 bytes gives a pressure estimate, which can include cache-to-cache
 traffic and omits writeback traffic. Counter multiplexing and contention
 can affect the estimate. The status counts failed counter creations.
 
-The first 60 ms interval filters short bursts. Subsequent readings use
-the running time of each event. At 2048 MB/s the worker requests a
+The worker waits 24 ms before opening counters. It requests the first
+reading 32 ms later and uses 60 ms intervals during steady load. The
+actual delay depends on workqueue scheduling. Rates use the measured
+running time of each event. At 2048 MB/s the worker requests a
 1352 MHz minimum. At least 1280 MB/s renews the 180 ms hold. Losing
 eligibility drops the vote at the next sample and frees the counters.
 No periodic sample is armed at idle. The vote cannot lower an ECT floor,

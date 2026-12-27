@@ -517,7 +517,7 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 {
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
 	struct cpufreq_policy *policy = sg_policy->policy;
-	unsigned long util = 0, max_cap;
+	unsigned long util = 0, max_cap, peak = 0, extra = 0;
 	unsigned int j;
 
 	max_cap = arch_scale_cpu_capacity(sg_cpu->cpu);
@@ -530,7 +530,22 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 		sugov_get_util(j_sg_cpu, boost);
 
 		util = max(j_sg_cpu->util, util);
+		if (policy->shared_ramp && j_sg_cpu->util >= max_cap / 4 &&
+		    j_sg_cpu->bw_max >= max_cap && READ_ONCE(cpu_rq(j)->nr_running)) {
+			unsigned long other = min(peak, j_sg_cpu->util);
+
+			peak = max(peak, j_sg_cpu->util);
+			extra += min(other / 4, max_cap / 8);
+		}
 	}
+
+	/*
+	 * On M1 the memory voltage and PLL steps must finish before raising
+	 * the CPU clock. Account for the other busy cores while PELT ramps
+	 * up. Do not amplify stale, idle or uclamp-limited requests.
+	 */
+	if (extra)
+		util = max(util, min(max_cap, peak + extra));
 
 	return get_next_freq(sg_policy, util, max_cap);
 }
