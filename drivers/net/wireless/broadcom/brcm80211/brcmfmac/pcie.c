@@ -42,6 +42,7 @@
 #include "pcie.h"
 #include "firmware.h"
 #include "chip.h"
+#include <linux/hero2lte-pcie.h>
 #include "core.h"
 #include "common.h"
 
@@ -961,8 +962,10 @@ static irqreturn_t brcmf_pcie_isr_thread(int irq, void *arg)
 		devinfo->in_irq = false;
 		if (devinfo->state == BRCMFMAC_PCIE_STATE_UP &&
 		    of_machine_is_compatible("samsung,hero2lte") &&
-		    devinfo->pdev->device == 0x4415)
+		    devinfo->pdev->device == 0x4415) {
+			hero_wifi_fault(&devinfo->pdev->dev);
 			kobject_uevent_env(&devinfo->pdev->dev.kobj, KOBJ_CHANGE, env);
+		}
 		return IRQ_NONE;
 	}
 
@@ -1102,6 +1105,8 @@ static int brcmf_pcie_ring_read_idx(struct brcmf_pcie_ringbuf *ring,
 	/* A failed TCM read can return 0xffff. Keep the last valid index. */
 	idx = devinfo->read_ptr(devinfo, addr);
 	if (idx >= ring->commonring.depth) {
+		if (idx == U16_MAX && !devinfo->dma_idx_sz)
+			hero_wifi_fault(&devinfo->pdev->dev);
 		dev_err_ratelimited(&devinfo->pdev->dev,
 				    "ring %u: invalid %s index %#x (depth %u, rd %u wr %u)\n",
 				    ring->id, devinfo->dma_idx_sz ? "DMA" : "TCM",
@@ -2264,7 +2269,7 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	if (ret)
 		goto fail;
 
-	/* GPJ1-0 carries CLKREQ#. Keep L0s and unadvertised L1SS disabled. */
+	/* Establish L1 + CLKREQ before handing the link to the host. */
 	if (devinfo->pdev->device == 0x4415 &&
 	    of_machine_is_compatible("samsung,hero2lte") &&
 	    of_property_read_bool(of_root, "samsung,hero2lte-wifi-powersave")) {
@@ -2272,6 +2277,8 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 					   PCIE_LINK_STATE_CLKPM);
 		if (ret)
 			pci_warn(devinfo->pdev, "Wi-Fi link power policy unavailable: %d\n", ret);
+		else
+			hero_wifi_ready(&devinfo->pdev->dev);
 	}
 
 	brcmf_pcie_bus_console_read(devinfo, false);

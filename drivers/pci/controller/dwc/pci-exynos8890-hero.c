@@ -9,6 +9,8 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
+#include <linux/hero2lte-pcie.h>
+#include <linux/pm_runtime.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kobject.h>
@@ -132,6 +134,15 @@ static int exynos8890_phy_init(struct exynos8890_pcie *host)
 	return 0;
 }
 
+static void exynos8890_phy_down(struct exynos8890_pcie *host)
+{
+	/* exynos_phy_all_pwrdn() from pci-exynos8890_cal.c */
+	update_bits(host->phy + 0x15 * 4, GENMASK(6, 3), GENMASK(6, 3));
+	writel(0xff, host->phy + 0x4e * 4);
+	writel(0x3f, host->phy + 0x4f * 4);
+	readl(host->phy + 0x4f * 4);
+}
+
 /* Samsung 4.4 exynos_pcie_resumed_phydown() runs before WLAN_REG_ON. */
 static int exynos8890_phy_park(struct exynos8890_pcie *host)
 {
@@ -142,10 +153,7 @@ static int exynos8890_phy_park(struct exynos8890_pcie *host)
 	if (ret)
 		return ret;
 
-	/* exynos_phy_all_pwrdn() from pci-exynos8890_cal.c */
-	update_bits(host->phy + 0x15 * 4, GENMASK(6, 3), GENMASK(6, 3));
-	writel(0xff, host->phy + 0x4e * 4);
-	writel(0x3f, host->phy + 0x4f * 4);
+	exynos8890_phy_down(host);
 	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++) {
 		ret = regmap_update_bits(host->cmu, phy_clk_regs[i],
 					 PHY_CLK_SELECT | PHY_CLK_IGNORE, host->saved_mux[i]);
@@ -168,9 +176,11 @@ static bool exynos8890_link_up(struct dw_pcie *pci)
 	return link_active(readl(host->elbi + ELBI_LINK_STATE));
 }
 
+#include "hero2lte-wifi-pm.h"
+
 /*
- * Like Samsung 4.4 exynos_pcie_work(), notify outside the ISR. The hero2lte
- * recovery service serializes host rebinds using the existing teardown path.
+ * Like Samsung 4.4 exynos_pcie_work(), notify outside the ISR. Keep the uevent
+ * for old profiles and route native recovery to a separate work item.
  */
 static void exynos8890_link_down_work(struct work_struct *work)
 {
@@ -178,6 +188,7 @@ static void exynos8890_link_down_work(struct work_struct *work)
 						  link_down_work);
 	static char *env[] = { "SS7E_PCIE_FAULT=link-down", NULL };
 
+	wifi_link_fault(host);
 	kobject_uevent_env(&host->pci.dev->kobj, KOBJ_CHANGE, env);
 }
 
@@ -357,6 +368,7 @@ static int exynos8890_pcie_probe(struct platform_device *pdev)
 	update_bits(host->phy + 0x15 * 4, GENMASK(6, 3), 0);
 	writel(0, host->phy + 0x4e * 4);
 	writel(0, host->phy + 0x4f * 4);
+	wifi_start(host);
 	ret = dw_pcie_host_init(&host->pci.pp);
 	if (!ret) {
 		platform_set_drvdata(pdev, host);
@@ -367,8 +379,10 @@ static int exynos8890_pcie_probe(struct platform_device *pdev)
 		return 0;
 	}
 
+	wifi_stop(host);
 	writel(0, host->elbi + ELBI_IRQ_ENABLE);
 	writel(0, host->elbi + ELBI_LTSSM_ENABLE);
+	exynos8890_phy_down(host);
 restore_phy:
 	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++)
 		regmap_update_bits(host->cmu, phy_clk_regs[i],
@@ -390,12 +404,14 @@ static void exynos8890_pcie_remove(struct platform_device *pdev)
 	update_bits(host->elbi + ELBI_IRQ_ENABLE, ELBI_LINK_DOWN, 0);
 	synchronize_irq(platform_get_irq(pdev, 0));
 	cancel_work_sync(&host->link_down_work);
+	wifi_stop(host);
 	/* Quiesce the endpoint driver before asserting PERST or dropping power. */
 	dw_pcie_host_deinit(&host->pci.pp);
 	writel(0, host->elbi + ELBI_IRQ_ENABLE);
 	devm_free_irq(&pdev->dev, platform_get_irq(pdev, 0), host);
 	gpiod_set_value_cansleep(host->reset, 1);
 	writel(0, host->elbi + ELBI_LTSSM_ENABLE);
+	exynos8890_phy_down(host);
 	gpiod_set_value_cansleep(host->enable, 0);
 	for (i = 0; i < ARRAY_SIZE(phy_clk_regs); i++)
 		regmap_update_bits(host->cmu, phy_clk_regs[i],

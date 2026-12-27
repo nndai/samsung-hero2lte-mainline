@@ -48,7 +48,18 @@ def health():
     ps = subprocess.check_output(["iw", "dev", "wlp1s0", "get", "power_save"], text=True)
     if ps.strip() != "Power save: on":
         raise RuntimeError(ps)
-    for unit in ("ss7e-mif-dvfs", "ss7e-wifi-recovery"):
+    host = Path("/sys/module/pci_exynos8890_hero/parameters")
+    units = ["ss7e-mif-dvfs"]
+    if (host / "kernel_recovery").exists() and (host / "kernel_recovery").read_text().strip() == "Y":
+        status = (host / "wifi_status").read_text()
+        if "host=1 ready=1 profile=3" not in status or "blocked=0 pending=0" not in status:
+            raise RuntimeError(status)
+        expect(host / "failures", "0")
+        if not subprocess.run(["systemctl", "is-active", "--quiet", "ss7e-wifi-recovery"]).returncode:
+            raise RuntimeError("Duplicate Wi-Fi recovery")
+    else:
+        units.append("ss7e-wifi-recovery")
+    for unit in units:
         subprocess.run(["systemctl", "is-active", "--quiet", unit], check=True)
     if "active=1" not in Path("/sys/module/hero_bus/parameters/mif_auto").read_text():
         raise RuntimeError("MIF DVFS inactive")

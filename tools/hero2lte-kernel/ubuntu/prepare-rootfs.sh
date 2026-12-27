@@ -30,7 +30,7 @@ printf 'ss7e-ubuntu2404-v1\n' > rootfs/etc/ss7e-root-id
 install -m 0644 ss7e-usb-console.service rootfs/etc/systemd/system/
 install -m 0644 ss7e-oled-idle.service rootfs/etc/systemd/system/
 install -D -m 0644 ../idle-power/ss7e-oled-idle.py rootfs/usr/local/lib/ss7e-oled-idle.py
-install -D -m 0644 ../wifi-event-watch.py rootfs/usr/local/libexec/ss7e-wifi-event-watch.py
+install -D -m 0644 wifi-phy.conf rootfs/etc/systemd/system/ss7e-wifi-pcie.service.d/phy.conf
 install -D -m 0644 ss7e-status-led.py rootfs/usr/local/libexec/ss7e-status-led.py
 install -D -m 0644 ss7e-status-led.service rootfs/etc/systemd/system/ss7e-status-led.service
 ln -s ../ss7e-status-led.service rootfs/etc/systemd/system/multi-user.target.wants/

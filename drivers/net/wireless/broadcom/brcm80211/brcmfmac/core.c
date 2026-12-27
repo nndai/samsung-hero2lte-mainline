@@ -16,6 +16,7 @@
 #include <brcmu_utils.h>
 #include <brcmu_wifi.h>
 
+#include <linux/hero2lte-pcie.h>
 #include "core.h"
 #include "bus.h"
 #include "fwvid.h"
@@ -375,6 +376,7 @@ done:
 	} else {
 		ndev->stats.tx_packets++;
 		ndev->stats.tx_bytes += tx_bytes;
+		hero_wifi_traffic(drvr->bus_if->dev, tx_bytes);
 	}
 
 	/* Return ok: we always eat the packet */
@@ -425,6 +427,7 @@ void brcmf_netif_rx(struct brcmf_if *ifp, struct sk_buff *skb)
 	}
 
 	ifp->ndev->stats.rx_bytes += skb->len;
+	hero_wifi_traffic(ifp->drvr->bus_if->dev, skb->len);
 	ifp->ndev->stats.rx_packets++;
 
 	brcmf_dbg(DATA, "rx proto=0x%X\n", ntohs(skb->protocol));

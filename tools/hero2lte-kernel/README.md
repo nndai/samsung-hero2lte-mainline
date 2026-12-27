@@ -154,9 +154,7 @@ The BCM4359 brcmfmac threaded IRQ emits a separate `mailbox` event for
 an all-ones response while the endpoint is running. The driver shutdown
 path still detaches the endpoint before changing reset or power.
 
-Install `wifi-event-watch.py` separately and point the existing recovery unit
-at it. Run one recovery service at a time. The event listener keeps the
-three consecutive config read fallback at one-second intervals by default.
-It uses the existing, bounded whole-host rebind and ignores duplicate
-notifications for 15 seconds after recovery. Lengthen the interval only
-after capturing both event paths on hardware.
+The #18 full-bus profile handles recovery in the kernel. See
+[PCIe operation and verification](pcie44/README.md). The systemd drop-in
+skips the old shell watcher when kernel recovery is active. Do not run
+the historical Python watcher alongside it.
