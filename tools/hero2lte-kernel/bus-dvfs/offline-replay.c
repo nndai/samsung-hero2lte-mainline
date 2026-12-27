@@ -44,6 +44,12 @@ static u32 get_unaligned_le32(const void *p)
 	return v;
 }
 
+/* Replay a coherent vote snapshot in this single-threaded harness. */
+#define lockdep_assert_held(x) ((void)(x))
+#define scoped_guard(...)
+#define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+static bool auto_full, mif_pll_trial, mif_bus3_trial;
+static struct { u32 rate[2], level; } votes;
 #include "driver.inc"
 
 static void *mif_register(u32 id) { abort(); }
@@ -54,6 +60,37 @@ static int mif_live_vth(bool high) { abort(); }
 static int mif_live_clock(struct pwrcal_clk *c, u32 val) { abort(); }
 
 #include "offline-int.h"
+
+static void check_pll_votes(void)
+{
+	mif_pll_trial = true;
+	votes.rate[0] = 442000;
+	votes.rate[1] = 1560000;
+	votes.level = 5;
+	assert(mif_levels[mif_demand_now().target] == 1716000);
+	mif_pll_minlock = true;
+	assert(mif_levels[mif_demand_now().target] == 1014000);
+	votes.rate[1] = 728000;
+	votes.rate[0] = 1586000;
+	assert(mif_levels[mif_demand_now().target] == 1014000);
+	votes.rate[0] = 442000;
+	votes.level = 9;
+	assert(mif_levels[mif_demand_now().target] == 845000);
+	/* A stale low floor must never defeat a CPU ceiling. */
+	votes.rate[1] = 2288000;
+	assert(mif_levels[mif_demand_now().target] == 1794000);
+	votes.rate[1] = 728000;
+	auto_error = -EIO;
+	assert(!mif_demand_now().target);
+	auto_error = 0;
+	auto_boot_hold = true;
+	assert(!mif_demand_now().target);
+	auto_boot_hold = false;
+	auto_full = mif_bus3_trial = true;
+	mif_pll_minlock = false;
+	assert(mif_levels[mif_demand_now().target] == 421000);
+	puts("PASS PLL MINLOCK, legacy caps, 845 floor, boot/error holds and BUS3");
+}
 
 int main(void)
 {
@@ -121,6 +158,7 @@ int main(void)
 	}
 	assert(!hero2lte_mif_limit(572000000, 0, true));
 	assert(!hero2lte_mif_limit(416000000, 1, true));
+	check_pll_votes();
 	check_int();
 	free(blob);
 	return 0;

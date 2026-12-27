@@ -52,6 +52,14 @@ Giữ xung boot 40 giây. Giữ yêu cầu INT ít nhất 255 khi có UFS. Khi c
 
 Dữ liệu giữ cả 286 và 208 để đọc và đối chiếu. Mức nhỏ nhất của bo mạch theo 4.4 là 421. Mức 208 còn bị tắt trong ECT. Hai mức này không được gửi tới PMIC. Không tăng trần CPU đang có.
 
+### Ubuntu trên UFS với bảy mức PLL
+
+Khi có cả `samsung,hero2lte-full-bus-dvfs` và `samsung,hero2lte-mif-pll-minlock`, module `hero_bus.ko` dùng giới hạn CPU trong bảng trên cho chế độ Ubuntu PLL. Cần cập nhật cả module trong `/usr/local/lib/ss7e/mif-dvfs` và checksum khi nâng BOOT từ bản cũ. Module mới vẫn dùng giới hạn thử nghiệm với DT cũ.
+
+Ví dụ, khi A53 ở 442 MHz và M1 ở 1.560 MHz, mức yêu cầu là 1.014 MHz. Giới hạn cũ 1.456 MHz cho M1 ở các hàng thấp từng buộc RAM lên 1.716 MHz. Khi cả hai cụm về xung thấp nhất, ECT yêu cầu 421 MHz nhưng chế độ PLL dừng ở 845 MHz. Đọc `khz` trong `/sys/module/hero_bus/parameters/mif_auto` để biết mức đã áp dụng. Trường `floor` chỉ là yêu cầu. Vẫn chuyển từng nấc và kiểm tra điện áp, Vth, nguồn xung và timing.
+
+HSI2C15 nối S2MPS16 chạy Fast mode 400 kHz. Samsung 4.4 còn có HS 3 MHz với batcher và APM riêng. Khi đổi mức INT mà cả hai điện áp đều dưới hoặc bằng ngưỡng ASV, driver giữ nguyên LDO8 và kiểm tra lại điện áp sau chuyển. Đường khôi phục và bù lạnh vẫn đặt cả hai nguồn.
+
 - MIF theo mức lớn hơn giữa hai yêu cầu MINLOCK. Tăng trước khi CPU tăng và giảm sau khi CPU giảm. Chỉ đi từng bước liền kề khi đổi thật.
 - Các mức INT 670, 660 và 650 có dùng BUS3. Khóa chung chặn việc đổi tần số BUS3 khi một trong các mức này đang dùng nó. Phải thấy cả bốn kênh RAM trên BUS0 tạm trước khi lập trình lại PLL.
 - Theo `_clk_pll141xx_set_pms`, ghi bit 5 và xóa bit 26 trong lần ghi PMS, đặt bộ đếm khóa bằng P nhân 150. 4.4 chỉ đợi PLL khóa. Log cũ ở 676 có `CON0=0xa09c0300` và `lock=450`, bit 5 đọc lại bằng 0. Bản mới kiểm thêm tần số từ M/P/S, nguồn, mux, khóa và các kênh. Chưa có bằng chứng bản mới chuyển qua được trên máy.

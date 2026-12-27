@@ -240,6 +240,9 @@ static int __init hero_bus_init(void)
 {
 	int ret;
 
+	mif_pll_minlock = mif_ubuntu_enable && mif_ubuntu_trial && mif_pll_trial &&
+		mif_full_bus_config() &&
+		of_property_read_bool(of_root, "samsung,hero2lte-mif-pll-minlock");
 	ret = read_firmware();
 	if (!ret && !inspect_only)
 		ret = prepare_int();

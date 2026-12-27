@@ -43,8 +43,8 @@ static struct mif_demand mif_demand_now(void)
 	while (req.target) {
 		unsigned long hz = mif_source_hz(req.target);
 
-		if (req.cpu[0] <= hero2lte_mif_limit(hz, 0, mif_bus3_trial) &&
-		    req.cpu[1] <= hero2lte_mif_limit(hz, 1, mif_bus3_trial))
+		if (req.cpu[0] <= mif_cpu_limit(hz, 0) &&
+		    req.cpu[1] <= mif_cpu_limit(hz, 1))
 			break;
 		req.target--;
 	}

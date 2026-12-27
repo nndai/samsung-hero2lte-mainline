@@ -141,7 +141,12 @@ def run_driver(buf, saved):
                 section(KERNEL/"include/linux/hero2lte-mif.h", "static inline bool hero2lte_mif_has_pll",
                         "/*\n * The caller holds"),
                 section(KERNEL/"include/linux/hero2lte-mif.h", "static inline u32 hero2lte_bus_uv",
-                        "/* Apply and verify")]
+                        "/* Apply and verify"),
+                section(HERE/"mif-live.h", "#define MIF_PLL_LAST", "\n"),
+                section(HERE/"mif-live.h", "static unsigned long mif_source_hz(", "\n/*"),
+                section(HERE/"mif-live.h", "static bool mif_pll_minlock;", "/* Validate the actual ECT"),
+                section(HERE/"mif-auto.h", "#define MIF_UPPER_LAST", "static DEFINE_MUTEX"),
+                section(HERE/"mif-auto.h", "static bool auto_boot_hold;", "static int mif_auto_move")]
         (tmp/"driver.inc").write_text("\n".join(data))
         subprocess.run(["cc", "-std=gnu11", "-O1", "-g", "-fsanitize=undefined",
                         "-fno-sanitize-recover=all", "-Werror=implicit-function-declaration",

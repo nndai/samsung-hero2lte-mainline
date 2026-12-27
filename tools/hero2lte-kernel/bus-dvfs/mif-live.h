@@ -1284,6 +1284,17 @@ static int mif_live_vth(bool high)
 	return 0;
 }
 
+/* The Samsung MINLOCK table applies to PLL rows independently of BUS3.
+ * Keep the qualification caps for old DTs and manual trials. The kernel
+ * interlock and the module must both use the full-bus table.
+ */
+static bool mif_pll_minlock;
+
+static unsigned int mif_cpu_limit(unsigned long hz, unsigned int cluster)
+{
+	return hero2lte_mif_limit(hz, cluster, mif_bus3_trial || mif_pll_minlock);
+}
+
 /* Validate the actual ECT CPU votes for every policy OPP below its cap. */
 static int mif_check_cpu_caps(unsigned int level)
 {
@@ -1292,7 +1303,7 @@ static int mif_check_cpu_caps(unsigned int level)
 
 	for (cluster = 0; cluster < 2; cluster++) {
 		struct ect_view v = cluster ? big : little;
-		unsigned int cap = hero2lte_mif_limit(hz, cluster, mif_bus3_trial);
+		unsigned int cap = mif_cpu_limit(hz, cluster);
 
 		if (!word(&v, &count) || !count || count > 64)
 			return -EINVAL;

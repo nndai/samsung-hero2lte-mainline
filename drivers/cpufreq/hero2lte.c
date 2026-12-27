@@ -134,13 +134,13 @@ static int mngs_set_ema(struct hero_cluster *c, unsigned int uv)
 	return 0;
 }
 
-static int set_uv(struct hero_cluster *c, unsigned int uv)
+/* transition_lock protects the raw voltage supplied by hero_target(). */
+static int set_uv(struct hero_cluster *c, unsigned int old_uv, unsigned int uv)
 {
-	int old_uv = supply_uv(c);
 	int ret;
 
 	if (c->sysreg) {
-		if (old_uv < 0 || !mngs_tracking_ok(c, uv))
+		if (!mngs_tracking_ok(c, uv))
 			return -EIO;
 		/* Samsung changes EMA before lowering V, after raising V. */
 		if (uv < old_uv && mngs_set_ema(c, uv))
@@ -408,14 +408,16 @@ static int hero_target(struct cpufreq_policy *policy, unsigned int idx)
 	if (c->fault)
 		switch_uv = max(switch_uv, (unsigned int)actual_uv);
 	stage = "raise-supply";
-	if (switch_uv > (unsigned int)actual_uv && set_uv(c, switch_uv))
+	if (switch_uv > (unsigned int)actual_uv && set_uv(c, actual_uv, switch_uv))
 		goto fault;
 	if (change_clock(c, idx, &stage))
 		goto fault;
 	/* The PLL already changed even if reducing the voltage then fails. */
 	c->idx = idx;
 	stage = "lower-supply";
-	if (switch_uv > new_uv && set_uv(c, new_uv))
+	/* Recheck the intermediate voltage after changing the PLL. */
+	if (switch_uv > new_uv &&
+	    (supply_uv(c) != switch_uv || set_uv(c, switch_uv, new_uv)))
 		goto fault;
 	c->transitions++;
 	return 0;

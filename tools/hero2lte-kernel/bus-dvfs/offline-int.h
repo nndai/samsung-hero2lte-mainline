@@ -30,6 +30,7 @@ static struct clk muxes[NCLK], divs[NCLK], parent[NCLK][8], mfc[3];
 static struct regulator supplies[3];
 static unsigned int regs[3], cmu[0x800 / 4];
 static bool scale_voltage = true;
+static unsigned int sram_writes;
 static int fail_next;
 
 static int regulator_get_hardware_vsel_register(struct regulator *s, u32 *r, u32 *mask)
@@ -42,6 +43,8 @@ static int regulator_get_hardware_vsel_register(struct regulator *s, u32 *r, u32
 static int regulator_set_voltage(struct regulator *s, int uv, int max_uv)
 {
 	assert(uv == max_uv && (s == ldo8 || s == buck4));
+	if (s == ldo8)
+		sram_writes++;
 	s->uv = uv;
 	regs[s != ldo8] = (uv - 300000) / (s == ldo8 ? 25000 : 6250);
 	assert(ldo8->uv >= max(800000, buck4->uv) + 50000);
@@ -130,7 +133,9 @@ static void check_int(void)
 				unsigned long to = int_opp_hz(true, j);
 
 				assert(!int_target(NULL, &from, 0) && int_row == i);
+				sram_writes = 0;
 				assert(!int_target(NULL, &to, 0) && int_row == j);
+				assert(sram_writes == (i != j && (!i || !j)));
 				assert(!verify_clocks(j) && !verify_int_voltage(j));
 				assert(buck4->uv == asv.interconnect[j] + 25000 * mode);
 				count += i != j;

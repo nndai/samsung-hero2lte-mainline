@@ -243,6 +243,19 @@ static int set_int_voltage(unsigned int level, bool down)
 	return ret ?: set_uv(buck4, uv);
 }
 
+/* Only for a transition between two verified OPPs at the same temperature.
+ * When both are below Vthr, SRAM stays at Vthr + delta. int_target()
+ * checks both rails on entry and exit. Recovery and cold changes still
+ * program both in Samsung order.
+ */
+static int change_int_voltage(unsigned int row, bool down)
+{
+	if (max(int_uv(int_row), int_uv(row)) <= asv.thr)
+		return set_uv(buck4, int_uv(row));
+
+	return set_int_voltage(row, down);
+}
+
 static int restore_int(void)
 {
 	int ret = 0;
@@ -315,11 +328,11 @@ static int int_target(struct device *dev, unsigned long *freq, u32 flags)
 		return 0;
 	dirty = true;
 	if (int_uv(row) > int_uv(int_row))
-		ret = set_int_voltage(row, false);
+		ret = change_int_voltage(row, false);
 	if (!ret)
 		ret = transition(row);
 	if (!ret && int_uv(row) < int_uv(int_row))
-		ret = set_int_voltage(row, true);
+		ret = change_int_voltage(row, true);
 	if (!ret)
 		ret = verify_int_voltage(row);
 	if (ret)
