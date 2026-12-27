@@ -28,6 +28,7 @@ printf 'ss7e-ubuntu\n' > rootfs/etc/hostname
 printf 'ss7e-ubuntu2404-v1\n' > rootfs/etc/ss7e-root-id
 : > rootfs/etc/machine-id
 install -m 0644 ss7e-usb-console.service rootfs/etc/systemd/system/
+install -D -m 0644 90-ss7e-server.conf rootfs/etc/systemd/sleep.conf.d/90-ss7e-server.conf
 install -m 0644 ss7e-oled-idle.service rootfs/etc/systemd/system/
 install -D -m 0644 ../idle-power/ss7e-oled-idle.py rootfs/usr/local/lib/ss7e-oled-idle.py
 install -D -m 0644 wifi-phy.conf rootfs/etc/systemd/system/ss7e-wifi-pcie.service.d/phy.conf

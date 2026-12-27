@@ -259,6 +259,10 @@ struct brcmf_msgbuf {
 	u16 ioctl_seq_no;
 	u32 reqid;
 	wait_queue_head_t ioctl_resp_wait;
+	bool async_delete;
+	atomic_t deletes_sent;
+	atomic_t deletes_done;
+	atomic_t late_tx;
 	bool ctl_completed;
 
 	struct brcmf_msgbuf_pktids *tx_pktids;
@@ -278,6 +282,8 @@ struct brcmf_msgbuf {
 struct brcmf_msgbuf_pktid {
 	atomic_t  allocated;
 	u16 data_offset;
+	u16 tx_flow;
+	u32 tx_generation;
 	struct sk_buff *skb;
 	dma_addr_t physaddr;
 };
@@ -554,6 +560,15 @@ brcmf_msgbuf_remove_flowring(struct brcmf_msgbuf *msgbuf, u16 flowid)
 	brcmf_dbg(MSGBUF, "Removing flowring %d\n", flowid);
 
 	dma_sz = BRCMF_H2D_TXFLOWRING_MAX_ITEM * BRCMF_H2D_TXFLOWRING_ITEMSIZE;
+	if (msgbuf->async_delete) {
+		struct brcmf_commonring *ring = msgbuf->flowrings[flowid];
+
+		/* Late completions must not debit a reused ring. */
+		brcmf_commonring_lock(ring);
+		ring->tx_generation++;
+		atomic_set(&ring->outstanding_tx, 0);
+		brcmf_commonring_unlock(ring);
+	}
 	dma_buf = msgbuf->flowrings[flowid]->buf_addr;
 	dma_free_coherent(msgbuf->drvr->bus_if->dev, dma_sz, dma_buf,
 			  msgbuf->flowring_dma_handle[flowid]);
@@ -780,6 +795,12 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 		tx_msghdr->metadata_buf_len = 0;
 		tx_msghdr->metadata_buf_addr.high_addr = 0;
 		tx_msghdr->metadata_buf_addr.low_addr = 0;
+		if (msgbuf->async_delete) {
+			struct brcmf_msgbuf_pktid *id = &msgbuf->tx_pktids->array[pktid];
+
+			id->tx_flow = flowid;
+			id->tx_generation = commonring->tx_generation;
+		}
 		atomic_inc(&commonring->outstanding_tx);
 		if (count >= BRCMF_MSGBUF_TX_FLUSH_CNT2) {
 			brcmf_commonring_write_complete(commonring);
@@ -907,28 +928,47 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 	u32 idx;
 	struct sk_buff *skb;
 	u16 flow_ring_id;
-	u16 flowid;
+	u16 flowid, submitted = 0;
+	u32 generation = 0;
+	bool valid;
 
 	tx_status = (struct msgbuf_tx_status *)buf;
 	idx = le32_to_cpu(tx_status->msg.request_id) - 1;
 	flow_ring_id = le16_to_cpu(tx_status->compl_hdr.flow_ring_id);
+	/* get_pktid releases this slot for reuse. */
+	if (msgbuf->async_delete && idx < msgbuf->tx_pktids->array_size) {
+		submitted = msgbuf->tx_pktids->array[idx].tx_flow;
+		generation = msgbuf->tx_pktids->array[idx].tx_generation;
+	}
 	skb = brcmf_msgbuf_get_pktid(msgbuf->drvr->bus_if->dev,
 				     msgbuf->tx_pktids, idx);
 	if (!skb)
 		return;
 
-	if (!brcmf_msgbuf_get_flowid(msgbuf, flow_ring_id, &flowid)) {
-		brcmf_txfinalize(brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx),
-				 skb, false);
-		return;
+	valid = brcmf_msgbuf_get_flowid(msgbuf, flow_ring_id, &flowid);
+	if (msgbuf->async_delete) {
+		/* Account against the submitted packet even on a bad reply. */
+		if (valid && flowid != submitted) {
+			bphy_err(msgbuf->drvr, "TX flow %u expected %u\n",
+				 flowid, submitted);
+			valid = false;
+		}
+		commonring = msgbuf->flowrings[submitted];
+		brcmf_commonring_lock(commonring);
+		if (commonring->tx_generation == generation) {
+			set_bit(submitted, msgbuf->txstatus_done_map);
+			atomic_dec(&commonring->outstanding_tx);
+		} else {
+			atomic_inc(&msgbuf->late_tx);
+		}
+		brcmf_commonring_unlock(commonring);
+	} else if (valid) {
+		set_bit(flowid, msgbuf->txstatus_done_map);
+		atomic_dec(&msgbuf->flowrings[flowid]->outstanding_tx);
 	}
 
-	set_bit(flowid, msgbuf->txstatus_done_map);
-	commonring = msgbuf->flowrings[flowid];
-	atomic_dec(&commonring->outstanding_tx);
-
 	brcmf_txfinalize(brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx),
-			 skb, true);
+			 skb, valid);
 }
 
 
@@ -1316,6 +1356,7 @@ brcmf_msgbuf_process_flow_ring_delete_response(struct brcmf_msgbuf *msgbuf,
 		brcmf_flowring_delete(msgbuf->flow, flowid);
 		return;
 	}
+	atomic_inc(&msgbuf->deletes_done);
 	brcmf_dbg(MSGBUF, "Flowring %d Delete response status %d\n", flowid,
 		  status);
 
@@ -1446,21 +1487,28 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 	void *ret_ptr;
 	u8 ifidx;
 	int err;
-	int retry = BRCMF_MAX_TXSTATUS_WAIT_RETRIES;
 
 	/* make sure it is not in txflow */
 	brcmf_commonring_lock(commonring_del);
 	flow->rings[flowid]->status = RING_CLOSING;
 	brcmf_commonring_unlock(commonring_del);
 
-	/* wait for commonring txflow finished */
-	while (retry && atomic_read(&commonring_del->outstanding_tx)) {
-		usleep_range(5000, 10000);
-		retry--;
-	}
-	if (!retry) {
-		brcmf_err("timed out waiting for txstatus\n");
-		atomic_set(&commonring_del->outstanding_tx, 0);
+	/*
+	 * BCM4359 can defer TX status until FLOW_RING_DELETE. Follow DHD
+	 * and submit the delete immediately after closing the queue. DMA
+	 * mappings remain owned by the packet IDs until TX_COMPLETE.
+	 */
+	if (!msgbuf->async_delete) {
+		int retry = BRCMF_MAX_TXSTATUS_WAIT_RETRIES;
+
+		while (retry && atomic_read(&commonring_del->outstanding_tx)) {
+			usleep_range(5000, 10000);
+			retry--;
+		}
+		if (!retry) {
+			brcmf_err("timed out waiting for txstatus\n");
+			atomic_set(&commonring_del->outstanding_tx, 0);
+		}
 	}
 
 	/* no need to submit if firmware can not be reached */
@@ -1491,6 +1539,7 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 	delete->flow_ring_id = cpu_to_le16(flowid +
 					   BRCMF_H2D_MSGRING_FLOWRING_IDSTART);
 	delete->reason = 0;
+	atomic_inc(&msgbuf->deletes_sent);
 
 	brcmf_dbg(MSGBUF, "Send Flow Delete Req flow ID %d, ifindex %d\n",
 		  flowid, ifidx);
@@ -1513,6 +1562,14 @@ static int brcmf_msgbuf_stats_read(struct seq_file *seq, void *data)
 	u16 i;
 	struct brcmf_flowring_ring *ring;
 	struct brcmf_flowring_hash *hash;
+	unsigned int active = 0;
+
+	for (i = 0; i < msgbuf->tx_pktids->array_size; i++)
+		active += !!atomic_read(&msgbuf->tx_pktids->array[i].allocated);
+	seq_printf(seq, "async %u, deletes %d, ack %d, late %d, txids %u\n",
+		   msgbuf->async_delete, atomic_read(&msgbuf->deletes_sent),
+		   atomic_read(&msgbuf->deletes_done),
+		   atomic_read(&msgbuf->late_tx), active);
 
 	commonring = msgbuf->commonrings[BRCMF_H2D_MSGRING_CONTROL_SUBMIT];
 	seq_printf(seq, "h2d_ctl_submit: rp %4u, wp %4u, depth %4u\n",
@@ -1541,10 +1598,11 @@ static int brcmf_msgbuf_stats_read(struct seq_file *seq, void *data)
 			continue;
 		commonring = msgbuf->flowrings[i];
 		hash = &msgbuf->flow->hash[ring->hash_id];
-		seq_printf(seq, "id %3u: rp %4u, wp %4u, qlen %4u, blocked %u\n"
+		seq_printf(seq, "id %3u: rp %4u, wp %4u, qlen %4u, blocked %u, pending %d\n"
 				"        ifidx %u, fifo %u, da %pM\n",
 				i, commonring->r_ptr, commonring->w_ptr,
 				skb_queue_len(&ring->skblist), ring->blocked,
+				atomic_read(&commonring->outstanding_tx),
 				hash->ifidx, hash->fifo, hash->mac);
 	}
 
@@ -1620,6 +1678,7 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 	drvr->proto->pd = msgbuf;
 
 	init_waitqueue_head(&msgbuf->ioctl_resp_wait);
+	msgbuf->async_delete = if_msgbuf->async_delete;
 
 	msgbuf->commonrings =
 		(struct brcmf_commonring **)if_msgbuf->commonrings;

@@ -29,6 +29,7 @@ struct brcmf_commonring {
 	bool was_full;
 
 	atomic_t outstanding_tx;
+	u32 tx_generation;
 };
 
 

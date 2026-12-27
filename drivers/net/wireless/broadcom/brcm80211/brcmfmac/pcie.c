@@ -2262,6 +2262,8 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	bus->msgbuf->rx_dataoffset = devinfo->shared.rx_dataoffset;
 	bus->msgbuf->max_rxbufpost = devinfo->shared.max_rxbufpost;
 	bus->msgbuf->max_flowrings = devinfo->shared.max_flowrings;
+	bus->msgbuf->async_delete = devinfo->pdev->device == BRCM_PCIE_43596_DEVICE_ID &&
+				    of_machine_is_compatible("samsung,hero2lte");
 
 	init_waitqueue_head(&devinfo->mbdata_resp_wait);
 

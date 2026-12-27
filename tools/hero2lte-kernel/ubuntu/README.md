@@ -69,6 +69,19 @@ Gói `rollback-ufs-to-debian-BOOT-only.zip` chỉ chấp nhận đúng hash BOOT
 - Hai bước chuẩn bị kiểm dữ liệu UFS và volume qua reboot đã PASS trong lượt `20261217-233509-80ff2e`. Sau khi tắt hẳn và bật lại, lượt `20261217-234659-7a37d1` xác nhận COM12, Ubuntu trên UFS, Wi-Fi tự kết nối, Docker tự bật, tệp UFS và volume Docker còn đúng dữ liệu. Kiểm log kernel cũng PASS.
 - Lượt `20261217-234727-12ac95` đạt `wifi.cold`, `oled.visual` và `wifi.ap-cycle`. Sau khi tắt và bật điểm phát, S7 edge tự kết nối lại và nhận DHCP trong cùng phiên boot.
 
+## Ubuntu chạy 24/7
+
+`prepare-rootfs.sh` cài `90-ss7e-server.conf` vào `/etc/systemd/sleep.conf.d/`
+để systemd từ chối các chế độ ngủ toàn máy. C2 và runtime PM vẫn hoạt động.
+Giữ `CONFIG_SUSPEND=y` vì driver pin và sạc cần `PM_SLEEP`, còn arm64
+cần `PM_SLEEP_SMP` để bật kexec. Ghi trực tiếp vào `/sys/power/state`
+sẽ bỏ qua systemd và có thể khiến máy không thức lại.
+
+Với rootfs có sẵn, cài cùng tệp cấu hình vào thư mục trên. Kiểm tra bằng
+`systemd-analyze cat-config systemd/sleep.conf` và phương thức
+`CanSuspend` của `org.freedesktop.login1.Manager`. Không cần cho máy ngủ
+để kiểm tra. Thay riêng phân vùng BOOT không cập nhật tệp cấu hình này.
+
 ## Nút nguồn và chế độ chờ sạc
 
 - Khi Ubuntu đang chạy, `60-ss7e-power-key.conf` đặt bấm ngắn thành bỏ qua và giữ khoảng 5 giây thành tắt máy qua systemd.
