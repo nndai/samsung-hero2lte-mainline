@@ -1055,13 +1055,4 @@ source "drivers/leds/trigger/Kconfig"
 comment "Simatic LED drivers"
 source "drivers/leds/simatic/Kconfig"
 
-config LEDS_HERO2LTE_TOUCHKEYS
-	tristate "Galaxy S7 edge touch-key backlight"
-	depends on I2C && GPIOLIB && LEDS_CLASS && REGULATOR
-	help
-	  Control the shared Back and Recent backlight as a single LED.
-	  The phone uses either an ABOV or a Cypress I2C controller.
-	  The driver selects the controller using the board detect GPIO.
-	  It does not register the capacitive keys as input devices.
-
 endif # NEW_LEDS

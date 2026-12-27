@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 #include "exynos8890-hero2lte-native-headless-media.dts"
-#include "exynos8890-hero2lte-touchkey-led.dtsi"
 
 / {
 	ram-reboot {

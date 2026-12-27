@@ -29,14 +29,6 @@ static int led_write(const char *name, const char *field, const char *value)
 	return ok;
 }
 
-static void backlight_off(void)
-{
-	const char *led = "white:status:touchkeys";
-
-	led_write(led, "trigger", "none\n");
-	led_write(led, "brightness", "0\n");
-}
-
 static int rgb(unsigned int red, unsigned int green, unsigned int blue)
 {
 	const char *const names[] = {"red:status", "green:status", "blue:status"};
@@ -110,7 +102,6 @@ int main(int argc, char **argv)
 	int fd = -1;
 	int orange = 0;
 
-	backlight_off();
 	if (argc == 2 && !strcmp(argv[1], "--boot-led")) {
 		rgb(0, 0, 21);
 		return 0;
@@ -144,7 +135,6 @@ int main(int argc, char **argv)
 				   (now.tv_sec - pressed_since.tv_sec == POWER_KEY_HOLD_SECONDS &&
 				    now.tv_nsec >= pressed_since.tv_nsec)) {
 				close(fd);
-				backlight_off();
 				rgb(0, 0, 21);
 				return 0;
 			}

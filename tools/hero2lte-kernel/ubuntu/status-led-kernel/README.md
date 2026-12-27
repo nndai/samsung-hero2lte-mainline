@@ -2,12 +2,13 @@
 
 The module drives the front RGB LED on hero2lte with an ext4 Ubuntu root.
 An ext4 error or a failed monitored systemd unit takes priority over low
-battery. Low battery is steady red at 20% or below, including while charging.
+battery. Below 20%, red uses the same double pulse as green, even while charging.
+At 20% or above the network state selects the color.
 Green pulses for 250 ms twice, with a 250 ms gap and a 2.5 s pause between
 pairs, when Wi-Fi has a global IPv4 address and TCP port 8443 is listening
 on that interface. Otherwise the module uses the same pulse pattern in blue.
 A steady red LED marks shutdown or restart. Holding the gpio-keys power
-key for ten seconds requests an orderly poweroff. The touchkey LED is turned off.
+key for ten seconds requests an orderly poweroff. Only the front RGB LED is registered for status.
 
 The module responds to battery, network and ext4 events. A delayed kernel
 work item checks the listener every three seconds while Wi-Fi has an

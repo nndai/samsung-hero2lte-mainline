@@ -1903,6 +1903,5 @@ config REGULATOR_S2MPB02_LDO16
 	  Enable the LDO16 supply used by the Galaxy S7 edge touch keys.
 	  This registers only the 3.3 V rail feeding the touch-key controller.
 	  Other S2MPB02 rails are left at their firmware settings.
-	  The regulator can be controlled by the touch-key backlight driver.
 
 endif

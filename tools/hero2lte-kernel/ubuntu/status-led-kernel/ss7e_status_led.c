@@ -19,13 +19,12 @@
 #define MONITOR_PORT 8443
 
 enum status { OFF, FAULT, LOW, ONLINE, READY, SHUTDOWN };
-enum color { RED, GREEN, BLUE, TOUCHKEYS, LED_COUNT };
+enum color { RED, GREEN, BLUE, LED_COUNT };
 
 static struct led_lookup_data lookups[] = {
 	{ .provider = "red:status", .dev_id = "ss7e-status-led", .con_id = "red" },
 	{ .provider = "green:status", .dev_id = "ss7e-status-led", .con_id = "green" },
 	{ .provider = "blue:status", .dev_id = "ss7e-status-led", .con_id = "blue" },
-	{ .provider = "white:status:touchkeys", .dev_id = "ss7e-status-led", .con_id = "touchkeys" },
 };
 static struct led_classdev *leds[LED_COUNT];
 static struct device *consumer;
@@ -195,10 +194,10 @@ static void set_led(enum status status)
 
 	if (status == previous)
 		return;
-	if (previous == ONLINE || previous == READY)
+	if (previous == ONLINE || previous == READY || previous == LOW)
 		cancel_delayed_work_sync(&beacon_work);
 	previous = status;
-	for (i = 0; i < TOUCHKEYS; i++)
+	for (i = 0; i < LED_COUNT; i++)
 		led_set_brightness(leds[i], LED_OFF);
 
 	switch (status) {
@@ -206,13 +205,16 @@ static void set_led(enum status status)
 		selected = RED;
 		on = off = 200;
 		break;
-	case LOW:
 	case SHUTDOWN:
 		selected = RED;
 		break;
+	case LOW:
 	case ONLINE:
 	case READY:
-		beacon_color = status == ONLINE ? GREEN : BLUE;
+		if (status == LOW)
+			beacon_color = RED;
+		else
+			beacon_color = status == ONLINE ? GREEN : BLUE;
 		beacon_step = 0;
 		queue_delayed_work(system_power_efficient_wq, &beacon_work, 0);
 		return;
@@ -285,7 +287,7 @@ static bool battery_low(void)
 	if (!battery)
 		return false;
 	low = !power_supply_get_property(battery, POWER_SUPPLY_PROP_CAPACITY,
-					 &capacity) && capacity.intval <= 20;
+					 &capacity) && capacity.intval < 20;
 	power_supply_put(battery);
 	return low;
 }
@@ -300,16 +302,9 @@ static bool leds_ready(void)
 		if (leds[i])
 			continue;
 		led = led_get(consumer, (char *)lookups[i].con_id);
-		if (IS_ERR(led)) {
-			if (i != TOUCHKEYS)
-				return false;
-			continue;
-		}
+		if (IS_ERR(led))
+			return false;
 		leds[i] = led;
-		if (i == TOUCHKEYS) {
-			led_trigger_remove(led);
-			led_set_brightness(led, LED_OFF);
-		}
 	}
 	return true;
 }

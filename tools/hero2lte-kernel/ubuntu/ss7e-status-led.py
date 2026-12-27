@@ -10,7 +10,6 @@ import subprocess
 LEDS = Path("/sys/class/leds")
 COLORS = ("red", "green", "blue")
 BATTERY = Path("/sys/class/power_supply/battery/capacity")
-TOUCHKEYS = LEDS / "white:status:touchkeys"
 WIFI = Path("/sys/class/net/wlp1s0/carrier")
 EXT4 = Path("/sys/fs/ext4/sda18/errors_count")
 UNITS = (
@@ -63,7 +62,7 @@ def has_wifi_ip():
 def choose_state(fault, capacity, wifi_ip, listening):
     if fault:
         return "fault"
-    if capacity.isdecimal() and int(capacity) <= 20:
+    if capacity.isdecimal() and int(capacity) < 20:
         return "low"
     return "online" if wifi_ip and listening else "ready"
 
@@ -102,9 +101,6 @@ def main():
     stopped = Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     previous = None
-    if TOUCHKEYS.exists():
-        (TOUCHKEYS / "trigger").write_text("none\n")
-        (TOUCHKEYS / "brightness").write_text("0\n")
     try:
         while not stopped.is_set():
             try:
@@ -114,7 +110,17 @@ def main():
             if state != previous:
                 show(state)
                 previous = state
-            stopped.wait(3)
+            if state == "low":
+                red = LEDS / "red:status"
+                for delay, value in ((0.25, "0"), (0.25, read(red / "max_brightness")),
+                                     (0.25, "0")):
+                    if stopped.wait(delay):
+                        return
+                    (red / "brightness").write_text(value + "\n")
+                stopped.wait(2.5)
+                previous = None
+            else:
+                stopped.wait(3)
     finally:
         show("off")
 
