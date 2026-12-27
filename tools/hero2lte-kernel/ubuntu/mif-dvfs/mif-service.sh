@@ -66,7 +66,9 @@ case "${1:-}" in
 		# Arm MIF at its qualified boot floor.
 		echo "$boot" > "$int/min_freq"
 		test "$(cat "$int/cur_freq")" = "$boot"
-		insmod ./hero_bus.ko inspect_only=1 mif_pll_trial=1 mif_ubuntu_trial=1 mif_ubuntu_enable=1 mif_bus3_trial="$bus3" mif_reboot_421="$reboot421"
+		insmod ./hero_bus.ko inspect_only=1 mif_pll_trial=1 mif_ubuntu_trial=1 \
+			mif_ubuntu_enable=1 mif_bus3_trial="$bus3" \
+			mif_direct_pll="$bus3" mif_reboot_421="$reboot421"
 		echo "$range" > "$params/mif_auto"
 		grep -Eq '^active=1 .* khz=1794000 error=0$' "$params/mif_auto"
 		# Release the userspace floor after MIF has been armed at its boot OPP.

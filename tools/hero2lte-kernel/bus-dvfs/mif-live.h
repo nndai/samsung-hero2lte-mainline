@@ -1047,7 +1047,7 @@ module_param_cb(mif_live_clocks, &live_clocks_ops, NULL, 0400);
  */
 static int mif_live_voltage(u32 uv)
 {
-	u32 val[4], man[4];
+	u32 val[4], man[4], selector;
 	int i, ret;
 
 	for (i = 0; i < 4; i++) {
@@ -1061,11 +1061,10 @@ static int mif_live_voltage(u32 uv)
 	}
 	ret = regulator_set_voltage(live_buck, uv, uv);
 	if (!ret) {
-		u32 vth;
-		int actual = mif_supply_read(live_buck, &vth);
-
-		if (actual != uv)
-			ret = actual < 0 ? actual : -EIO;
+		/* mif_check_supply() has verified this BUCK1 regulator and map. */
+		ret = regmap_read_bypassed(live_pmic, S2MPS16_REG_B1CTRL2, &selector);
+		if (!ret && uv != S2MPS16_BUCK_MIN1 + selector * S2MPS16_BUCK_STEP1)
+			ret = -EIO;
 	}
 	for (i = 3; i >= 0; i--) {
 		writel(man[i], mif_pll_reg(i, 0x1a08));
@@ -1231,7 +1230,7 @@ static int mif_live_vth(bool high)
 	 * the matching down write once so regmap cannot skip it as equal.
 	 */
 	if (!high && vth_no_echo) {
-		ret = regmap_write_bits(live_pmic, S2MPS16_REG_VTH_OFFSET, 0xff, value);
+		ret = regmap_write(live_pmic, S2MPS16_REG_VTH_OFFSET, value);
 		changed = !ret;
 	} else {
 		ret = regmap_update_bits_check(live_pmic, S2MPS16_REG_VTH_OFFSET,
@@ -1539,8 +1538,20 @@ static int mif_check_supply(void)
 	return 0;
 }
 
+/*
+ * Samsung devfreq can target the final OPP through the temporary clock in
+ * one operation. Qualify only this PLL pair, where the endpoints and the
+ * skipped 1144 MHz row share the Vth band and 936 MHz hop. The INT floor
+ * still covers both endpoints.
+ */
+static bool mif_direct_pair(unsigned int from, unsigned int to)
+{
+	return (mif_levels[from] == 1014000 && mif_levels[to] == 1352000) ||
+	       (mif_levels[from] == 1352000 && mif_levels[to] == 1014000);
+}
+
 /* Manual and automatic clients share every hardware precondition. */
-static int mif_step(unsigned int to)
+static int mif_step(unsigned int to, bool direct)
 {
 	typeof(&hero2lte_mif_transition) interlock;
 	unsigned int from = live_level;
@@ -1560,17 +1571,19 @@ static int mif_step(unsigned int to)
 	/* Samsung board floor is 421 MHz. Exclude the two lab-only rows. */
 	if (to >= MIF_OPPS)
 		return -EOPNOTSUPP;
+	direct = direct && auto_active && auto_full && mif_pll_trial &&
+		 mif_direct_pair(from, to);
 	if (mif_pll_trial && ((!mif_bus3_trial && to > MIF_PLL_LAST) ||
 			      mif_levels[MIF_PLL_LAST] != 845000 ||
-			      abs((int)to - (int)from) != 1))
+			      (!direct && abs((int)to - (int)from) != 1)))
 		return -EOPNOTSUPP;
 	if (trial_failed || trial_complete || to == from)
 		return -EBUSY;
 	if (!mif_pll_trial && (IS_ENABLED(CONFIG_SCSI_UFSHCD) || (auto_active && !auto_full)) &&
 	    mif_levels[to] < DEVFREQ_MIF_BUCK_CTRL)
 		return -EOPNOTSUPP;
-	if ((auto_active || IS_ENABLED(CONFIG_SCSI_UFSHCD) ||
-	     mif_levels[to] < 845000 || mif_levels[from] < 845000) &&
+	if (!direct && (auto_active || IS_ENABLED(CONFIG_SCSI_UFSHCD) ||
+			mif_levels[to] < 845000 || mif_levels[from] < 845000) &&
 	    abs((int)to - (int)from) != 1)
 		return -EOPNOTSUPP;
 	ret = mif_pscdc_idle();
@@ -1708,7 +1721,7 @@ static int live_trial_set(const char *value, const struct kernel_param *kp)
 	 */
 	if (mif_bus3_trial && hero2lte_bus_cold() && to > live_level)
 		return -EAGAIN;
-	ret = mif_step(to);
+	ret = mif_step(to, false);
 	/* Require the exact physical sweep for the selected range.
 	 * Shadow replays and shorter trials cannot qualify it.
 	 */

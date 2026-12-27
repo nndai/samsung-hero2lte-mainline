@@ -20,6 +20,10 @@ static int auto_error;
 
 #include "mif-pressure.h"
 
+static bool mif_direct_pll;
+module_param(mif_direct_pll, bool, 0600);
+MODULE_PARM_DESC(mif_direct_pll, "Allow automatic 1014/1352 MHz MIF PLL transitions");
+
 struct mif_demand {
 	u32 cpu[2], floor;
 	unsigned int target;
@@ -55,15 +59,20 @@ static struct mif_demand mif_demand_now(void)
 	return req;
 }
 
-static int mif_auto_move(unsigned int target)
+static int mif_auto_move(unsigned int target, bool direct)
 {
 	int ret;
 
 	lockdep_assert_held(&bus_lock);
 	while (live_level != target) {
 		unsigned int next = live_level < target ? live_level + 1 : live_level - 1;
+		unsigned int skip = live_level < target ? next + 1 : next - 1;
+		bool jump = direct && auto_full && mif_pll_trial &&
+			    skip >= min(live_level, target) &&
+			    skip <= max(live_level, target) &&
+			    mif_direct_pair(live_level, skip);
 
-		ret = mif_step(next);
+		ret = mif_step(jump ? skip : next, jump);
 		if (ret)
 			return ret;
 	}
@@ -79,7 +88,7 @@ static void mif_auto_update(void)
 	if (!auto_active || auto_boot_hold || auto_error)
 		return;
 	req = mif_demand_now();
-	ret = mif_auto_move(req.target);
+	ret = mif_auto_move(req.target, READ_ONCE(mif_direct_pll));
 	if (!ret)
 		return;
 
@@ -89,7 +98,7 @@ static void mif_auto_update(void)
 	 */
 	auto_error = ret;
 	live_trial_error = ret;
-	ret = mif_auto_move(0);
+	ret = mif_auto_move(0, false);
 	pr_err("hero_mif: automatic request %u kHz failed %d, restore=%d current=%u\n",
 	       mif_levels[req.target], auto_error, ret, mif_levels[live_level]);
 }
@@ -278,7 +287,7 @@ static int mif_auto_stop(void)
 	pressure_stop();
 	guard(mutex)(&bus_lock);
 	auto_boot_hold = false;
-	ret = mif_auto_move(0);
+	ret = mif_auto_move(0, false);
 	if (!ret)
 		ret = mif_cold_set(false);
 	if (!ret)
@@ -384,7 +393,7 @@ static int mif_reboot_floor(void)
 			return ret;
 	}
 	guard(mutex)(&bus_lock);
-	ret = mif_auto_move(last);
+	ret = mif_auto_move(last, false);
 	if (!ret)
 		ret = mif_check_supply() ?: mif_verify_source(last);
 	if (!ret)
