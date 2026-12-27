@@ -20,3 +20,19 @@
 	/* S2MPS16. Stay in Fast mode without Samsung's HS/APM batcher. */
 	clock-frequency = <400000>;
 };
+
+/* Soften sustained M1 load before the existing 76 C / 1872 MHz trip. */
+&{/thermal-zones/mngs-cpu/trips} {
+	mngs_72: throttle-72 {
+		temperature = <72000>;
+		hysteresis = <4000>;
+		type = "passive";
+	};
+};
+
+&{/thermal-zones/mngs-cpu/cooling-maps} {
+	map-warm {
+		trip = <&mngs_72>;
+		cooling-device = <&m1_cpu0 2 2>;
+	};
+};

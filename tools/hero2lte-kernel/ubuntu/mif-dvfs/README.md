@@ -59,3 +59,37 @@ native two-OPP INT driver.
 Hardware faults and timing failures still log. Diagnostic tools can
 enable transition logs using the `mif_verbose` module parameter.
 The previous 10-minute write test used controlled CPU requests.
+
+## CPU memory pressure on the full BUS3 profile
+
+The existing oneshot loader installs hero_bus.ko and arms automatic MIF.
+The kernel handles sampling and clock decisions. Rebuild and deploy the
+module along with its SHA256SUMS when changing the bus driver. Replacing
+only BOOT does not replace the Ubuntu module.
+
+After the 40 second boot hold, a CPU transition can start a delayed
+worker if the ECT floor is below 1352 MHz and A53 reaches 1378 MHz or
+M1 reaches 1456 MHz. The worker uses non-pinned perf counters on the
+busy clusters. Arm event 0x17 counts L2 data cache refills. Multiplying
+by 64 bytes gives a pressure estimate, which can include cache-to-cache
+traffic and omits writeback traffic. Counter multiplexing and contention
+can affect the estimate. The status counts failed counter creations.
+
+The first 60 ms interval filters short bursts. Subsequent readings use
+the running time of each event. At 2048 MB/s the worker requests a
+1352 MHz minimum. At least 1280 MB/s renews the 180 ms hold. Losing
+eligibility drops the vote at the next sample and frees the counters.
+No periodic sample is armed at idle. The vote cannot lower an ECT floor,
+change ASV voltage tables or bypass the boot and fault overrides.
+
+Read /sys/module/hero_bus/parameters/mif_pressure as root for the
+current estimate and cumulative counters. Mode 0 disables the extra vote,
+mode 1 selects automatic operation, and mode 2 sets a diagnostic minimum
+of 1352 MHz. The boost field reflects automatic votes only.
+
+Build the test in tools/hero2lte-kernel/bus-dvfs with
+`aarch64-linux-gnu-gcc -O2 -pthread -static pressure-copy.c -o pressure-copy`.
+On a cool, otherwise idle phone run `sudo sh test-pressure.sh ./pressure-copy`
+from the directory containing both files. This temporarily pins A53 to
+1586 MHz and M1 to 728 MHz, compares the three modes and restores the
+original CPU limits and automatic mode on exit.

@@ -116,6 +116,19 @@ static void check_cpu_pairs(void)
 			assert(votes.level < MIF_OPPS && mif_levels[votes.level] == floor);
 			auto_full = mif_bus3_trial = true;
 			assert(mif_levels[mif_demand_now().target] == floor);
+			pressure_ready = true;
+			pressure_boost = true;
+			assert(mif_levels[mif_demand_now().target] ==
+			       (floor < 1352000 ? 1352000 : floor));
+			pressure_boost = false;
+			pressure_mode = PRESSURE_FORCE;
+			assert(mif_levels[mif_demand_now().target] ==
+			       (floor < 1352000 ? 1352000 : floor));
+			auto_boot_hold = true;
+			assert(!mif_demand_now().target);
+			auto_boot_hold = false;
+			pressure_mode = PRESSURE_AUTO;
+			pressure_ready = false;
 			auto_full = mif_bus3_trial = false;
 			assert(mif_levels[mif_demand_now().target] ==
 			       (floor < 845000 ? 845000 : floor));

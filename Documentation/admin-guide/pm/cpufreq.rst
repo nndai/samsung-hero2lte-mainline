@@ -434,7 +434,7 @@ is passed by the scheduler to the governor callback which causes the frequency
 to go up to the allowed maximum immediately and then draw back to the value
 returned by the above formula over time.
 
-This governor exposes only one tunable:
+This governor exposes the following tunables:
 
 ``rate_limit_us``
 	Minimum time (in microseconds) that has to pass between two consecutive
@@ -443,6 +443,13 @@ This governor exposes only one tunable:
 
 	The purpose of this tunable is to reduce the scheduler context overhead
 	of the governor which might be excessive without it.
+
+``down_rate_limit_us``
+	Minimum time since the last accepted frequency request before a
+	lower frequency can be selected.  The effective delay is the larger
+	of this value and ``rate_limit_us``.  A zero default keeps symmetric
+	limits unless the scaling driver supplies a longer downshift delay.
+	Policy limit changes and deadline updates bypass this additional delay.
 
 This governor generally is regarded as a replacement for the older `ondemand`_
 and `conservative`_ governors (described below), as it is simpler and more

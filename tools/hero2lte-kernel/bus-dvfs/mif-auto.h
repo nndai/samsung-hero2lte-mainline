@@ -18,6 +18,8 @@ static DEFINE_MUTEX(auto_control_lock);
 static bool auto_boot_hold;
 static int auto_error;
 
+#include "mif-pressure.h"
+
 struct mif_demand {
 	u32 cpu[2], floor;
 	unsigned int target;
@@ -37,6 +39,8 @@ static struct mif_demand mif_demand_now(void)
 			req.target = min_t(unsigned int, req.target,
 					   mif_pll_trial ? MIF_PLL_LAST : MIF_UPPER_LAST);
 	}
+	if (pressure_ready && (pressure_boost || pressure_mode == PRESSURE_FORCE))
+		req.target = min_t(unsigned int, req.target, PRESSURE_LEVEL);
 	if (!req.cpu[0] || !req.cpu[1] || auto_boot_hold || auto_error)
 		req.target = 0;
 	/* The ECT minimum and the trial CPU ceilings must both hold. */
@@ -100,6 +104,7 @@ static void mif_auto_event(void)
 		return;
 	guard(mutex)(&bus_lock);
 	mif_auto_update();
+	pressure_kick();
 }
 
 static void mif_auto_release_boot(struct work_struct *work)
@@ -107,6 +112,7 @@ static void mif_auto_release_boot(struct work_struct *work)
 	guard(mutex)(&bus_lock);
 	auto_boot_hold = false;
 	mif_auto_update();
+	pressure_kick();
 }
 static DECLARE_DELAYED_WORK(mif_boot_work, mif_auto_release_boot);
 
@@ -252,6 +258,8 @@ static int mif_auto_start(bool full, bool pll)
 	auto_error = 0;
 	live_trial_error = 0;
 	trial_complete = false;
+	pressure_ready = full && mif_bus3_trial && mif_ubuntu_enable &&
+			 mif_levels[PRESSURE_LEVEL] == 1352000;
 	auto_full = full;
 	auto_boot_hold = true;
 	WRITE_ONCE(auto_active, true);
@@ -267,6 +275,7 @@ static int mif_auto_stop(void)
 	if (!READ_ONCE(auto_active))
 		return 0;
 	cancel_delayed_work_sync(&mif_boot_work);
+	pressure_stop();
 	guard(mutex)(&bus_lock);
 	auto_boot_hold = false;
 	ret = mif_auto_move(0);
@@ -345,6 +354,7 @@ static int mif_reboot_floor(void)
 
 	lockdep_assert_held(&auto_control_lock);
 	cancel_delayed_work_sync(&mif_boot_work);
+	pressure_stop();
 	scoped_guard(mutex, &bus_lock) {
 		hz = mif_source_hz(last);
 		if (!auto_full || auto_error || mif_levels[last] != 421000 || hz != 841750000UL)

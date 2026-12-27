@@ -170,6 +170,9 @@ struct cpufreq_policy {
 
 	struct notifier_block nb_min;
 	struct notifier_block nb_max;
+
+	/* Optional minimum interval before a schedutil downshift. */
+	unsigned int		down_transition_delay_us;
 };
 
 DEFINE_GUARD(cpufreq_policy_write, struct cpufreq_policy *,

@@ -13,6 +13,7 @@
 struct sugov_tunables {
 	struct gov_attr_set	attr_set;
 	unsigned int		rate_limit_us;
+	unsigned int		down_rate_limit_us;
 };
 
 struct sugov_policy {
@@ -137,6 +138,15 @@ static bool sugov_update_next_freq(struct sugov_policy *sg_policy, u64 time,
 		    !cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS))
 			return false;
 	} else if (sg_policy->next_freq == next_freq) {
+		return false;
+	} else if (next_freq < sg_policy->next_freq &&
+		   time - sg_policy->last_freq_update_time <
+		   (u64)READ_ONCE(sg_policy->tunables->down_rate_limit_us) * NSEC_PER_USEC) {
+		/* Re-resolve this request when the longer down delay expires.
+		 * Policy limits and deadline updates bypass both delays above.
+		 */
+		/* Zero is a valid idle request. */
+		sg_policy->cached_raw_freq = UINT_MAX;
 		return false;
 	}
 
@@ -624,10 +634,28 @@ rate_limit_us_store(struct gov_attr_set *attr_set, const char *buf, size_t count
 	return count;
 }
 
+static ssize_t down_rate_limit_us_show(struct gov_attr_set *attr_set, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", to_sugov_tunables(attr_set)->down_rate_limit_us);
+}
+
+static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
+					const char *buf, size_t count)
+{
+	unsigned int delay;
+
+	if (kstrtouint(buf, 10, &delay))
+		return -EINVAL;
+	WRITE_ONCE(to_sugov_tunables(attr_set)->down_rate_limit_us, delay);
+	return count;
+}
+
+static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
 static struct governor_attr rate_limit_us = __ATTR_RW(rate_limit_us);
 
 static struct attribute *sugov_attrs[] = {
 	&rate_limit_us.attr,
+	&down_rate_limit_us.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(sugov);
@@ -795,6 +823,7 @@ static int sugov_init(struct cpufreq_policy *policy)
 	}
 
 	tunables->rate_limit_us = cpufreq_policy_transition_delay_us(policy);
+	tunables->down_rate_limit_us = policy->down_transition_delay_us;
 
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;
