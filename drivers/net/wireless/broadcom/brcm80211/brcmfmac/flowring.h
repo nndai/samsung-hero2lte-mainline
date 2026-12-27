@@ -20,6 +20,7 @@ struct brcmf_flowring_hash {
 enum ring_status {
 	RING_CLOSED,
 	RING_CLOSING,
+	RING_DELETE_PENDING,
 	RING_OPEN
 };
 

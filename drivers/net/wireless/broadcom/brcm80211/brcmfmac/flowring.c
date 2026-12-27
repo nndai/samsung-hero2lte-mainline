@@ -381,16 +381,8 @@ struct brcmf_flowring *brcmf_flowring_attach(struct device *dev, u16 nrofrings)
 
 void brcmf_flowring_detach(struct brcmf_flowring *flow)
 {
-	struct brcmf_bus *bus_if = dev_get_drvdata(flow->dev);
-	struct brcmf_pub *drvr = bus_if->drvr;
 	struct brcmf_flowring_tdls_entry *search;
 	struct brcmf_flowring_tdls_entry *remove;
-	u16 flowid;
-
-	for (flowid = 0; flowid < flow->nrofrings; flowid++) {
-		if (flow->rings[flowid])
-			brcmf_msgbuf_delete_flowring(drvr, flowid);
-	}
 
 	search = flow->tdls_entry;
 	while (search) {
@@ -414,8 +406,6 @@ void brcmf_flowring_configure_addr_mode(struct brcmf_flowring *flow, int ifidx,
 		for (i = 0; i < ARRAY_SIZE(flow->hash); i++) {
 			if (flow->hash[i].ifidx == ifidx) {
 				flowid = flow->hash[i].flowid;
-				if (flow->rings[flowid]->status != RING_OPEN)
-					continue;
 				brcmf_msgbuf_delete_flowring(drvr, flowid);
 			}
 		}
@@ -454,8 +444,7 @@ void brcmf_flowring_delete_peer(struct brcmf_flowring *flow, int ifidx,
 		if ((sta || (memcmp(hash[i].mac, peer, ETH_ALEN) == 0)) &&
 		    (hash[i].ifidx == ifidx)) {
 			flowid = flow->hash[i].flowid;
-			if (flow->rings[flowid]->status == RING_OPEN)
-				brcmf_msgbuf_delete_flowring(drvr, flowid);
+			brcmf_msgbuf_delete_flowring(drvr, flowid);
 		}
 	}
 

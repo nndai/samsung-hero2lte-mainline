@@ -262,6 +262,7 @@ struct brcmf_msgbuf {
 	bool async_delete;
 	atomic_t deletes_sent;
 	atomic_t deletes_done;
+	atomic_t deletes_ignored;
 	atomic_t late_tx;
 	bool ctl_completed;
 
@@ -551,29 +552,40 @@ static void brcmf_msgbuf_rxreorder(struct brcmf_if *ifp, struct sk_buff *skb)
 {
 }
 
-static void
-brcmf_msgbuf_remove_flowring(struct brcmf_msgbuf *msgbuf, u16 flowid)
+static bool
+brcmf_msgbuf_remove_flowring(struct brcmf_msgbuf *msgbuf, u16 flowid,
+			     bool delete_ack)
 {
-	u32 dma_sz;
+	struct brcmf_commonring *commonring = msgbuf->flowrings[flowid];
+	struct brcmf_flowring_ring *ring;
+	dma_addr_t dma_handle;
 	void *dma_buf;
 
-	brcmf_dbg(MSGBUF, "Removing flowring %d\n", flowid);
-
-	dma_sz = BRCMF_H2D_TXFLOWRING_MAX_ITEM * BRCMF_H2D_TXFLOWRING_ITEMSIZE;
-	if (msgbuf->async_delete) {
-		struct brcmf_commonring *ring = msgbuf->flowrings[flowid];
-
-		/* Late completions must not debit a reused ring. */
-		brcmf_commonring_lock(ring);
-		ring->tx_generation++;
-		atomic_set(&ring->outstanding_tx, 0);
-		brcmf_commonring_unlock(ring);
+	brcmf_commonring_lock(commonring);
+	ring = msgbuf->flow->rings[flowid];
+	if (!ring || (delete_ack && ring->status != RING_DELETE_PENDING)) {
+		brcmf_commonring_unlock(commonring);
+		return false;
 	}
-	dma_buf = msgbuf->flowrings[flowid]->buf_addr;
-	dma_free_coherent(msgbuf->drvr->bus_if->dev, dma_sz, dma_buf,
-			  msgbuf->flowring_dma_handle[flowid]);
 
+	/* Detach DMA ownership before the software slot can be reused. */
+	dma_buf = commonring->buf_addr;
+	dma_handle = msgbuf->flowring_dma_handle[flowid];
+	commonring->buf_addr = NULL;
+	msgbuf->flowring_dma_handle[flowid] = 0;
+	commonring->tx_generation++;
+	atomic_set(&commonring->outstanding_tx, 0);
+	clear_bit(flowid, msgbuf->flow_map);
+	clear_bit(flowid, msgbuf->txstatus_done_map);
 	brcmf_flowring_delete(msgbuf->flow, flowid);
+	brcmf_commonring_unlock(commonring);
+
+	if (dma_buf)
+		dma_free_coherent(msgbuf->drvr->bus_if->dev,
+				  BRCMF_H2D_TXFLOWRING_MAX_ITEM * BRCMF_H2D_TXFLOWRING_ITEMSIZE,
+				  dma_buf, dma_handle);
+
+	return true;
 }
 
 static bool brcmf_msgbuf_get_flowid(struct brcmf_msgbuf *msgbuf,
@@ -638,7 +650,7 @@ brcmf_msgbuf_flowring_create_worker(struct brcmf_msgbuf *msgbuf,
 				     GFP_KERNEL);
 	if (!dma_buf) {
 		bphy_err(drvr, "dma_alloc_coherent failed\n");
-		brcmf_flowring_delete(msgbuf->flow, flowid);
+		brcmf_msgbuf_remove_flowring(msgbuf, flowid, false);
 		return BRCMF_FLOWRING_INVALID_ID;
 	}
 
@@ -652,7 +664,7 @@ brcmf_msgbuf_flowring_create_worker(struct brcmf_msgbuf *msgbuf,
 	if (!ret_ptr) {
 		bphy_err(drvr, "Failed to reserve space in commonring\n");
 		brcmf_commonring_unlock(commonring);
-		brcmf_msgbuf_remove_flowring(msgbuf, flowid);
+		brcmf_msgbuf_remove_flowring(msgbuf, flowid, false);
 		return BRCMF_FLOWRING_INVALID_ID;
 	}
 
@@ -678,7 +690,7 @@ brcmf_msgbuf_flowring_create_worker(struct brcmf_msgbuf *msgbuf,
 	brcmf_commonring_unlock(commonring);
 	if (err) {
 		bphy_err(drvr, "Failed to write commonring\n");
-		brcmf_msgbuf_remove_flowring(msgbuf, flowid);
+		brcmf_msgbuf_remove_flowring(msgbuf, flowid, false);
 		return BRCMF_FLOWRING_INVALID_ID;
 	}
 
@@ -747,10 +759,12 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 	u64 address;
 
 	commonring = msgbuf->flowrings[flowid];
-	if (!brcmf_commonring_write_available(commonring))
-		return;
-
 	brcmf_commonring_lock(commonring);
+	if (!brcmf_flowring_qlen(flow, flowid) ||
+	    !brcmf_commonring_write_available(commonring)) {
+		brcmf_commonring_unlock(commonring);
+		return;
+	}
 
 	count = BRCMF_MSGBUF_TX_FLUSH_CNT2 - BRCMF_MSGBUF_TX_FLUSH_CNT1;
 	while (brcmf_flowring_qlen(flow, flowid)) {
@@ -846,6 +860,7 @@ static int brcmf_msgbuf_tx_queue_data(struct brcmf_pub *drvr, int ifidx,
 {
 	struct brcmf_msgbuf *msgbuf = (struct brcmf_msgbuf *)drvr->proto->pd;
 	struct brcmf_flowring *flow = msgbuf->flow;
+	struct brcmf_commonring *commonring;
 	struct ethhdr *eh = (struct ethhdr *)(skb->data);
 	u32 flowid;
 	u32 queue_count;
@@ -861,7 +876,15 @@ static int brcmf_msgbuf_tx_queue_data(struct brcmf_pub *drvr, int ifidx,
 	/* The create response schedules pending packets after opening the
 	 * flow. Until then the DMA ring may not even have a depth yet.
 	 */
+	commonring = msgbuf->flowrings[flowid];
+	brcmf_commonring_lock(commonring);
+	if (!flow->rings[flowid] ||
+	    brcmf_flowring_lookup(flow, eh->h_dest, skb->priority, ifidx) != flowid) {
+		brcmf_commonring_unlock(commonring);
+		return -ENOENT;
+	}
 	queue_count = brcmf_flowring_enqueue(flow, flowid, skb);
+	brcmf_commonring_unlock(commonring);
 	if (!queue_count)
 		return 0;
 
@@ -1321,7 +1344,7 @@ brcmf_msgbuf_process_flow_ring_create_response(struct brcmf_msgbuf *msgbuf,
 
 	if (status) {
 		bphy_err(drvr, "Flowring creation failed, code %d\n", status);
-		brcmf_msgbuf_remove_flowring(msgbuf, flowid);
+		brcmf_msgbuf_remove_flowring(msgbuf, flowid, false);
 		return;
 	}
 	brcmf_dbg(MSGBUF, "Flowring %d Create response status %d\n", flowid,
@@ -1353,14 +1376,15 @@ brcmf_msgbuf_process_flow_ring_delete_response(struct brcmf_msgbuf *msgbuf,
 
 	if (status) {
 		bphy_err(drvr, "Flowring deletion failed, code %d\n", status);
-		brcmf_flowring_delete(msgbuf->flow, flowid);
+		return;
+	}
+	if (!brcmf_msgbuf_remove_flowring(msgbuf, flowid, true)) {
+		atomic_inc(&msgbuf->deletes_ignored);
 		return;
 	}
 	atomic_inc(&msgbuf->deletes_done);
 	brcmf_dbg(MSGBUF, "Flowring %d Delete response status %d\n", flowid,
 		  status);
-
-	brcmf_msgbuf_remove_flowring(msgbuf, flowid);
 }
 
 
@@ -1488,9 +1512,16 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 	u8 ifidx;
 	int err;
 
-	/* make sure it is not in txflow */
+	if (drvr->bus_if->state != BRCMF_BUS_UP)
+		return;
+
 	brcmf_commonring_lock(commonring_del);
+	if (!flow->rings[flowid] || flow->rings[flowid]->status != RING_OPEN) {
+		brcmf_commonring_unlock(commonring_del);
+		return;
+	}
 	flow->rings[flowid]->status = RING_CLOSING;
+	ifidx = brcmf_flowring_ifidx_get(flow, flowid);
 	brcmf_commonring_unlock(commonring_del);
 
 	/*
@@ -1511,26 +1542,20 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 		}
 	}
 
-	/* no need to submit if firmware can not be reached */
-	if (drvr->bus_if->state != BRCMF_BUS_UP) {
-		brcmf_dbg(MSGBUF, "bus down, flowring will be removed\n");
-		brcmf_msgbuf_remove_flowring(msgbuf, flowid);
-		return;
-	}
-
 	commonring = msgbuf->commonrings[BRCMF_H2D_MSGRING_CONTROL_SUBMIT];
 	brcmf_commonring_lock(commonring);
 	ret_ptr = brcmf_commonring_reserve_for_write(commonring);
 	if (!ret_ptr) {
-		bphy_err(drvr, "FW unaware, flowring will be removed !!\n");
 		brcmf_commonring_unlock(commonring);
-		brcmf_msgbuf_remove_flowring(msgbuf, flowid);
+		brcmf_commonring_lock(commonring_del);
+		if (flow->rings[flowid] && flow->rings[flowid]->status == RING_CLOSING)
+			flow->rings[flowid]->status = RING_OPEN;
+		brcmf_commonring_unlock(commonring_del);
+		bphy_err(drvr, "No control ring space to delete flow %u\n", flowid);
 		return;
 	}
 
 	delete = (struct msgbuf_tx_flowring_delete_req *)ret_ptr;
-
-	ifidx = brcmf_flowring_ifidx_get(msgbuf->flow, flowid);
 
 	delete->msg.msgtype = MSGBUF_TYPE_FLOW_RING_DELETE;
 	delete->msg.ifidx = ifidx;
@@ -1544,12 +1569,24 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 	brcmf_dbg(MSGBUF, "Send Flow Delete Req flow ID %d, ifindex %d\n",
 		  flowid, ifidx);
 
+	/*
+	 * The control write publishes the delete to firmware. Arm completion
+	 * first and retain the mapping if the write fails after publication.
+	 */
+	spin_lock_nested(&commonring_del->lock, SINGLE_DEPTH_NESTING);
+	if (!flow->rings[flowid] || flow->rings[flowid]->status != RING_CLOSING) {
+		spin_unlock(&commonring_del->lock);
+		brcmf_commonring_write_cancel(commonring, 1);
+		brcmf_commonring_unlock(commonring);
+		return;
+	}
+	flow->rings[flowid]->status = RING_DELETE_PENDING;
+	spin_unlock(&commonring_del->lock);
+
 	err = brcmf_commonring_write_complete(commonring);
 	brcmf_commonring_unlock(commonring);
-	if (err) {
-		bphy_err(drvr, "Failed to submit RING_DELETE, flowring will be removed\n");
-		brcmf_msgbuf_remove_flowring(msgbuf, flowid);
-	}
+	if (err)
+		bphy_err(drvr, "Failed to submit delete for flow %u\n", flowid);
 }
 
 #ifdef DEBUG
@@ -1566,9 +1603,10 @@ static int brcmf_msgbuf_stats_read(struct seq_file *seq, void *data)
 
 	for (i = 0; i < msgbuf->tx_pktids->array_size; i++)
 		active += !!atomic_read(&msgbuf->tx_pktids->array[i].allocated);
-	seq_printf(seq, "async %u, deletes %d, ack %d, late %d, txids %u\n",
+	seq_printf(seq, "async %u, deletes %d, ack %d, ignored %d, late %d, txids %u\n",
 		   msgbuf->async_delete, atomic_read(&msgbuf->deletes_sent),
 		   atomic_read(&msgbuf->deletes_done),
+		   atomic_read(&msgbuf->deletes_ignored),
 		   atomic_read(&msgbuf->late_tx), active);
 
 	commonring = msgbuf->commonrings[BRCMF_H2D_MSGRING_CONTROL_SUBMIT];
@@ -1591,12 +1629,13 @@ static int brcmf_msgbuf_stats_read(struct seq_file *seq, void *data)
 		   BRCMF_H2D_TXFLOWRING_MAX_ITEM);
 	seq_puts(seq, "Active flowrings:\n");
 	for (i = 0; i < msgbuf->flow->nrofrings; i++) {
-		if (!msgbuf->flow->rings[i])
-			continue;
-		ring = msgbuf->flow->rings[i];
-		if (ring->status != RING_OPEN)
-			continue;
 		commonring = msgbuf->flowrings[i];
+		brcmf_commonring_lock(commonring);
+		ring = msgbuf->flow->rings[i];
+		if (!ring || ring->status != RING_OPEN) {
+			brcmf_commonring_unlock(commonring);
+			continue;
+		}
 		hash = &msgbuf->flow->hash[ring->hash_id];
 		seq_printf(seq, "id %3u: rp %4u, wp %4u, qlen %4u, blocked %u, pending %d\n"
 				"        ifidx %u, fifo %u, da %pM\n",
@@ -1604,6 +1643,7 @@ static int brcmf_msgbuf_stats_read(struct seq_file *seq, void *data)
 				skb_queue_len(&ring->skblist), ring->blocked,
 				atomic_read(&commonring->outstanding_tx),
 				hash->ifidx, hash->fifo, hash->mac);
+		brcmf_commonring_unlock(commonring);
 	}
 
 	return 0;
@@ -1755,6 +1795,7 @@ void brcmf_proto_msgbuf_detach(struct brcmf_pub *drvr)
 {
 	struct brcmf_msgbuf *msgbuf;
 	struct brcmf_msgbuf_work_item *work;
+	u16 flowid;
 
 	brcmf_dbg(TRACE, "Enter\n");
 	if (drvr->proto->pd) {
@@ -1767,10 +1808,11 @@ void brcmf_proto_msgbuf_detach(struct brcmf_pub *drvr)
 			list_del(&work->queue);
 			kfree(work);
 		}
+		destroy_workqueue(msgbuf->txflow_wq);
+		for (flowid = 0; flowid < msgbuf->max_flowrings; flowid++)
+			brcmf_msgbuf_remove_flowring(msgbuf, flowid, false);
 		kfree(msgbuf->flow_map);
 		kfree(msgbuf->txstatus_done_map);
-		if (msgbuf->txflow_wq)
-			destroy_workqueue(msgbuf->txflow_wq);
 
 		brcmf_flowring_detach(msgbuf->flow);
 		dma_free_coherent(drvr->bus_if->dev,

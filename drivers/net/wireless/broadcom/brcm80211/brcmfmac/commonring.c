@@ -19,6 +19,7 @@ void brcmf_commonring_register_cb(struct brcmf_commonring *commonring,
 				  int (*cr_write_rptr)(void *ctx),
 				  int (*cr_write_wptr)(void *ctx), void *ctx)
 {
+	spin_lock_init(&commonring->lock);
 	commonring->cr_ring_bell = cr_ring_bell;
 	commonring->cr_update_rptr = cr_update_rptr;
 	commonring->cr_update_wptr = cr_update_wptr;
@@ -34,10 +35,7 @@ void brcmf_commonring_config(struct brcmf_commonring *commonring, u16 depth,
 	commonring->depth = depth;
 	commonring->item_len = item_len;
 	commonring->buf_addr = buf_addr;
-	if (!commonring->inited) {
-		spin_lock_init(&commonring->lock);
-		commonring->inited = true;
-	}
+	commonring->was_full = false;
 	commonring->r_ptr = 0;
 	if (commonring->cr_write_rptr)
 		commonring->cr_write_rptr(commonring->cr_ctx);

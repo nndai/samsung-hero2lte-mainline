@@ -25,7 +25,6 @@ struct brcmf_commonring {
 
 	spinlock_t lock;
 	unsigned long flags;
-	bool inited;
 	bool was_full;
 
 	atomic_t outstanding_tx;
