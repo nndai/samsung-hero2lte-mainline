@@ -7969,7 +7969,9 @@ static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
 
 	WARN_ON_ONCE(task_rq(p) != rq);
 
-	if (rq->cfs.h_nr_queued <= 1)
+	/* A delayed dequeue is still queued, but cannot use a slice. */
+	if (IS_ENABLED(CONFIG_SCHED_SHORT_FAIR_SLICE) ?
+	    rq->cfs.h_nr_runnable <= 1 : rq->cfs.h_nr_queued <= 1)
 		return;
 
 	/*
@@ -8184,6 +8186,8 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 
 	if (flags & ENQUEUE_DELAYED) {
 		requeue_delayed_entity(cfs_rq, se);
+		if (IS_ENABLED(CONFIG_SCHED_SHORT_FAIR_SLICE))
+			hrtick_update(rq);
 		return;
 	}
 

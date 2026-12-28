@@ -2430,6 +2430,11 @@ static inline void ufshcd_send_command(struct ufs_hba *hba,
 		if (hba->vops && hba->vops->setup_xfer_req)
 			hba->vops->setup_xfer_req(hba, tag,
 						  ufshcd_is_scsi_cmd(cmd));
+		/* Publish the completion mode before ringing the doorbell. */
+		if (scsi_cmd_to_rq(cmd)->cmd_flags & REQ_POLLED)
+			__set_bit(tag, &hba->polled_reqs);
+		else if (unlikely(hba->polled_reqs))
+			__clear_bit(tag, &hba->polled_reqs);
 		__set_bit(tag, &hba->outstanding_reqs);
 		ufshcd_writel(hba, 1 << tag, REG_UTP_TRANSFER_REQ_DOOR_BELL);
 		spin_unlock_irqrestore(&hba->outstanding_lock, flags);
@@ -3020,11 +3025,21 @@ static void ufshcd_setup_scsi_cmd(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 
 	__ufshcd_setup_cmd(hba, cmd, lun, tag);
 	lrbp->intr_cmd = !ufshcd_is_intr_aggr_allowed(hba);
-	/* Use queue occupancy as a hint only. Never delay flushes or writes. */
-	if (hba->read_aggr_timeout &&
-	    (req_op(scsi_cmd_to_rq(cmd)) != REQ_OP_READ ||
-	     hweight_long(READ_ONCE(hba->outstanding_reqs)) < 4))
-		lrbp->intr_cmd = true;
+	if (hba->read_aggr_timeout) {
+		struct request *rq = scsi_cmd_to_rq(cmd);
+
+		/*
+		 * Only batch small, queued reads. A bulk transfer can already
+		 * take longer than the aggregation timeout. Don't hold up
+		 * metadata, recovery, swap or latency-sensitive requests.
+		 * Occupancy is a hint, not a synchronization requirement.
+		 */
+		if (req_op(rq) != REQ_OP_READ || blk_rq_bytes(rq) > SZ_64K ||
+		    (rq->cmd_flags & (REQ_META | REQ_PRIO | REQ_SWAP)) ||
+		    IOPRIO_PRIO_CLASS(req_get_ioprio(rq)) == IOPRIO_CLASS_RT ||
+		    hweight_long(READ_ONCE(hba->outstanding_reqs)) < 4)
+			lrbp->intr_cmd = true;
+	}
 	lrbp->req_abort_skip = false;
 
 	ufshcd_comp_scsi_upiu(hba, cmd);
@@ -6135,25 +6150,6 @@ enum {
 	UFSHCD_POLL_FROM_INTERRUPT_CONTEXT = -1
 };
 
-static void ufshcd_clear_polled(struct ufs_hba *hba,
-				unsigned long *completed_reqs)
-{
-	int tag;
-
-	for_each_set_bit(tag, completed_reqs, hba->nutrs) {
-		struct scsi_cmnd *cmd = scsi_host_find_tag(hba->host, tag);
-
-		if (!cmd)
-			continue;
-		if (scsi_cmd_to_rq(cmd)->cmd_flags & REQ_POLLED)
-			__clear_bit(tag, completed_reqs);
-	}
-}
-
-/*
- * Return: > 0 if one or more commands have been completed or 0 if no
- * requests have been completed.
- */
 static int ufshcd_poll(struct Scsi_Host *shost, unsigned int queue_num)
 {
 	struct ufs_hba *hba = shost_priv(shost);
@@ -6170,13 +6166,11 @@ static int ufshcd_poll(struct Scsi_Host *shost, unsigned int queue_num)
 	spin_lock_irqsave(&hba->outstanding_lock, flags);
 	tr_doorbell = ufshcd_readl(hba, REG_UTP_TRANSFER_REQ_DOOR_BELL);
 	completed_reqs = ~tr_doorbell & hba->outstanding_reqs;
-	WARN_ONCE(completed_reqs & ~hba->outstanding_reqs,
-		  "completed: %#lx; outstanding: %#lx\n", completed_reqs,
-		  hba->outstanding_reqs);
-	if (queue_num == UFSHCD_POLL_FROM_INTERRUPT_CONTEXT) {
-		/* Do not complete polled requests from interrupt context. */
-		ufshcd_clear_polled(hba, &completed_reqs);
-	}
+	/* Avoid looking up every SCSI tag twice on the IRQ path. */
+	if (queue_num == UFSHCD_POLL_FROM_INTERRUPT_CONTEXT)
+		completed_reqs &= ~hba->polled_reqs;
+	else
+		hba->polled_reqs &= ~completed_reqs;
 	hba->outstanding_reqs &= ~completed_reqs;
 	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
 
@@ -8308,6 +8302,7 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
 	 */
 	spin_lock_irqsave(&hba->outstanding_lock, flags);
 	outstanding = __test_and_clear_bit(tag, &hba->outstanding_reqs);
+	__clear_bit(tag, &hba->polled_reqs);
 	spin_unlock_irqrestore(&hba->outstanding_lock, flags);
 
 	if (outstanding)
@@ -9755,6 +9750,7 @@ static enum scsi_timeout_action ufshcd_eh_timed_out(struct scsi_cmnd *scmd)
 
 			spin_lock_irqsave(&hba->outstanding_lock, flags);
 			__clear_bit(rq->tag, &hba->outstanding_reqs);
+			__clear_bit(rq->tag, &hba->polled_reqs);
 			spin_unlock_irqrestore(&hba->outstanding_lock, flags);
 		}
 

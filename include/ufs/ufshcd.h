@@ -976,7 +976,8 @@ enum ufshcd_mcq_opr {
  * @pm_op_in_progress: whether or not a PM operation is in progress.
  * @ahit: value of Auto-Hibernate Idle Timer register.
  * @outstanding_tasks: Bits representing outstanding task requests
- * @outstanding_lock: Protects @outstanding_reqs.
+ * @outstanding_lock: Protects @outstanding_reqs and @polled_reqs.
+ * @polled_reqs: Legacy doorbell tags reserved for polling, not IRQ completion
  * @outstanding_reqs: Bits representing outstanding transfer requests
  * @capabilities: UFS Controller Capabilities
  * @mcq_capabilities: UFS Multi Circular Queue capabilities
@@ -1137,6 +1138,7 @@ struct ufs_hba {
 	unsigned long outstanding_tasks;
 	spinlock_t outstanding_lock;
 	unsigned long outstanding_reqs;
+	unsigned long polled_reqs;
 
 	u32 capabilities;
 	int nutrs;

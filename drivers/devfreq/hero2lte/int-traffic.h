@@ -43,7 +43,7 @@ MODULE_PARM_DESC(traffic_khz, "Active INT traffic vote before ECT and boot floor
  */
 static struct freq_qos_request io_qos;
 static struct cpufreq_policy *io_policy;
-static unsigned long io_until, sync_until;
+static unsigned long io_until, sync_until, journal_until;
 static unsigned int sync_count;
 static bool sync_boost = true;
 module_param(sync_boost, bool, 0644);
@@ -114,6 +114,12 @@ static void traffic_update(struct work_struct *work)
 	} else {
 		sync_until = 0;
 	}
+	if (journal_until && time_before(now, journal_until)) {
+		cpu_khz = 1586000;
+		delay = min_not_zero(delay, journal_until - now);
+	} else {
+		journal_until = 0;
+	}
 	if (delay)
 		mod_delayed_work(system_freezable_wq, &traffic_work, delay);
 	spin_unlock_irqrestore(&traffic_lock, flags);
@@ -152,9 +158,22 @@ static void traffic_account(enum traffic_source source, unsigned int bytes, bool
 	 * and leave the durability and ordering of each flush unchanged.
 	 */
 	if (source == UFS_TRAFFIC && !bytes) {
-		if (full_int && READ_ONCE(sync_boost) && ++sync_count == 4) {
+		if (!full_int || !READ_ONCE(sync_boost))
+			goto out;
+		/*
+		 * Let sparse syncs finish at the normal OPP. A sustained
+		 * stream of at least 16 flushes per window benefits from
+		 * a short extra A53 vote. Never change flush ordering.
+		 */
+		switch (++sync_count) {
+		case 4:
 			wake = !sync_until || time_after_eq(now, sync_until);
 			sync_until = now + msecs_to_jiffies(125);
+			break;
+		case 16:
+			wake = !journal_until || time_after_eq(now, journal_until);
+			journal_until = now + msecs_to_jiffies(125);
+			break;
 		}
 		goto out;
 	}

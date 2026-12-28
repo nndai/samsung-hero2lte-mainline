@@ -114,3 +114,18 @@ xạ UFS vào vùng RAM cao và các lần phải dùng SWIOTLB. Mã thoát 2 ng
 là kernel chưa cấp vùng đệm thử ở RAM cao, cần đo lại. Mã 0 yêu cầu
 có ánh xạ RAM cao, không có lần sao chép qua SWIOTLB và không có lỗi
 trên UFS hay ext4. Tất cả tệp tạm và phiên trace được dọn khi thoát.
+
+## Kiểm tra hoàn tất lệnh UFS trên #36
+
+Dùng fio hỗ trợ io_uring và libaio, có ít nhất 256 MiB trống trên
+/var/tmp. Chạy khi UFS không có lỗi và debugfs đã mount.
+
+```sh
+ssh ss7e 'sudo -n bash -s' < ufs-completion.sh
+```
+
+Hai tác vụ dùng chung bộ điều khiển UFS, mỗi tác vụ ghi ngẫu nhiên
+32 MiB vào tệp riêng rồi đọc và kiểm CRC32C. Một tác vụ dùng ngắt,
+tác vụ còn lại yêu cầu IOPOLL. Script kiểm tra bộ đếm lỗi UFS và ext4
+trước và sau, rồi xóa thư mục tạm. Cờ hipri yêu cầu polling ở tầng
+io_uring. Để xác nhận đường đi trong driver, cần theo dõi thêm bằng trace.

@@ -1009,8 +1009,12 @@ static inline void hrtick_schedule_exit(struct rq *rq)
 	if (rq->hrtick_sched & HRTICK_SCHED_START) {
 		rq->hrtick_time = ktime_add_ns(ktime_get(), rq->hrtick_delay);
 		hrtick_cond_restart(rq);
-	} else if (idle_rq(rq)) {
+	} else if (idle_rq(rq) ||
+		   (IS_ENABLED(CONFIG_SCHED_SHORT_FAIR_SLICE) &&
+		    rq->donor->sched_class == &fair_sched_class &&
+		    rq->cfs.h_nr_runnable <= 1)) {
 		/*
+		 * Drop a stale slice timer when the last competitor sleeps.
 		 * No need for using hrtimer_is_active(). The timer is CPU local
 		 * and interrupts are disabled, so the callback cannot be
 		 * running and the queued state is valid.
