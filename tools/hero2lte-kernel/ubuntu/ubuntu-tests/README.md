@@ -97,3 +97,20 @@ Mỗi vòng ghi 4 MiB vào cùng một tệp tạm trong
 Tệp tự đóng khi thoát. Dừng các tải I/O khác để UFS có thể nghỉ trong
 thời hạn 20 giây mỗi vòng. Thời gian đọc gồm cả lúc host thức dậy.
 Đo công suất pin riêng sau khi bài thử kết thúc.
+
+## Kiểm tra DMA của UFS trên bản full-bus từ #31
+
+Chạy lúc máy rảnh, giữ thiết lập hàng đợi mặc định và mount tracefs,
+debugfs. Lệnh sau dùng tệp tạm trên ext4 của sda19 và 16 MiB tmpfs.
+
+```sh
+ssh ss7e 'sudo -n bash -s' < ufs-dma.sh
+```
+
+Bài thử kiểm tra mỗi yêu cầu tối đa 512 KiB, mỗi đoạn DMA tối đa 4 KiB
+và scheduler mặc định `none`. Nó đối chiếu SHA-256 giữa ghi trực tiếp,
+đọc qua cache và chiều ngược lại. Một phiên trace riêng đếm các lần ánh
+xạ UFS vào vùng RAM cao và các lần phải dùng SWIOTLB. Mã thoát 2 nghĩa
+là kernel chưa cấp vùng đệm thử ở RAM cao, cần đo lại. Mã 0 yêu cầu
+có ánh xạ RAM cao, không có lần sao chép qua SWIOTLB và không có lỗi
+trên UFS hay ext4. Tất cả tệp tạm và phiên trace được dọn khi thoát.

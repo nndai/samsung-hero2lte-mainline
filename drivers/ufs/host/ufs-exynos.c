@@ -1190,7 +1190,8 @@ static int exynos_ufs_post_link(struct ufs_hba *hba)
 
 	hci_writel(ufs, 0xa, HCI_DATA_REORDER);
 
-	if (hba->caps & UFSHCD_CAP_CRYPTO)
+	if ((hba->caps & UFSHCD_CAP_CRYPTO) ||
+	    (ufs->opts & EXYNOS_UFS_OPT_PREFETCH_PRDT))
 		val |= PRDT_PREFETCH_EN;
 	hci_writel(ufs, val, HCI_TXPRDT_ENTRY_SIZE);
 
@@ -2277,6 +2278,33 @@ static const struct exynos_ufs_drv_data exynos_ufs_drvs = {
 #define EXYNOS8890_FMP_SMU_OFF		0x0
 #define EXYNOS8890_UFS_FMP_BASE		0x155a2000
 
+/*
+ * Samsung's FSYS0 UFS port snoops reads and writes independently. Never
+ * let the DMA API skip cache maintenance unless both bits are latched.
+ * Older non-coherent DTs retain the original firmware configuration.
+ */
+static int exynos8890_ufs_iocc(struct exynos_ufs *ufs)
+{
+	struct device *dev = ufs->hba->dev;
+	unsigned int val;
+	int ret;
+
+	if (!ufs->iocc_val)
+		return 0;
+	if (!ufs->sysreg || ufs->iocc_offset != 0x700)
+		return dev_err_probe(dev, -EINVAL, "missing FSYS0 UFS SYSREG\n");
+
+	ret = exynos_ufs_shareability(ufs);
+	if (!ret)
+		ret = regmap_read(ufs->sysreg, ufs->iocc_offset, &val);
+	if (!ret && (val & ufs->iocc_mask) != ufs->iocc_val)
+		ret = -EIO;
+	if (ret)
+		return dev_err_probe(dev, ret, "UFS snoop setup failed\n");
+
+	return 0;
+}
+
 static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 {
 	struct ufs_hba *hba = ufs->hba;
@@ -2323,7 +2351,17 @@ static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 		hba->caps |= UFSHCD_CAP_RPM_AUTOSUSPEND;
 	}
 
-	return 0;
+	if (ufs->iocc_val && of_machine_is_compatible("samsung,hero2lte")) {
+		/*
+		 * Samsung uses 512 KiB transfers and PRDT prefetch on 8890.
+		 * Keep one PRDT entry per 4 KiB data unit even without FMP.
+		 */
+		ufs->opts |= EXYNOS_UFS_OPT_PREFETCH_PRDT;
+		hba->host->max_sectors = SZ_512K / SECTOR_SIZE;
+		hba->host->no_sched_by_default = true;
+	}
+
+	return exynos8890_ufs_iocc(ufs);
 }
 
 /*
@@ -2425,6 +2463,7 @@ static const struct exynos_ufs_drv_data exynos8890_ufs_drvs = {
 				  EXYNOS_UFS_OPT_SKIP_CONNECTION_ESTAB |
 				  EXYNOS_UFS_OPT_USE_SW_HIBERN8_TIMER |
 				  EXYNOS_UFS_OPT_UFSPR_SECURE,
+	.iocc_mask		= GENMASK(17, 16),
 	.drv_init		= exynos8890_ufs_drv_init,
 	.pre_link		= exynos8890_ufs_pre_link,
 	.post_link		= exynos8890_ufs_post_link,

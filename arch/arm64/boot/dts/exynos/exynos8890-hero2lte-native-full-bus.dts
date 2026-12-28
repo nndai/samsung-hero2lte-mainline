@@ -3,7 +3,6 @@
 
 / {
 	/delete-property/ samsung,hero2lte-unused-rails-off;
-
 	/* Samsung INT domain IDs, ECT CPU limits and 14170 BUS3 sequence. */
 	samsung,hero2lte-full-bus-dvfs;
 	/* Above the 128/40 Mbit/s entry votes: UFS mid/high, Wi-Fi mid/high. */
@@ -14,7 +13,22 @@
 	samsung,hero2lte-media-clock-gating;
 };
 
+/* Identity map both DRAM banks for UFS only. */
+&ufs_bus {
+	dma-ranges;
+};
+
+&soc {
+	sysreg_fsys0: syscon@10e50000 {
+		compatible = "samsung,exynos8890-sysreg", "syscon";
+		reg = <0x10e50000 0x1000>;
+		clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_PCLK_SYSREG_FSYS0>;
+	};
+};
+
 &ufs {
+	samsung,sysreg = <&sysreg_fsys0 0x700>;
+	dma-coherent;
 	samsung,hero2lte-ufs-idle;
 };
 
