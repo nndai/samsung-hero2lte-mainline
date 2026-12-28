@@ -3020,6 +3020,11 @@ static void ufshcd_setup_scsi_cmd(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 
 	__ufshcd_setup_cmd(hba, cmd, lun, tag);
 	lrbp->intr_cmd = !ufshcd_is_intr_aggr_allowed(hba);
+	/* Use queue occupancy as a hint only. Never delay flushes or writes. */
+	if (hba->read_aggr_timeout &&
+	    (req_op(scsi_cmd_to_rq(cmd)) != REQ_OP_READ ||
+	     hweight_long(READ_ONCE(hba->outstanding_reqs)) < 4))
+		lrbp->intr_cmd = true;
 	lrbp->req_abort_skip = false;
 
 	ufshcd_comp_scsi_upiu(hba, cmd);
@@ -5214,10 +5219,17 @@ int ufshcd_make_hba_operational(struct ufs_hba *hba)
 	ufshcd_enable_intr(hba, UFSHCD_ENABLE_INTRS);
 
 	/* Configure interrupt aggregation */
-	if (ufshcd_is_intr_aggr_allowed(hba))
-		ufshcd_config_intr_aggr(hba, hba->nutrs - 1, INT_AGGR_DEF_TO);
-	else
+	if (ufshcd_is_intr_aggr_allowed(hba)) {
+		u8 count = hba->nutrs - 1;
+
+		/* Bound completion latency for the read-only batching policy. */
+		if (hba->read_aggr_timeout)
+			count = min_t(u8, count, 2);
+		ufshcd_config_intr_aggr(hba, count,
+					hba->read_aggr_timeout ?: INT_AGGR_DEF_TO);
+	} else {
 		ufshcd_disable_intr_aggr(hba);
+	}
 
 	/* Configure UTRL and UTMRL base address registers */
 	ufshcd_writel(hba, lower_32_bits(hba->utrdl_dma_addr),

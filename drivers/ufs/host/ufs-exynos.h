@@ -247,6 +247,7 @@ struct exynos_ufs {
 #define EXYNOS_UFS_OPT_TIMER_TICK_SELECT	BIT(7)
 #define EXYNOS_UFS_OPT_KEEP_LINK_CLOCKS		BIT(8)
 #define EXYNOS_UFS_OPT_PREFETCH_PRDT		BIT(9)
+#define EXYNOS_UFS_OPT_SKIP_REDUNDANT_NEXUS	BIT(10)
 };
 
 #define for_each_ufs_rx_lane(ufs, i) \

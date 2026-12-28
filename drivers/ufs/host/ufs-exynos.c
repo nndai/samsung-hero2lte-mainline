@@ -995,7 +995,11 @@ static void exynos_ufs_specify_nexus_t_xfer_req(struct ufs_hba *hba,
 	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
 	u32 type;
 
-	type =  hci_readl(ufs, HCI_UTRL_NEXUS_TYPE);
+	type = hci_readl(ufs, HCI_UTRL_NEXUS_TYPE);
+	/* Under outstanding_lock, a reused SCSI tag usually needs no write. */
+	if ((ufs->opts & EXYNOS_UFS_OPT_SKIP_REDUNDANT_NEXUS) &&
+	    !!(type & BIT(tag)) == is_scsi_cmd)
+		return;
 
 	if (is_scsi_cmd)
 		hci_writel(ufs, type | (1 << tag), HCI_UTRL_NEXUS_TYPE);
@@ -2356,9 +2360,14 @@ static int exynos8890_ufs_drv_init(struct exynos_ufs *ufs)
 		 * Samsung uses 512 KiB transfers and PRDT prefetch on 8890.
 		 * Keep one PRDT entry per 4 KiB data unit even without FMP.
 		 */
-		ufs->opts |= EXYNOS_UFS_OPT_PREFETCH_PRDT;
+		ufs->opts |= EXYNOS_UFS_OPT_PREFETCH_PRDT |
+			     EXYNOS_UFS_OPT_SKIP_REDUNDANT_NEXUS;
 		hba->host->max_sectors = SZ_512K / SECTOR_SIZE;
 		hba->host->no_sched_by_default = true;
+
+		/* Samsung 8890 uses one 20 us interval and automatic reset. */
+		hba->read_aggr_timeout = 1;
+		hba->caps |= UFSHCD_CAP_INTR_AGGR;
 	}
 
 	return exynos8890_ufs_iocc(ufs);

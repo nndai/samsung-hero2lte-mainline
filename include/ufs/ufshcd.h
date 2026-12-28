@@ -980,6 +980,7 @@ enum ufshcd_mcq_opr {
  * @outstanding_reqs: Bits representing outstanding transfer requests
  * @capabilities: UFS Controller Capabilities
  * @mcq_capabilities: UFS Multi Circular Queue capabilities
+ * @read_aggr_timeout: Nonzero timeout for queued reads only, in HCI ticks
  * @nutrs: Transfer Request Queue depth supported by controller
  * @nortt: Max outstanding RTTs supported by controller
  * @nutmrs: Task Management Queue depth supported by controller
@@ -1143,6 +1144,7 @@ struct ufs_hba {
 	u32 mcq_capabilities;
 	int nutmrs;
 	u32 ufs_version;
+	u8 read_aggr_timeout;
 	const struct ufs_hba_variant_ops *vops;
 	struct ufs_hba_variant_params *vps;
 	void *priv;

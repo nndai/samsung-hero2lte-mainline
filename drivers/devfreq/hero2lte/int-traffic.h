@@ -6,6 +6,7 @@
  */
 #if IS_BUILTIN(CONFIG_EXYNOS8890_HERO2LTE_INT) && IS_ENABLED(CONFIG_TRACEPOINTS)
 #include <linux/blk-mq.h>
+#include <linux/cpufreq.h>
 #include <linux/netdevice.h>
 #include <trace/events/block.h>
 #include <trace/events/net.h>
@@ -34,12 +35,54 @@ static u32 traffic_voted;
 module_param_named(traffic_khz, traffic_voted, uint, 0444);
 MODULE_PARM_DESC(traffic_khz, "Active INT traffic vote before ECT and boot floors");
 
+/*
+ * Adapt the Samsung 3.18 throughput monitor to short journal bursts.
+ * Eight small writes in 100 ms can saturate a synchronous writer without
+ * ever crossing the INT byte threshold. Also cover high IOPS bursts
+ * on the same IRQ cluster, without boosting isolated or bulk reads.
+ */
+static struct freq_qos_request io_qos;
+static struct cpufreq_policy *io_policy;
+static unsigned long io_until;
+static unsigned int small_writes, small_reads;
+
+static void release_io_floor(void)
+{
+	if (io_policy) {
+		freq_qos_remove_request(&io_qos);
+		cpufreq_cpu_put(io_policy);
+		io_policy = NULL;
+	}
+}
+
+static void update_io_floor(bool active)
+{
+	struct cpufreq_policy *policy;
+
+	if (!active) {
+		release_io_floor();
+		return;
+	}
+	if (io_policy)
+		return;
+
+	policy = cpufreq_cpu_get(0);
+	if (!policy)
+		return;
+	if (freq_qos_add_request(&policy->constraints, &io_qos,
+				 FREQ_QOS_MIN, 962000) < 0)
+		cpufreq_cpu_put(policy);
+	else
+		io_policy = policy;
+}
+
 static void traffic_update(struct work_struct *work);
 static DECLARE_DELAYED_WORK(traffic_work, traffic_update);
 
 static void traffic_update(struct work_struct *work)
 {
-	unsigned long flags, now;
+	unsigned long flags, now, delay = 0;
+	bool boost;
 	u32 khz = 0;
 	int ret, i;
 
@@ -48,13 +91,20 @@ static void traffic_update(struct work_struct *work)
 	for (i = TRAFFIC_HIGH; i >= 0; i--) {
 		if (traffic_until[i] && time_before(now, traffic_until[i])) {
 			khz = full_int ? traffic_khz[i] : profile.initial_freq / HZ_PER_KHZ;
-			mod_delayed_work(system_freezable_wq, &traffic_work,
-					 traffic_until[i] - now);
+			delay = traffic_until[i] - now;
 			break;
 		}
 		traffic_until[i] = 0;
 	}
+	boost = io_until && time_before(now, io_until);
+	if (boost)
+		delay = min_not_zero(delay, io_until - now);
+	else
+		io_until = 0;
+	if (delay)
+		mod_delayed_work(system_freezable_wq, &traffic_work, delay);
 	spin_unlock_irqrestore(&traffic_lock, flags);
+	update_io_floor(boost);
 	if (traffic_voted == khz)
 		return;
 	ret = dev_pm_qos_update_request(&traffic_qos, khz);
@@ -64,7 +114,7 @@ static void traffic_update(struct work_struct *work)
 		WRITE_ONCE(traffic_voted, khz);
 }
 
-static void traffic_account(enum traffic_source source, unsigned int bytes)
+static void traffic_account(enum traffic_source source, unsigned int bytes, bool write)
 {
 	struct traffic_window *window = &traffic_windows[source];
 	unsigned long flags, now;
@@ -77,6 +127,16 @@ static void traffic_account(enum traffic_source source, unsigned int bytes)
 		window->start = now;
 		window->bytes = 0;
 		window->next = 0;
+		if (source == UFS_TRAFFIC) {
+			small_writes = 0;
+			small_reads = 0;
+		}
+	}
+	if (source == UFS_TRAFFIC && full_int && bytes <= SZ_16K &&
+	    (write ? ++small_writes == 8 : ++small_reads == 384)) {
+		if (!io_until || time_after_eq(now, io_until))
+			wake = true;
+		io_until = now + msecs_to_jiffies(200);
 	}
 	if (window->next == TRAFFIC_TIERS)
 		goto out;
@@ -89,9 +149,9 @@ static void traffic_account(enum traffic_source source, unsigned int bytes)
 			wake = true;
 		*until = now + msecs_to_jiffies(TRAFFIC_HOLD_MS);
 	}
+out:
 	if (wake)
 		mod_delayed_work(system_freezable_wq, &traffic_work, 0);
-out:
 	spin_unlock_irqrestore(&traffic_lock, flags);
 }
 
@@ -104,7 +164,7 @@ static void traffic_block(void *data, struct request *rq, blk_status_t error,
 		return;
 	for (dev = disk_to_dev(rq->q->disk); dev; dev = dev->parent) {
 		if (dev->of_node == traffic_ufs) {
-			traffic_account(UFS_TRAFFIC, bytes);
+			traffic_account(UFS_TRAFFIC, bytes, req_op(rq) == REQ_OP_WRITE);
 			return;
 		}
 	}
@@ -113,14 +173,14 @@ static void traffic_block(void *data, struct request *rq, blk_status_t error,
 static void traffic_rx(void *data, struct sk_buff *skb)
 {
 	if (skb->dev->ieee80211_ptr)
-		traffic_account(WIFI_TRAFFIC, skb->len);
+		traffic_account(WIFI_TRAFFIC, skb->len, false);
 }
 
 static void traffic_tx(void *data, struct sk_buff *skb, int rc,
 		       struct net_device *dev, unsigned int length)
 {
 	if (rc == NETDEV_TX_OK && dev->ieee80211_ptr)
-		traffic_account(WIFI_TRAFFIC, length);
+		traffic_account(WIFI_TRAFFIC, length, false);
 }
 
 static int hero_int_traffic_start(void)
@@ -176,6 +236,7 @@ unregister_block:
 	unregister_trace_block_rq_complete(traffic_block, NULL);
 	tracepoint_synchronize_unregister();
 	cancel_delayed_work_sync(&traffic_work);
+	release_io_floor();
 remove_request:
 	dev_pm_qos_remove_request(&traffic_qos);
 put_node:
@@ -193,6 +254,7 @@ static void hero_int_traffic_stop(void)
 	unregister_trace_block_rq_complete(traffic_block, NULL);
 	tracepoint_synchronize_unregister();
 	cancel_delayed_work_sync(&traffic_work);
+	release_io_floor();
 	dev_pm_qos_remove_request(&traffic_qos);
 	of_node_put(traffic_ufs);
 }
