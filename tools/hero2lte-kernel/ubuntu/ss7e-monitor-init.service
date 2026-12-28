@@ -1,0 +1,7 @@
+[Unit]
+Description=Initialize Web Monitor credentials for this S7 edge
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/ss7e-monitor-init
