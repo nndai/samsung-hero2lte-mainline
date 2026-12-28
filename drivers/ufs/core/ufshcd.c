@@ -9547,6 +9547,21 @@ static int ufshcd_post_device_init(struct ufs_hba *hba)
 	if (!IS_ENABLED(CONFIG_SCSI_UFS_READ_ONLY)) {
 		ufshcd_force_reset_auto_bkops(hba);
 		ufshcd_set_timestamp_attr(hba);
+	} else if (IS_ENABLED(CONFIG_SCSI_UFS_HERO2LTE_DUALBOOT) &&
+		   of_machine_is_compatible("samsung,hero2lte")) {
+		bool enabled;
+		u32 status;
+
+		/*
+		 * Firmware can leave BKOPS enabled. Observe it after link
+		 * startup or reset without granting write access to UFS
+		 * flags or taking over the core's suspend-time policy.
+		 */
+		if (!ufshcd_query_flag_retry(hba, UPIU_QUERY_OPCODE_READ_FLAG,
+					     QUERY_FLAG_IDN_BKOPS_EN, 0, &enabled) &&
+		    !ufshcd_get_bkops_status(hba, &status))
+			dev_info(hba->dev, "BKOPS enabled=%u status=%u\n",
+				 enabled, status);
 	}
 
 	if (!hba->max_pwr_info.is_valid)

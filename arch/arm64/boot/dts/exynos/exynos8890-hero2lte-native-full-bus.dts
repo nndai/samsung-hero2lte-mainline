@@ -27,6 +27,12 @@
 };
 
 &ufs {
+	/* UniPro configuration has its own 132 MHz clock on Exynos8890. */
+	clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_ACLK_UFS_LINK_EMBEDDED>,
+		 <&cmu_fsys0 CLK_GOUT_FSYS0_SCLK_UFSUNIPRO_EMBEDDED>,
+		 <&cmu_fsys0 CLK_GOUT_FSYS0_SCLK_UFSUNIPRO_EMBEDDED_CFG>;
+	clock-names = "core_clk", "sclk_unipro_main", "sclk_ufsunipro20_cfg";
+	freq-table-hz = <0 0>, <0 0>, <0 0>;
 	samsung,sysreg = <&sysreg_fsys0 0x700>;
 	dma-coherent;
 	samsung,hero2lte-ufs-idle;

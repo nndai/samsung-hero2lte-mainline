@@ -560,6 +560,8 @@ static int exynos_ufs_get_clk_info(struct exynos_ufs *ufs)
 				ufs->clk_hci_core = clki->clk;
 			else if (!strcmp(clki->name, "sclk_unipro_main"))
 				ufs->clk_unipro_main = clki->clk;
+			else if (!strcmp(clki->name, "sclk_ufsunipro20_cfg"))
+				ufs->clk_apb = clki->clk;
 		}
 	}
 
@@ -570,7 +572,18 @@ static int exynos_ufs_get_clk_info(struct exynos_ufs *ufs)
 	}
 
 	ufs->mclk_rate = clk_get_rate(ufs->clk_unipro_main);
-	pclk_rate = clk_get_rate(ufs->clk_hci_core);
+	/*
+	 * 8890 has a separate UniPro configuration clock. Samsung uses
+	 * this source for PCS and interrupt timing, without programming
+	 * the HCI APB divider. Older DTs only supply the link clock.
+	 */
+	if (ufs->clk_apb) {
+		pclk_rate = clk_get_rate(ufs->clk_apb);
+		ufs->opts &= ~EXYNOS_UFS_OPT_HAS_APB_CLK_CTRL;
+		ufs->pclk_avail_max = 133000000;
+	} else {
+		pclk_rate = clk_get_rate(ufs->clk_hci_core);
+	}
 	f_min = ufs->pclk_avail_min;
 	f_max = ufs->pclk_avail_max;
 

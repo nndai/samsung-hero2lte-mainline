@@ -57,3 +57,12 @@ config HZ
 
 config SCHED_HRTICK
 	def_bool HIGH_RES_TIMERS
+
+config SCHED_SHORT_FAIR_SLICE
+	bool "Use unscaled fair slices with high-resolution preemption"
+	depends on SCHED_HRTICK && !HRTIMER_REARM_DEFERRED
+	help
+	  Keep the fair scheduler's base slice at 700 us regardless of CPU
+	  count and use high-resolution ticks for competing fair tasks.
+	  This reduces latency under mixed CPU and I/O load at the cost of
+	  more timer interrupts and context switches under contention.
