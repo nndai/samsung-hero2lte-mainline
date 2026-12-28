@@ -53,7 +53,8 @@ struct sugov_cpu {
 	unsigned long		bw_min;
 	unsigned long		bw_max;
 
-	/* The field below is for single-CPU policies only: */
+	/* Start of a continuously busy interval on shared-ramp policies. */
+	u64			busy_since;
 #ifdef CONFIG_NO_HZ_COMMON
 	unsigned long		saved_idle_calls;
 #endif
@@ -529,6 +530,22 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 		boost = sugov_iowait_apply(j_sg_cpu, time, max_cap);
 		sugov_get_util(j_sg_cpu, boost);
 
+		/*
+		 * M1 can spend tens of milliseconds at its lowest OPP while
+		 * frequency-invariant PELT catches up. Use a hispeed step only
+		 * after consecutive busy ticks. Preserve the thermal, policy
+		 * and utilization caps and drop the hint on idle entry.
+		 */
+		if (policy->shared_ramp && j_sg_cpu->busy_since &&
+		    time - j_sg_cpu->last_update <= 2 * TICK_NSEC &&
+		    j_sg_cpu->bw_max >= max_cap && READ_ONCE(cpu_rq(j)->nr_running)) {
+			u64 busy = time - j_sg_cpu->busy_since;
+
+			if (busy >= 24 * NSEC_PER_MSEC)
+				util = max_cap;
+			else if (busy >= 8 * NSEC_PER_MSEC)
+				util = max(util, max_cap * 3 / 4);
+		}
 		util = max(j_sg_cpu->util, util);
 		if (policy->shared_ramp && j_sg_cpu->util >= max_cap / 4 &&
 		    j_sg_cpu->bw_max >= max_cap && READ_ONCE(cpu_rq(j)->nr_running)) {
@@ -558,6 +575,12 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 	unsigned int next_f;
 
 	raw_spin_lock(&sg_policy->update_lock);
+
+	if (sg_policy->policy->shared_ramp) {
+		if (!sugov_hold_freq(sg_cpu) || !sg_cpu->busy_since ||
+		    time - sg_cpu->last_update > 2 * TICK_NSEC)
+			sg_cpu->busy_since = time;
+	}
 
 	sugov_iowait_boost(sg_cpu, time, flags);
 	sg_cpu->last_update = time;

@@ -13,6 +13,31 @@
 	samsung,hero2lte-media-clock-gating;
 };
 
+/* The two clusters have separate unified L2 caches, not one shared LLC. */
+/ {
+	apollo_l2: l2-cache-apollo {
+		compatible = "cache";
+		cache-level = <2>;
+		cache-unified;
+	};
+
+	mongoose_l2: l2-cache-mongoose {
+		compatible = "cache";
+		cache-level = <2>;
+		cache-unified;
+	};
+};
+
+&cpu0 { next-level-cache = <&apollo_l2>; };
+&cpu1 { next-level-cache = <&apollo_l2>; };
+&cpu2 { next-level-cache = <&apollo_l2>; };
+&cpu3 { next-level-cache = <&apollo_l2>; };
+
+&m1_cpu0 { next-level-cache = <&mongoose_l2>; };
+&m1_cpu1 { next-level-cache = <&mongoose_l2>; };
+&m1_cpu2 { next-level-cache = <&mongoose_l2>; };
+&m1_cpu3 { next-level-cache = <&mongoose_l2>; };
+
 /* Identity map both DRAM banks for UFS only. */
 &ufs_bus {
 	dma-ranges;

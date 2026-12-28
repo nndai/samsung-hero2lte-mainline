@@ -6328,6 +6328,13 @@ void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
 	}
 }
 
+static inline bool short_wake_task(struct task_struct *p)
+{
+	return IS_ENABLED(CONFIG_SCHED_SHORT_FAIR_SLICE) &&
+		normal_policy(p->policy) && !p->se.custom_slice &&
+		p->se.sum_exec_runtime && task_util_est(p) < SCHED_CAPACITY_SCALE / 8;
+}
+
 static void
 place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
@@ -6336,8 +6343,19 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	bool update_zero = false;
 	s64 lag = 0;
 
-	if (!se->custom_slice)
+	if (!se->custom_slice) {
 		se->slice = sysctl_sched_base_slice;
+		/*
+		 * Give a light sleeper one short request on a busy CPU.
+		 * EEVDF still accounts its full runtime and checks eligibility.
+		 * update_deadline() restores the default if it keeps running.
+		 */
+		if (IS_ENABLED(CONFIG_SCHED_SHORT_FAIR_SLICE) &&
+		    (flags & ENQUEUE_WAKEUP) && (flags & ENQUEUE_QUEUED) &&
+		    cfs_rq->h_nr_runnable > 1 && !se->rel_deadline &&
+		    entity_is_task(se) && short_wake_task(task_of(se)))
+			se->slice = min_t(u64, se->slice, 200 * NSEC_PER_USEC);
+	}
 	vslice = calc_delta_fair(se->slice, se);
 
 	if (flags & ENQUEUE_QUEUED)
@@ -7994,13 +8012,17 @@ static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
 		scale /= (1024 - util);
 	}
 
+	/* Revisit a contested deadline when a shorter request is waiting. */
+	if (IS_ENABLED(CONFIG_SCHED_SHORT_FAIR_SLICE) && !se->custom_slice)
+		delta = min(delta, cfs_rq_min_slice(&rq->cfs));
+
 	hrtick_start(rq, (scale * delta) / 1024);
 }
 
 /*
  * Called on enqueue to start the hrtick when h_nr_queued becomes more than 1.
  */
-static void hrtick_update(struct rq *rq)
+static void hrtick_update(struct rq *rq, struct task_struct *wakee)
 {
 	struct task_struct *donor = rq->donor;
 
@@ -8010,6 +8032,16 @@ static void hrtick_update(struct rq *rq)
 	if (hrtick_active(rq))
 		return;
 
+	/*
+	 * A delayed wakeup may reuse its old deadline without going through
+	 * place_entity(). Bound the first recheck only, not the CPU-bound
+	 * task's subsequent slices. Never postpone an active timer.
+	 */
+	if (wakee && short_wake_task(wakee) && rq->cfs.h_nr_runnable > 1 &&
+	    !donor->se.custom_slice) {
+		hrtick_start(rq, 100 * NSEC_PER_USEC);
+		return;
+	}
 	hrtick_start_fair(rq, donor);
 }
 #else /* !CONFIG_SCHED_HRTICK: */
@@ -8018,7 +8050,7 @@ hrtick_start_fair(struct rq *rq, struct task_struct *p)
 {
 }
 
-static inline void hrtick_update(struct rq *rq)
+static inline void hrtick_update(struct rq *rq, struct task_struct *wakee)
 {
 }
 #endif /* !CONFIG_SCHED_HRTICK */
@@ -8187,7 +8219,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	if (flags & ENQUEUE_DELAYED) {
 		requeue_delayed_entity(cfs_rq, se);
 		if (IS_ENABLED(CONFIG_SCHED_SHORT_FAIR_SLICE))
-			hrtick_update(rq);
+			hrtick_update(rq, p);
 		return;
 	}
 
@@ -8244,7 +8276,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 
 	assert_list_leaf_cfs_rq(rq);
 
-	hrtick_update(rq);
+	hrtick_update(rq, task_new ? NULL : p);
 }
 
 static void dequeue_hierarchy(struct task_struct *p, int flags)
@@ -10213,7 +10245,10 @@ static void wakeup_preempt_fair(struct rq *rq, struct task_struct *p, int wake_f
 	 * If @p has a shorter slice than current and @p is eligible, override
 	 * current's slice protection in order to allow preemption.
 	 */
-	if (sched_feat(PREEMPT_SHORT) && (pse->slice < se->slice)) {
+	if (sched_feat(PREEMPT_SHORT) &&
+	    (pse->slice < se->slice ||
+	     ((wake_flags & WF_TTWU) && pse->slice == se->slice &&
+	      !se->custom_slice && short_wake_task(p) && !short_wake_task(donor)))) {
 		preempt_action = PREEMPT_WAKEUP_SHORT;
 		goto pick;
 	}
