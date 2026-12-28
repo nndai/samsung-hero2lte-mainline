@@ -8,6 +8,10 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 
+#include <linux/cpu.h>
+#include <linux/cpufreq.h>
+#include <linux/irq.h>
+#include <linux/pm_qos.h>
 #include <linux/i2c.h>
 #include <linux/time.h>
 #include <linux/interrupt.h>
@@ -177,6 +181,8 @@ struct exynos5_i2c {
 	struct i2c_msg		*msg;
 	struct completion	msg_complete;
 	unsigned int		msg_ptr;
+	struct notifier_block	ramp_nb;
+	struct dev_pm_qos_request irq_latency;
 	bool			pmic_fifo;
 	bool			short_msg;
 
@@ -913,6 +919,46 @@ static const struct i2c_algorithm exynos5_i2c_algorithm = {
 	.functionality = exynos5_i2c_func,
 };
 
+/*
+ * On Hero2lte a large M1 upshift raises MIF synchronously, with hundreds
+ * of short transfers on the PMIC adapter. Repeated C2 exits on the IRQ
+ * CPU can double the transaction time. Allow WFI and constrain only that
+ * CPU for this transition. No affinity change or global idle constraint.
+ * Only M1 sets shared_ramp, and cpufreq serializes its transitions.
+ */
+static int exynos5_i2c_pmic_ramp(struct notifier_block *nb, unsigned long event,
+				 void *data)
+{
+	struct exynos5_i2c *i2c = container_of(nb, struct exynos5_i2c, ramp_nb);
+	const struct cpufreq_freqs *freqs = data;
+	const struct cpumask *mask;
+	struct device *cpu;
+	unsigned int id;
+
+	if (!freqs->policy->shared_ramp)
+		return NOTIFY_DONE;
+
+	if (event == CPUFREQ_POSTCHANGE) {
+		if (dev_pm_qos_request_active(&i2c->irq_latency))
+			dev_pm_qos_remove_request(&i2c->irq_latency);
+		return NOTIFY_OK;
+	}
+
+	if (event != CPUFREQ_PRECHANGE || freqs->new / 2 < freqs->old)
+		return NOTIFY_DONE;
+
+	mask = irq_get_effective_affinity_mask(i2c->irq);
+	if (!mask)
+		return NOTIFY_DONE;
+
+	id = cpumask_first_and(mask, cpu_online_mask);
+	cpu = id < nr_cpu_ids ? get_cpu_device(id) : NULL;
+	if (cpu)
+		dev_pm_qos_add_request(cpu, &i2c->irq_latency, DEV_PM_QOS_RESUME_LATENCY, 50);
+
+	return NOTIFY_OK;
+}
+
 static int exynos5_i2c_probe(struct platform_device *pdev)
 {
 	struct device_node *np = pdev->dev.of_node;
@@ -995,6 +1041,14 @@ static int exynos5_i2c_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, i2c);
 
+	if (i2c->pmic_fifo) {
+		/* Run before the MIF vote notifier at priority zero. */
+		i2c->ramp_nb.priority = 1;
+		i2c->ramp_nb.notifier_call = exynos5_i2c_pmic_ramp;
+		if (cpufreq_register_notifier(&i2c->ramp_nb, CPUFREQ_TRANSITION_NOTIFIER))
+			i2c->ramp_nb.notifier_call = NULL;
+	}
+
 	clk_disable(i2c->clk);
 	clk_disable(i2c->pclk);
 
@@ -1011,6 +1065,12 @@ static int exynos5_i2c_probe(struct platform_device *pdev)
 static void exynos5_i2c_remove(struct platform_device *pdev)
 {
 	struct exynos5_i2c *i2c = platform_get_drvdata(pdev);
+
+	if (i2c->ramp_nb.notifier_call) {
+		cpufreq_unregister_notifier(&i2c->ramp_nb, CPUFREQ_TRANSITION_NOTIFIER);
+		if (dev_pm_qos_request_active(&i2c->irq_latency))
+			dev_pm_qos_remove_request(&i2c->irq_latency);
+	}
 
 	i2c_del_adapter(&i2c->adap);
 
