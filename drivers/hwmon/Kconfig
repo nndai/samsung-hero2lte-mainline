@@ -812,6 +812,15 @@ config SENSORS_GXP_FAN_CTRL
 	  The GXP controls fan function via the CPLD through the use of PWM
 	  registers. This driver enables pwm setting of the fans.
 
+config SENSORS_HERO2LTE_WPC_FAN
+	tristate "Galaxy S7 edge TP7015 PWM fan"
+	depends on ARCH_EXYNOS && OF && IIO && PWM
+	help
+	  Opt-in temperature control for a four-wire fan connected through
+	  an external open-drain stage to TP7015 on the SM-G935F. Requires
+	  the fan device tree and uses the existing wireless charger ADC
+	  mapping. Default profiles leave the PWM controller disabled.
+
 config SENSORS_HIH6130
 	tristate "Honeywell Humidicon HIH-6130 humidity/temperature sensor"
 	depends on I2C

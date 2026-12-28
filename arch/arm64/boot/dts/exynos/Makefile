@@ -34,4 +34,7 @@ dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-headless-disp
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-headless-media.dtb
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-mif-pmic.dtb
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-full-bus.dtb
+ifneq ($(filter y m,$(CONFIG_SENSORS_HERO2LTE_WPC_FAN)),)
+dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-full-bus-fan.dtb
+endif
 dtb-$(CONFIG_HERO2LTE_SAMSUNG_POWER) += exynos8890-hero2lte-native-fixed-bus.dtb

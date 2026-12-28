@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/hwmon/samsung,hero2lte-wpc-fan.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Galaxy S7 edge TP7015 fan controller
+
+maintainers:
+  - Jean Delvare <jdelvare@suse.com>
+  - Guenter Roeck <linux@roeck-us.net>
+
+description: |
+  Optional fan wired through an external open-drain buffer to the VIB_PWM
+  test pad TP7015 on the SM-G935F. The controller reads the AP ADC input
+  used by the board's wireless charging temperature table.
+
+properties:
+  compatible:
+    const: samsung,hero2lte-wpc-fan
+
+  pwms:
+    maxItems: 1
+    description: Samsung PWM1 with a 40000 ns period.
+
+  io-channels:
+    maxItems: 1
+
+  samsung,adc-temperature-table:
+    description: |
+      Each row gives a raw 12-bit ADC code and a signed temperature in
+      millicelsius encoded as a 32-bit cell. ADC codes must increase
+      and temperatures must decrease across rows.
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    minItems: 2
+    maxItems: 64
+    items:
+      minItems: 2
+      maxItems: 2
+
+  samsung,target-millicelsius:
+    description: Temperature target. The fan reaches full duty 2000 mC below it.
+    minimum: 30000
+    maximum: 60000
+    default: 45000
+
+required:
+  - compatible
+  - pwms
+  - io-channels
+  - samsung,adc-temperature-table
+
+additionalProperties: false
