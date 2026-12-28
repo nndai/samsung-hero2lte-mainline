@@ -43,7 +43,11 @@ MODULE_PARM_DESC(traffic_khz, "Active INT traffic vote before ECT and boot floor
  */
 static struct freq_qos_request io_qos;
 static struct cpufreq_policy *io_policy;
-static unsigned long io_until;
+static unsigned long io_until, sync_until;
+static unsigned int sync_count;
+static bool sync_boost = true;
+module_param(sync_boost, bool, 0644);
+MODULE_PARM_DESC(sync_boost, "Briefly raise the A53 floor for repeated UFS flushes");
 static unsigned int small_writes, small_reads;
 
 static void release_io_floor(void)
@@ -55,22 +59,24 @@ static void release_io_floor(void)
 	}
 }
 
-static void update_io_floor(bool active)
+static void update_io_floor(s32 khz)
 {
 	struct cpufreq_policy *policy;
 
-	if (!active) {
+	if (!khz) {
 		release_io_floor();
 		return;
 	}
-	if (io_policy)
+	if (io_policy) {
+		freq_qos_update_request(&io_qos, khz);
 		return;
+	}
 
 	policy = cpufreq_cpu_get(0);
 	if (!policy)
 		return;
 	if (freq_qos_add_request(&policy->constraints, &io_qos,
-				 FREQ_QOS_MIN, 962000) < 0)
+				 FREQ_QOS_MIN, khz) < 0)
 		cpufreq_cpu_put(policy);
 	else
 		io_policy = policy;
@@ -82,7 +88,7 @@ static DECLARE_DELAYED_WORK(traffic_work, traffic_update);
 static void traffic_update(struct work_struct *work)
 {
 	unsigned long flags, now, delay = 0;
-	bool boost;
+	s32 cpu_khz = 0;
 	u32 khz = 0;
 	int ret, i;
 
@@ -96,15 +102,22 @@ static void traffic_update(struct work_struct *work)
 		}
 		traffic_until[i] = 0;
 	}
-	boost = io_until && time_before(now, io_until);
-	if (boost)
+	if (io_until && time_before(now, io_until)) {
+		cpu_khz = 962000;
 		delay = min_not_zero(delay, io_until - now);
-	else
+	} else {
 		io_until = 0;
+	}
+	if (sync_until && time_before(now, sync_until)) {
+		cpu_khz = 1378000;
+		delay = min_not_zero(delay, sync_until - now);
+	} else {
+		sync_until = 0;
+	}
 	if (delay)
 		mod_delayed_work(system_freezable_wq, &traffic_work, delay);
 	spin_unlock_irqrestore(&traffic_lock, flags);
-	update_io_floor(boost);
+	update_io_floor(cpu_khz);
 	if (traffic_voted == khz)
 		return;
 	ret = dev_pm_qos_update_request(&traffic_qos, khz);
@@ -130,7 +143,20 @@ static void traffic_account(enum traffic_source source, unsigned int bytes, bool
 		if (source == UFS_TRAFFIC) {
 			small_writes = 0;
 			small_reads = 0;
+			sync_count = 0;
 		}
+	}
+	/*
+	 * Only successful UFS cache flushes reach here with zero bytes.
+	 * Count them separately from the data I/O. Renew once per window,
+	 * and leave the durability and ordering of each flush unchanged.
+	 */
+	if (source == UFS_TRAFFIC && !bytes) {
+		if (full_int && READ_ONCE(sync_boost) && ++sync_count == 4) {
+			wake = !sync_until || time_after_eq(now, sync_until);
+			sync_until = now + msecs_to_jiffies(125);
+		}
+		goto out;
 	}
 	if (source == UFS_TRAFFIC && full_int && bytes <= SZ_16K &&
 	    (write ? ++small_writes == 8 : ++small_reads == 384)) {
@@ -160,7 +186,7 @@ static void traffic_block(void *data, struct request *rq, blk_status_t error,
 {
 	struct device *dev;
 
-	if (error || !bytes || !rq->q->disk)
+	if (error || !rq->q->disk || (!bytes && req_op(rq) != REQ_OP_FLUSH))
 		return;
 	for (dev = disk_to_dev(rq->q->disk); dev; dev = dev->parent) {
 		if (dev->of_node == traffic_ufs) {
