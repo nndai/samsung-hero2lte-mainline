@@ -3,26 +3,62 @@
 Profile dual boot dùng SM-G935F rev 9, bootloader G935FXXU8EVG3 và TWRP 3.7.
 Android EVG3 giữ `USERDATA` 10 GiB trên `sda18`. Ubuntu dùng ext4 trực tiếp
 trên `sda19` (`UBUNTU`, khoảng 15,15 GiB), với root ở `ss7e-ubuntu2404`.
-Bản BOOT Ubuntu #44 dùng DTB native full-bus. PWM quạt cần BOOT/DTB thử riêng.
+Bản BOOT Ubuntu #45 dùng DTB native full-bus. PWM quạt cần BOOT/DTB thử riêng.
 
 ## Chuyển hệ trong TWRP
 
-Trên PC, bộ #44 ở `deliverables/charge44/` trong workspace. Chạy
-`sha256sum -c SHA256SUMS` tại đó rồi chuyển ZIP cần dùng tới nơi TWRP đọc
-được. Kiểm tra đúng phiên bản vì các ZIP trong Cache có thể thuộc bộ cũ.
-Chọn **Keep Read Only** cho SYSTEM. Cài `Android-EVG3-NoRung-LDO34.zip`
-hoặc `Ubuntu-7.3-44-UFS.zip` từ cùng bộ rồi chọn **Reboot → System**. Hai ZIP ghi
-phân vùng BOOT và đối chiếu SHA-256 sau khi ghi. Bố cục GPT và hai vùng dữ liệu
-được giữ nguyên. Installer Android còn xác minh metadata đầu SYSTEM EVG3
-trước khi ghi BOOT. Nếu báo lỗi SYSTEM, ở lại TWRP để chẩn đoán.
+**Dữ liệu Android mã hóa và BOOT tắt rung.** Trên máy thử, dữ liệu tạo
+sau khi reset bằng Recovery Samsung mở được với BOOT gốc. Khi đổi sang
+BOOT tắt rung, SYSTEM vẫn mount thành công nhưng `Cryptfs` báo
+`Verifying fail via icd` khi mở `/data`. Đổi lại BOOT gốc đã mở được
+dữ liệu cũ. Nếu cần giữ dữ liệu, không format và không khôi phục SYSTEM
+chỉ dựa vào thông báo lỗi toàn vẹn trên màn hình.
 
-Sao lưu hai ZIP và `SHA256SUMS` trên PC. Cache có thể bị Android hoặc Recovery
-dọn. Từ Ubuntu đang chạy, dùng `sudo systemctl reboot --reboot-argument=recovery`.
+Trong lần cài mới đã được phép xóa dữ liệu Android, máy dùng BOOT
+`6c95eb7a…` ngay từ lần khởi tạo USERDATA mới. TWRP giữ SYSTEM và UBUNTU
+chỉ đọc. Android dùng ext4 10 GiB trên sda18, chừa 16 KiB cuối cho mã hóa.
+Máy đã vào màn hình thiết lập và nhận cảm ứng. Việc tạo lại USERDATA xóa
+dữ liệu Android, không phải bước chuyển hệ thông thường. Chưa kiểm tra
+lại vòng chuyển hệ với dữ liệu mới này.
 
-`Restore-Ubuntu-7.3-43-UFS.zip` đưa BOOT về #43. Các ZIP chỉ thay BOOT.
-Rootfs, Web Monitor và file cấu hình sạc được cài riêng. Các script
-`stage-ufs.sh`, `stage-twrp.sh` và `ubuntu-init` là công cụ cho bố cục cũ,
-không dùng chúng để tạo lại phân vùng hoặc initramfs của #44.
+Cặp ZIP #45 nằm ở `deliverables/hero2lte-1.0-guard/ss7e-dualboot/` trên PC.
+Chạy `sha256sum -c SHA256SUMS` trong thư mục đó. Giữ một bản trên PC vì
+Recovery Samsung có thể dọn Cache. Trong TWRP chọn **Keep Read Only**,
+mở **Install** tại `/cache/ss7e-dualboot/`, chọn một trong hai ZIP rồi
+**Reboot → System**. Từ Ubuntu dùng `sudo systemctl reboot --reboot-argument=recovery`.
+
+* `Android-EVG3-NoRung-LDO34.zip` tắt rung và giữ nguồn 3,3 V dùng chung với
+  cảm ứng. Chờ hoàn tất bước đọc toàn bộ SYSTEM trước khi ghi BOOT.
+* `Ubuntu-7.3-45-UFS.zip` giữ nguyên Ubuntu và cấu hình trên sda19.
+
+Hai ZIP chỉ ghi BOOT và đọc lại để kiểm tra. Cả hai yêu cầu đúng bố cục GPT
+và BOOT đầu vào được hỗ trợ. Máy cần cho phép boot ảnh tùy chỉnh.
+
+### Bảo vệ SYSTEM EVG3
+
+Dựng lại bộ cài và Recovery từ thư mục workspace trên PC:
+
+```sh
+python3 src/samsung-hero2lte-mainline/tools/hero2lte-kernel/ubuntu/package-evg3-guard.py \
+  assets/rom/TWRP_hero2lte-origin-for-kernel4.4.img \
+  deliverables/hero2lte-1.0 deliverables/hero2lte-1.0-guard
+```
+
+`TWRP-hero2lte-system-ro.img` dành riêng cho RECOVERY của máy này.
+Khi vào TWRP, script kiểm tra tên, kích thước và khóa sda14 chỉ đọc trước
+khi chạy giao diện. Nếu khóa thất bại, TWRP sẽ không khởi chạy. Kiểm tra
+`adb shell blockdev --getro /dev/block/sda14` phải trả về `1`.
+Quyền root trong recovery vẫn có thể gỡ khóa. Không bật ghi SYSTEM.
+
+Recovery gốc Samsung có thể tạo lại liên kết CSC NEE và cập nhật dm-verity.
+Hai SHA-256 trong trình cài tương ứng với bản EVG3 đã sao lưu và bản đã
+được Recovery Samsung xác minh sau khi áp dụng CSC trên chính máy này.
+Nếu gặp SYSTEM khác, giữ TWRP mở. Lưu log Recovery và đối chiếu toàn bộ
+SYSTEM với bản sao đã xác minh trước khi quyết định sửa. Không tự động
+chấp nhận hash lạ hoặc chép riêng metadata ext4 lên cây dm-verity khác.
+
+Các script `stage-ufs.sh`, `stage-twrp.sh` và `ubuntu-init` phục vụ bố cục
+cũ. Không dùng chúng để tạo lại phân vùng hoặc initramfs của #45.
 
 ### Tái tạo bộ #29 cũ
 
