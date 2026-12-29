@@ -5,7 +5,7 @@ export const device = {
   hostname: 'ss7e-ubuntu',
   os: 'Ubuntu 24.04 LTS',
   arch: 'ARM64',
-  kernel: '7.3.0-hero2lte-native-docker+',
+  kernel: '7.3.0-hero2lte',
   soc: 'Samsung Exynos 8890',
   uptime: '2h 14m',
 }
@@ -46,13 +46,13 @@ export type LogEntry = {
 }
 
 export const logs: LogEntry[] = [
-  { id: 'c1', time: '14:42:18', level: 'INFO', source: 'systemd', boot: 'current', title: 'OLED blanked after console idle', detail: 'ss7e-oled-idle.service: OLED off: console idle\nNo kernel messages at the console log level for 60 seconds.' },
+  { id: 'c1', time: '14:42:18', level: 'INFO', source: 'Kernel', boot: 'current', title: 'OLED powered down', detail: 'hero2lte-disp: panel asleep, DSIM in ULPS, DECON stopped' },
   { id: 'c2', time: '14:37:09', level: 'INFO', source: 'Wi-Fi', boot: 'current', title: 'DHCP address recovered', detail: 'wlp1s0: DHCPv4 address 192.168.1.83/24, gateway 192.168.1.1' },
   { id: 'c3', time: '14:37:04', level: 'WARN', source: 'Wi-Fi', boot: 'current', title: 'Wi-Fi link lost, reconnecting', detail: 'wpa_supplicant[442]: wlp1s0: CTRL-EVENT-DISCONNECTED reason=4 locally_generated=1\nThe next connection was recorded at 14:37:09.' },
   { id: 'c4', time: '14:21:56', level: 'INFO', source: 'Docker', boot: 'current', title: 'Container status-web started', detail: 'name=status-web image=nginx:alpine network=bridge publish=127.0.0.1:8080->80/tcp' },
   { id: 'c5', time: '13:03:22', level: 'WARN', source: 'Kernel', boot: 'current', title: 'Mongoose cluster throttled', detail: 'thermal thermal_zone1: mngs-cpu entered passive cooling\nCooling cap: 1872 MHz. Sample temperature: 62.4 °C.' },
   { id: 'c6', time: '12:28:32', level: 'INFO', source: 'Kernel', boot: 'current', title: 'ZRAM swap activated', detail: 'zram0: compressor=lz4 size=512 MiB memory limit=256 MiB' },
-  { id: 'c7', time: '12:28:19', level: 'INFO', source: 'systemd', boot: 'current', title: 'Ubuntu booted from UFS USERDATA', detail: 'systemd[1]: Running in system mode\nRoot filesystem: /dev/sda18[/ss7e-ubuntu2404], ext4 rw.' },
+  { id: 'c7', time: '12:28:19', level: 'INFO', source: 'systemd', boot: 'current', title: 'Ubuntu booted from UFS UBUNTU', detail: 'systemd[1]: Running in system mode\nRoot filesystem: /dev/sda19[/ss7e-ubuntu2404], ext4 rw.' },
   { id: 'p1', time: '12:24:47', level: 'ERROR', source: 'pstore', boot: 'previous', title: 'Previous boot ended unexpectedly', detail: 'Sample recovery record\nRST_STAT=0x20000000, watchdog bootstatus=0\nNo complete panic record. Reset cause is unknown.' },
   { id: 'p2', time: '12:24:43', level: 'WARN', source: 'Kernel', boot: 'previous', title: 'Wi-Fi reported an invalid TCM ring index', detail: 'brcmfmac 0000:01:00.0: ring 4: Invalid TCM index (depth 8)' },
   { id: 'p3', time: '12:16:02', level: 'ERROR', source: 'Docker', boot: 'previous', title: 'Test container exceeded its memory limit', detail: 'name=memcg-check OOMKilled=true exit=137 memory.max=64 MiB' },
@@ -61,7 +61,7 @@ export const logs: LogEntry[] = [
 ]
 
 export const storage = [
-  { id: 'ufs', name: 'UFS USERDATA', device: '/dev/sda18', mount: '/', fs: 'ext4', mode: 'rw', used: 8.4, free: 16.8, total: 25.2 },
+  { id: 'ufs', name: 'UFS UBUNTU', device: '/dev/sda19', mount: '/', fs: 'ext4', mode: 'rw', used: 8.4, free: 6.8, total: 15.2 },
   { id: 'sd', name: 'microSD · SS7E_DATA', device: '/dev/mmcblk0p1', mount: 'Not mounted', fs: 'ext4', mode: '—', used: null, free: null, total: 3.7 },
 ]
 
@@ -70,12 +70,12 @@ export const services = [
   { name: 'containerd.service', title: 'Container runtime', state: 'Running', boot: 'Enabled', restarts: 0 },
   { name: 'ss7e-wifi.service', title: 'Wi-Fi connection', state: 'Running', boot: 'Enabled', restarts: 0 },
   { name: 'ss7e-wifi-pcie.service', title: 'PCIe initialization', state: 'Completed', boot: 'Via Wi-Fi service', restarts: 0 },
-  { name: 'ss7e-wifi-recovery.service', title: 'Wi-Fi PCIe recovery', state: 'Running', boot: 'Via Wi-Fi service', restarts: 0 },
+  { name: 'ss7e-mif-dvfs.service', title: 'Memory DVFS', state: 'Completed', boot: 'Enabled', restarts: 0 },
   { name: 'systemd-networkd.service', title: 'DHCP and routing', state: 'Running', boot: 'Enabled', restarts: 0 },
   { name: 'systemd-resolved.service', title: 'DNS resolver', state: 'Running', boot: 'Enabled', restarts: 0 },
   { name: 'ss7e-usb-console.service', title: 'USB console', state: 'Running', boot: 'Enabled', restarts: 0 },
-  { name: 'ss7e-oled-idle.service', title: 'OLED management', state: 'Running', boot: 'Enabled', restarts: 0 },
-  { name: 'ssh.service', title: 'OpenSSH', state: 'Not installed', boot: '—', restarts: null },
+  { name: 'ss7e-led-systemd-events.service', title: 'Systemd fault reporting', state: 'Running', boot: 'Enabled', restarts: 0 },
+  { name: 'ssh.socket', title: 'OpenSSH', state: 'Listening', boot: 'Enabled', restarts: 0 },
   { name: 'cloudflared.service', title: 'Cloudflare Tunnel', state: 'Not installed', boot: '—', restarts: null },
 ]
 

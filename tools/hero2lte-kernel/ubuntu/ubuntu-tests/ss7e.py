@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 
 GROUPS = {
-    "hardware": ["usb.ready", "usb.gadget", "boot.ufs", "boot.clkout", "cpu.info", "cpu.policy", "oled.console",
+    "hardware": ["usb.ready", "usb.gadget", "boot.ufs", "boot.clkout", "cpu.info", "cpu.policy",
                  "oled.headless", "debug.pstore", "debug.health"],
     "thermal": ["cpu.policy", "cpu.thermal", "cpu.dvfs", "debug.health"],
     "ubuntu": ["boot.ufs", "wifi.startup", "docker.runtime", "ubuntu.services"],
@@ -30,7 +30,7 @@ GROUPS = {
                "docker.volume", "docker.nat", "docker.internet", "docker.publish"],
     "stress": ["docker.churn.none", "docker.churn.bridge", "docker.pull", "load.combined",
                "load.internet", "debug.health"],
-    "physical": ["oled.visual", "wifi.cold", "wifi.ap-cycle", "wifi.pcie-recovery", "boot.sd", "ufs.persistence", "docker.volume.reboot"],
+    "physical": ["wifi.cold", "wifi.ap-cycle", "wifi.pcie-recovery", "ufs.persistence", "docker.volume.reboot"],
 }
 NETWORK = {"wifi.single", "wifi.parallel", "wifi.ufs", "wifi.tx-burst", "docker.nat",
            "load.combined", "load.combined-no-c2"}
@@ -386,7 +386,7 @@ def local_observation(usb, case, a):
 
 def execute(a, directory, wire):
     cases = selected(a.cases)
-    known = set(selected(["all"])) | {"debug.collect", "debug.recovery", "cpu.c2-status",
+    known = set(selected(["all"])) | {"oled.visual", "oled.console", "boot.sd", "debug.collect", "debug.recovery", "cpu.c2-status",
                                       "cpu.c2-residency"} | OPT_IN
     if not set(cases) <= known:
         raise ValueError(f"Unknown cases: {sorted(set(cases)-known)}")
@@ -418,7 +418,6 @@ def execute(a, directory, wire):
         if NETWORK.intersection(cases) and a.bind and a.target:
             fixture = Fixture(a.bind, a.target, directory)
         docker = None
-        root = probe.get("metrics", {}).get("root")
         for i, case in enumerate(cases, 1):
             active = case
             if case in DOCKER and docker is None:
@@ -429,8 +428,6 @@ def execute(a, directory, wire):
                                       usb_attempts=usb_attempts)
             elif case in DOCKER and not passed(docker):
                 result = local_result(case, "SKIP", "Docker prerequisite failed")
-            elif "all" in a.cases and case == "boot.sd" and root != "overlay":
-                result = local_result(case, "SKIP", "Run boot.sd on the microSD fallback boot")
             elif case in OPT_IN and not a.disruptive:
                 result = local_result(case, "SKIP", "Requires --disruptive")
             elif case in PHYSICAL:
@@ -538,7 +535,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("list", "install", "test", "collect", "qualify", "recovery"))
     p.add_argument("cases", nargs="*")
-    p.add_argument("--port", default="COM12")
+    p.add_argument("--port", default="COM12" if os.name == "nt" else "/dev/ttyACM0")
     p.add_argument("--usb-wait", type=int, choices=range(61), metavar="SECONDS", default=0,
                    help="Retry opening USB and writing an empty line for up to 60 seconds")
     p.add_argument("--bind", type=str, help="PC IPv4 on the same LAN")
@@ -559,6 +556,7 @@ def main():
     if a.action == "list":
         for group, cases in GROUPS.items():
             print(group, ", ".join(cases))
+        print("Legacy profiles only: oled.console, oled.visual, boot.sd")
         print("all, quick, debug.collect, cpu.c2-status, cpu.c2-residency, " + ", ".join(sorted(OPT_IN)))
         return 0
     if a.action == "qualify":

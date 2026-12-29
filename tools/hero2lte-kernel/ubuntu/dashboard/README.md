@@ -4,8 +4,7 @@
 On builds with the USB Ethernet gadget, open
 `https://192.168.77.2:8443/#settings`. Windows receives `192.168.77.1`
 through DHCP on the USB network. The USB socket and interface setup are
-available on the local development branch `hero2lte/usb-ethernet` under
-`tools/hero2lte-kernel/ubuntu/usb-ethernet`.
+part of the [Ubuntu USB configuration](../usb-ethernet/README.md).
 
 The Wi-Fi card in Settings uses the USB listener. Scan for access points,
 select an open or WPA2 personal network, then connect. The helper restores
@@ -13,7 +12,7 @@ the previous configuration if association and DHCP fail. The serial
 interface stays available on the same cable. Set `SS7E_PORT` to the COM
 number assigned by Windows before running serial deployment tools.
 
-### Wi-Fi roaming on Ubuntu #39
+### Wi-Fi roaming since Ubuntu #39
 
 The USB picker groups access points by SSID bytes and security type. Choose
 a network, then select a connection mode before connecting. The active band
@@ -51,13 +50,14 @@ certificate fingerprint before trusting it on the client.
 
 ## Ubuntu on-device dashboard
 
-Open the HTTPS URL in `%USERPROFILE%\.ss7e\monitor.txt` from the same trusted Wi-Fi network.
+Open `https://ss7e-ubuntu.local:8443/` on a trusted LAN with mDNS or use
+the phone’s current Wi-Fi address. The serial installer saves the login in
+`~/.ss7e/monitor.txt` on the host.
 Compare the self-signed certificate's SHA-256 fingerprint with line 4 before entering
-the username and password from lines 2 and 3. Keep this file private. The PC and
-COM12 are only needed to install the service or run device-side checks.
+the username and password from lines 2 and 3. Keep this file private. The serial installer uses the USB console.
 Reserve the phone's DHCP address if possible. Do not forward port 8443 to the Internet.
 
-systemd binds the HTTPS socket to wlp1s0 and launches the C server on demand.
+systemd starts separate instances of the C server for Wi-Fi and USB on demand.
 Both workers use CPUs 0–3 at nice +10. Each browser tab opens a Server-Sent
 Events (SSE) stream for its selected dashboard page. The stream stays open
 when the browser tab loses focus. Switching dashboard pages closes the
@@ -93,8 +93,8 @@ Settings stores the row limit, table density, throughput units and minimum
 interval locally. The fastest connected viewer sets the shared pace
 for each page. Network units are decimal. Rate fields need two samples.
 Top limits apply after filtering and sorting in the browser. All includes up to
-1024 user processes and 128 containers. Power and Docker snapshots are cached
-for five seconds. Select service and process names for details.
+1024 user processes and 128 containers. Power event logs and Docker snapshots are cached
+for five seconds. Overview and Power show the kernel charge limits or Off. Select service and process names for details.
 
 The web user has journal read access. A separate local helper in the privileged
 docker group performs only the fixed container list request. Protect dashboard
@@ -102,8 +102,8 @@ credentials as logs may contain sensitive information.
 
 ### Build and verify
 
-Use Ubuntu 24.04 WSL with gcc-aarch64-linux-gnu and the Ubuntu archive keyring.
-Run these from the dashboard directory in WSL.
+Use Ubuntu 24.04 or Ubuntu under WSL with gcc-aarch64-linux-gnu and the Ubuntu archive keyring.
+Run these from the dashboard directory.
 
 ```bash
 bash native/sysroot.sh
@@ -173,7 +173,7 @@ systemctl disable --now ss7e-monitor.socket ss7e-docker.socket
 systemctl stop ss7e-monitor.service ss7e-docker.service
 ```
 
-## Live USB dashboard
+## Legacy PC dashboard over USB serial
 
 Connect the S7 edge running Ubuntu to the Windows PC. Use an existing trusted
 USB console with the ss7e-ubuntu shell prompt. Close any other COM12 client.

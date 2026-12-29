@@ -1,6 +1,6 @@
 # Ghi log trên S7 edge chạy headless
 
-Áp dụng cho Ubuntu UFS trên S7 edge. `install.sh` cập nhật dịch vụ chẩn
+Chỉ áp dụng cho rootfs cũ có sẵn `ss7e-kernel-log.timer`. Rootfs #44 dùng journal và không cài timer này. `install.sh` cập nhật dịch vụ chẩn
 đoán đã cài. Bản này giữ journal kernel, bản chép kernel và các sự kiện
 Wi-Fi/PCIe. Chế độ mặc định tắt thông báo cho từng lần đổi xung CPU và
 hai tracepoint CPU idle/frequency. Timer chép log mỗi 60 giây sau lần

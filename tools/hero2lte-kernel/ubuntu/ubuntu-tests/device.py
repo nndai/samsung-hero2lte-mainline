@@ -22,9 +22,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 BOOT = Path("/proc/sys/kernel/random/boot_id")
-UFS = "/dev/sda18"
+UFS = "/dev/sda19"
 SD = "/dev/mmcblk0p2"
-UFS_ID = "f2f54b79-94ff-41a3-930e-f7705fec25b8"
+UFS_ID = "076fa71e-194e-4dcf-ba20-91bd7e65ba6a"
 SD_ID = "bfcd760d-31b9-46a2-b626-553d3086a956"
 IMAGE = "ss7e-test-suite:v1"
 state = Path("/var/lib/ss7e-test")
@@ -104,21 +104,12 @@ def root_source():
 
 def require_ufs():
     source = root_source()
-    if source == UFS + "[/ss7e-ubuntu2404]":
-        return source
-
-    device = Path(os.path.realpath(source)).name
-    sysfs = Path("/sys/class/block") / device
-    require(device.startswith("dm-") and (sysfs / "dm").is_dir(),
-            f"Expected Ubuntu root on UFS, found {source}")
-    require(read(sysfs / "dm/name") == "ss7e--ufs-ubuntu" and
-            read(sysfs / "dm/uuid").startswith("LVM-"),
-            "Unexpected Ubuntu logical volume")
-    require({entry.name for entry in (sysfs / "slaves").iterdir()} == {"sda14", "sda18"},
-            "Ubuntu logical volume must use SYSTEM and USERDATA")
-    for part, label in (("/dev/sda14", "SYSTEM"), (UFS, "USERDATA")):
-        require(out("lsblk", "-dn", "-o", "PARTLABEL", part) == label,
-                f"Unexpected partition label for {part}")
+    require(source == UFS + "[/ss7e-ubuntu2404]", f"Expected dual-boot Ubuntu root, found {source}")
+    require(out("findmnt", "-n", "-o", "FSTYPE", "/") == "ext4", "Ubuntu root must be ext4")
+    for part, label, ro in (("sda18", "USERDATA", "1"), ("sda19", "UBUNTU", "0")):
+        base = Path("/sys/class/block") / part
+        require(f"PARTNAME={label}" in read(base / "uevent").splitlines(), f"Wrong label on {part}")
+        require(read(base / "ro") == ro, f"Unexpected write protection on {part}")
     return source
 
 
@@ -141,20 +132,31 @@ def ubuntu_services(_):
     architecture = out("dpkg", "--print-architecture")
     require(architecture == "arm64", f"Unexpected Ubuntu architecture: {architecture}")
     services = {}
-    for unit in ("ss7e-wifi.service", "systemd-networkd.service", "docker.service"):
+    for unit in ("ss7e-wifi.service", "systemd-networkd.service", "ss7e-led-systemd-events.service"):
         enabled = out("systemctl", "is-enabled", unit)
         active = out("systemctl", "is-active", unit)
         require(enabled == "enabled" and active == "active", f"{unit}: {enabled}, {active}")
         services[unit] = active
+    # Fresh rootfs uses socket activation. Older installs may start dockerd directly.
+    for unit in ("docker.socket", "docker.service"):
+        if (out("systemctl", "is-enabled", unit, check=False) == "enabled" and
+                out("systemctl", "is-active", unit, check=False) == "active"):
+            services[unit] = "active"
+            break
+    else:
+        raise TestFailure("No enabled and active Docker socket or service")
     for path in ("/var/lib/docker", "/var/lib/containerd"):
         require(out("findmnt", "-rn", "-T", path, "-o", "SOURCE") == root,
                 f"{path} is outside the Ubuntu UFS root")
     return {"architecture": architecture, "services": services}
 
 
+PCIE = Path("/sys/module/pci_exynos8890_hero/parameters")
+
+
 def wifi_state(_):
     require("active" == out("systemctl", "is-active", "ss7e-wifi"), "Wi-Fi service down")
-    require("active" == out("systemctl", "is-active", "ss7e-wifi-recovery"), "Recovery service down")
+    require(read(PCIE / "kernel_recovery") == "Y", "Kernel PCIe recovery disabled")
     require(out("iw", "dev", "wlp1s0", "link").startswith("Connected"), "Wi-Fi not associated")
     addr = out("ip", "-4", "-o", "addr", "show", "dev", "wlp1s0", "scope", "global")
     require(" inet " in addr and "dynamic" in addr, "No DHCP IPv4 lease")
@@ -313,10 +315,10 @@ def c2_disable(_):
     return c2_status(None)
 
 
-# Stock-style 7.3 trips and the earlier 70 C profile.
+# Full-bus #44, stock-style 7.3 trips and the earlier 70 C profile.
 CPU_THERMAL_TRIPS = {
     "apollo-cpu": ((76000, 81000, 86000, 91000, 96000), (60000, 63000, 65000, 67000, 69000)),
-    "mngs-cpu": ((76000, 81000, 86000), (60000, 64000, 68000)),
+    "mngs-cpu": ((72000, 76000, 81000, 86000), (76000, 81000, 86000), (60000, 64000, 68000)),
 }
 
 
@@ -337,10 +339,13 @@ def thermal_policy(_):
         require(name in zones and zones[name]["policy"] == "step_wise", f"{name} policy")
         trips = zones[name]["trips"]
         passive = [t for t in trips if t["type"] == "passive"]
-        levels = [t["mc"] for t in passive]
-        require(tuple(levels) in CPU_THERMAL_TRIPS[name],
+        levels = sorted(t["mc"] for t in passive)
+        expected = CPU_THERMAL_TRIPS[name]
+        if Path("/sys/firmware/devicetree/base/thermal-zones/mngs-cpu/trips/throttle-72").exists():
+            expected = expected[:1]
+        require(tuple(levels) in expected,
                 f"{name} unexpected cooling steps: {levels}")
-        require(all(t["hyst_mc"] == 3000 for t in passive), f"{name} hysteresis")
+        require(all(t["hyst_mc"] == (4000 if t["mc"] == 72000 else 3000) for t in passive), f"{name} hysteresis")
         require(any(t["type"] == "critical" and t["mc"] == 105000 for t in trips),
                 f"{name} critical trip")
     return zones
@@ -424,16 +429,15 @@ def display(_):
 
 
 def headless_display(_):
-    panel = Path("/sys/bus/platform/drivers/hero2lte-panel/13960000.panel-handoff")
-    require(out("systemctl", "is-active", "ss7e-oled-idle.service") == "active",
-            "Headless service inactive")
-    frame = read(panel / "frame_id")
-    for _ in range(2):
-        time.sleep(1)
-        require(read(panel / "pipeline_idle") == "1 0", "DECON is still running")
-        require(read(panel / "dsim_ulps") == "1 15", "DSIM is not in ULPS")
-        require(read(panel / "frame_id") == frame, "Frame counter advanced")
-    return {"decon_run": 0, "dsim_ulps": "1 15", "frame": int(frame)}
+    require(Path("/sys/firmware/devicetree/base/samsung,hero2lte-display-poweroff").exists(),
+            "Expected headless DTB")
+    require(not Path("/sys/class/graphics/fb0").exists(), "Framebuffer still registered")
+    log = out("journalctl", "-b", "-k", "--no-pager")
+    require("hero2lte-disp: panel asleep, DSIM in ULPS, DECON stopped" in log,
+            "No panel shutdown confirmation")
+    require("hero2lte-disp: DISP1=0x0/0x0 DISP0=0x0/0x0" in log,
+            "Display domains did not power off")
+    return {"panel": "asleep", "dsim": "ULPS", "decon": "stopped"}
 
 
 def pstore(_):
@@ -462,8 +466,7 @@ def file_probe(directory, size=4 << 20):
 
 def require_ufs_write_path():
     root = require_ufs()
-    if root == UFS + "[/ss7e-ubuntu2404]":
-        require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected USERDATA UUID")
+    require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Unexpected UBUNTU UUID")
     require(out("findmnt", "-rn", "-T", "/var/tmp", "-o", "SOURCE") == root,
             "Write probe is outside the Ubuntu UFS root")
     return root
@@ -1068,13 +1071,13 @@ def sd_boot(_):
 
 def bus_recovery(_):
     wifi = wifi_state(None)
-    journal = out("journalctl", "-b", "-u", "ss7e-wifi-recovery", "--no-pager")
-    reasons = re.findall(r"PCIe Wi-Fi recovery \d+/3 due to (\S+)", journal)
-    if not reasons and "endpoint returned ffff:ffff" not in journal:
-        raise TestSkip("No endpoint loss on this boot; check AP reconnect separately")
-    results = re.findall(r"PCIe Wi-Fi config after recovery: (\S+)", journal)
-    require(results and results[-1] == "e4141544", "PCIe did not recover its endpoint")
-    return {"config_reads": results, "event_reasons": reasons, **wifi}
+    count = int(read(PCIE / "recoveries"))
+    if count == 0:
+        raise TestSkip("No kernel PCIe recovery on this boot")
+    status = read(PCIE / "wifi_status").split()
+    require(0 < count <= 3 and all(x in status for x in ("host=1", "ready=1", "pending=0")),
+            f"PCIe recovery incomplete: {count}, {status}")
+    return {"recoveries": count, **wifi}
 
 
 def bus_start(_):
@@ -1141,39 +1144,10 @@ def persistence_check(_):
     return {**meta, "after": read(BOOT)}
 
 
-def fallback_marker(restore=False):
-    require(out("blkid", "-s", "UUID", "-o", "value", UFS) == UFS_ID, "Wrong USERDATA")
-    if not restore:
-        require_ufs()
-        return move_marker(Path("/etc"), False)
-    sd_boot(None)
-    require(run("findmnt", "-rn", "-S", UFS, check=False).returncode == 1, "USERDATA already mounted")
-    require(Path("/dev/disk/by-partlabel/USERDATA").resolve() == Path(UFS), "Wrong UFS partition")
-    with tempfile.TemporaryDirectory(prefix="ss7e-fallback-", dir="/run") as d:
-        run("mount", "-t", "ext4", "-o", "rw,nodiscard", UFS, d)
-        try:
-            return move_marker(Path(d) / "ss7e-debian13/etc", True)
-        finally:
-            run("umount", d)
-
-
-def move_marker(directory, restore):
-    normal = directory / "ss7e-ufs-root"
-    backup = directory / "ss7e-ufs-root.suite-fallback"
-    src, dst = (backup, normal) if restore else (normal, backup)
-    require(src.is_file() and not src.is_symlink() and read(src) == "ss7e-ufs-debian13-v1",
-            "Invalid UFS root marker")
-    require(not dst.exists() and not dst.is_symlink(), "Destination marker already exists")
-    src.rename(dst)
-    run("sync", "-f", str(directory))
-    return {"boot_marker_restored": restore}
-
-
 CASES = {
     "boot.ufs": identity, "ubuntu.services": ubuntu_services,
     "boot.clkout": boot_probe, "wifi.first-link": first_link,
     "ufs.persistence.prepare": persistence_prepare, "ufs.persistence": persistence_check,
-    "boot.sd.prepare": lambda _: fallback_marker(False), "boot.sd.restore": lambda _: fallback_marker(True),
     "boot.sd": sd_boot,
     "cpu.info": cpu_state, "oled.console": display, "oled.headless": headless_display, "debug.pstore": pstore,
     "cpu.c2-status": c2_status, "cpu.c2-disable": c2_disable,

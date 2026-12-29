@@ -54,10 +54,10 @@ def snapshot():
     dev=next((n for n in net if n.startswith('wl')),None)
     link=run('iw','dev',dev,'link') if dev else ''
     power='/sys/class/power_supply/'
-    battery={k:read(power+'battery/'+k) for k in ('status','capacity','voltage_now','current_now','current_avg','temp','chg_temp','batt_slate_mode','batt_current_ua_now','hv_charger_status','batt_charging_source')}
+    battery={k:read(power+'battery/'+k) for k in ('status','capacity','voltage_now','current_now','current_avg','temp','chg_temp','batt_slate_mode','charge_limit','batt_current_ua_now','hv_charger_status','batt_charging_source')}
     battery.update({k:read(power+k+'/online') for k in ('usb','ac')})
     disks={Path(d).name:[value(d+'/size'),read(d+'/stat').split()] for d in glob.glob('/sys/block/*') if re.fullmatch(r'sda|mmcblk\d+|zram0',Path(d).name)}
-    units=['docker','containerd','ss7e-wifi','ss7e-wifi-recovery','ss7e-oled-idle','systemd-networkd','ssh']
+    units=['docker','containerd','ss7e-wifi','ss7e-mif-dvfs','ss7e-led-systemd-events','systemd-networkd','ssh']
     services=dict(zip(units,run('systemctl','is-active',*units).splitlines()))
     logs=run('journalctl','-b','--no-pager','-n','90','-o','json','--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER')
     events=[]

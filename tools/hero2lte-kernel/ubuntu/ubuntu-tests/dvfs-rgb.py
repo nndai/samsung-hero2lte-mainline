@@ -21,7 +21,7 @@ CPU = ROOT / "devices/system/cpu/cpufreq"
 MIF = ROOT / "module/hero_bus/parameters"
 LED = ROOT / "class/leds"
 BOOT = Path("/proc/sys/kernel/random/boot_id")
-EXT4 = ROOT / "fs/ext4/sda18/errors_count"
+EXT4 = ROOT / "fs/ext4/sda19/errors_count"
 FAULTS = re.compile(r"EXT4-fs error|I/O error|soft lockup|hard lockup|Kernel panic|"
                     r"hero_mif:.*(?:failed|refused)|BUG:|ufs.*(?:fatal|abort)", re.I)
 

@@ -4,7 +4,11 @@ This profile targets the SM-G935F revision 9. It includes the tested RAM map, MM
 
 [Ubuntu 24.04 on UFS](ubuntu/README.md) is the default in the Ubuntu BOOT profile. Debian remains available separately.
 
-See the [hardware test suite](test-suite/README.md) for reusable verification and local logs.
+Use the [Ubuntu test suite](ubuntu/ubuntu-tests/README.md) on the headless
+dual-boot device. The [Debian tests](test-suite/README.md) and installation
+commands below target earlier storage layouts. In particular, sda18 belongs
+to Android on the EVG3 dual-boot layout. Do not run the USERDATA installer
+there.
 
 ## Samsung 4.4 source and credits
 
@@ -18,7 +22,11 @@ follows the firmware acknowledgment sequence in `bcmdhd4361/dhd_pcie.c`.
 See the [source notes and tests](test-suite/TEST-CASES.md#nguồn-phần-cứng-của-bản-thử-70c)
 for the port adaptations.
 
-## Build
+## Build the earlier native C2 profile
+
+`build.sh` selects the native-power-c2 DTB. The #44 Ubuntu BOOT uses
+`exynos8890-hero2lte-native-full-bus.dtb` and its matching dual-boot
+configuration, modules and initramfs.
 
 From this checkout, with the AArch64 cross-toolchain available:
 
@@ -28,7 +36,7 @@ tools/hero2lte-kernel/build.sh /path/to/output
 
 The output contains the Image and C2 DTB under `linux/`, plus the installed module tree under `modules/lib/modules/7.3.0-hero2lte/`. The build records its Git commit in `source-commit`. Use matching modules when changing the root filesystem. Debian's UFS selection and microSD fallback are defined in the initramfs.
 
-## Assemble and verify an installer
+## Assemble and verify the earlier ETI2 installer
 
 ```sh
 TWRP_IMAGE=/path/to/recovery.img tools/hero2lte-kernel/package.sh /path/to/output BASELINE-BOOT.img BASELINE-SHA256 INITRAMFS.cpio.gz G935FXXU8ETI2
@@ -144,17 +152,9 @@ matching module directory onto the Debian root, regenerate its indexes with
 before flashing. A Debian microSD fallback can boot using its built-in
 storage and USB drivers. Docker on that root needs its packages and its own
 copy of the matching modules.
-# hero2lte Wi-Fi PCIe event trial
 
-Samsung donor `57af758d` (drivers/pci/host/pci-exynos.c) clears the ELBI
-Link Down pulse at 0x000, enables bit 30 at 0x00c after link training and
-queues work to notify its Wi-Fi driver. The hero2lte host uses the same
-pulse and emits `SS7E_PCIE_FAULT=link-down` from work context.
-The BCM4359 brcmfmac threaded IRQ emits a separate `mailbox` event for
-an all-ones response while the endpoint is running. The driver shutdown
-path still detaches the endpoint before changing reset or power.
+## Current Wi-Fi recovery
 
-The #18 full-bus profile handles recovery in the kernel. See
-[PCIe operation and verification](pcie44/README.md). The systemd drop-in
-skips the old shell watcher when kernel recovery is active. Do not run
-the historical Python watcher alongside it.
+The full-bus profile handles PCIe recovery in the kernel since #18.
+See [PCIe operation and verification](pcie44/README.md). The Ubuntu
+systemd drop-in skips the shell watcher when kernel recovery is active.

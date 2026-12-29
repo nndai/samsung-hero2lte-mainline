@@ -3,13 +3,15 @@
 Profile dual boot dùng SM-G935F rev 9, bootloader G935FXXU8EVG3 và TWRP 3.7.
 Android EVG3 giữ `USERDATA` 10 GiB trên `sda18`. Ubuntu dùng ext4 trực tiếp
 trên `sda19` (`UBUNTU`, khoảng 15,15 GiB), với root ở `ss7e-ubuntu2404`.
-Bản BOOT Ubuntu #29 đi cùng DTB native full-bus. PWM quạt cần BOOT/DTB thử riêng.
+Bản BOOT Ubuntu #44 dùng DTB native full-bus. PWM quạt cần BOOT/DTB thử riêng.
 
 ## Chuyển hệ trong TWRP
 
-Chọn **Keep Read Only** cho SYSTEM. Mount Cache và mở thư mục
-`/cache/ss7e-dualboot` ở màn hình Install. Cài `Android-EVG3-NoRung-LDO34.zip`
-hoặc `Ubuntu-7.3-29-UFS.zip`, rồi chọn **Reboot → System**. Hai ZIP ghi
+Trên PC, bộ #44 ở `deliverables/charge44/` trong workspace. Chạy
+`sha256sum -c SHA256SUMS` tại đó rồi chuyển ZIP cần dùng tới nơi TWRP đọc
+được. Kiểm tra đúng phiên bản vì các ZIP trong Cache có thể thuộc bộ cũ.
+Chọn **Keep Read Only** cho SYSTEM. Cài `Android-EVG3-NoRung-LDO34.zip`
+hoặc `Ubuntu-7.3-44-UFS.zip` từ cùng bộ rồi chọn **Reboot → System**. Hai ZIP ghi
 phân vùng BOOT và đối chiếu SHA-256 sau khi ghi. Bố cục GPT và hai vùng dữ liệu
 được giữ nguyên. Installer Android còn xác minh metadata đầu SYSTEM EVG3
 trước khi ghi BOOT. Nếu báo lỗi SYSTEM, ở lại TWRP để chẩn đoán.
@@ -17,19 +19,26 @@ trước khi ghi BOOT. Nếu báo lỗi SYSTEM, ở lại TWRP để chẩn đo�
 Sao lưu hai ZIP và `SHA256SUMS` trên PC. Cache có thể bị Android hoặc Recovery
 dọn. Từ Ubuntu đang chạy, dùng `sudo systemctl reboot --reboot-argument=recovery`.
 
+`Restore-Ubuntu-7.3-43-UFS.zip` đưa BOOT về #43. Các ZIP chỉ thay BOOT.
+Rootfs, Web Monitor và file cấu hình sạc được cài riêng. Các script
+`stage-ufs.sh`, `stage-twrp.sh` và `ubuntu-init` là công cụ cho bố cục cũ,
+không dùng chúng để tạo lại phân vùng hoặc initramfs của #44.
+
+### Tái tạo bộ #29 cũ
+
 Dựng lại đúng cặp ZIP từ cặp #28 đã xác minh và BOOT ZIP #29 gốc bằng
 `package-dualboot.py PREVIOUS_PAIR_DIR UBUNTU_29_BOOT_ZIP OUTPUT_DIR`.
 Script kiểm hash payload và tạo danh sách checksum cho cả cặp.
 
 ## Build rootfs trên Ubuntu host
 
-Chuẩn bị bản Ubuntu Base 24.04.5 ARM64 và module tree `7.3.0-hero2lte` từ
-cấu hình build của #29. Trên host x86-64 cần QEMU user ARM64 và binfmt_misc
+Chuẩn bị bản Ubuntu Base 24.04.5 ARM64 và module tree `7.3.0-hero2lte` khớp
+với cấu hình và bản BOOT định dùng. Trên host x86-64 cần QEMU user ARM64 và binfmt_misc
 đăng ký `qemu-aarch64` với cờ `F`. Trên host ARM64 dùng trực tiếp ARM64 chroot.
 Host cần `kmod`, `systemd`, GNU tar và quyền root để mount chroot và giữ UID/GID.
 
 Thư mục đầu vào `COMPONENTS` có các thành phần đã xác minh tương ứng với BOOT
-đã chọn. Nếu dùng lại `rootfs-inputs` của #29, hãy bổ sung binary ARM64 `wifi-control`
+đã chọn. Nếu dùng lại `rootfs-inputs` của #29, hãy cập nhật các binary ARM64 `monitor`, `docker-list`, `wifi-control`
 từ `make -C dashboard/native` và cập nhật `dist-native` của Web Monitor.
 Để chọn đủ bốn chế độ Wi-Fi cần kernel #39 trở lên.
 

@@ -2,7 +2,7 @@
 
 [Cài đặt, tham số và thư mục lưu log](README.md) · [Chương trình trên PC](ss7e.py) · [Chương trình trên Ubuntu](device.py)
 
-Chạy từ PowerShell trong thư mục này. Đổi IP theo LAN đang dùng. Lệnh `list` in tên nhóm và mã ca từ phiên bản đang chạy.
+Ví dụ dưới dùng PowerShell. Trên Ubuntu dùng `python3 ss7e.py` như trong README. Đổi IP theo LAN đang dùng. Lệnh `list` in tên nhóm và mã ca từ phiên bản đang chạy.
 
 ```powershell
 python .\ss7e.py list
@@ -34,14 +34,14 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 
 | Nhóm | Mã ca | Điều kiện đạt và dữ liệu ghi lại |
 | --- | --- | --- |
-| hardware | `usb.ready` | Mở COM12, khởi chạy agent và nhận phản hồi có boot ID. Dùng `--usb-wait 45` khi chạy ngay sau reboot. Các lỗi mở cổng và ghi dòng trống trong lúc chờ nằm trong `usb-startup.json` |
-| ubuntu | ubuntu.services | ARM64, dịch vụ mạng và Docker tự bật, dữ liệu trên UFS. |
-| hardware | `boot.ufs` | Đúng hero2lte, Ubuntu 24.04, systemd PID 1, root USERDATA đúng marker, các thiết bị khối được bảo vệ ở trạng thái chỉ đọc |
+| hardware | `usb.ready` | Mở cổng USB serial, khởi chạy agent và nhận phản hồi có boot ID. Dùng `--usb-wait 45` khi chạy ngay sau reboot. Các lỗi mở cổng và ghi dòng trống trong lúc chờ nằm trong `usb-startup.json` |
+| ubuntu | ubuntu.services | ARM64, dịch vụ mạng, báo lỗi LED và Docker (socket hoặc service) tự bật, dữ liệu trên UFS. |
+| hardware | `boot.ufs` | Đúng hero2lte, Ubuntu 24.04, systemd PID 1, root ext4 trên UBUNTU (sda19) đúng marker, USERDATA (sda18) chỉ đọc, các thiết bị khối được bảo vệ ở trạng thái chỉ đọc |
 | hardware | `usb.gadget` | Kiểm UDC đã configured và dịch vụ serial đang active. Ghi mốc dịch vụ bắt đầu theo uptime thiết bị để đối chiếu với log PC |
 | hardware | `boot.clkout` | Có journal từ đầu boot và không gặp lỗi ghép driver exynos-clkout với PMU, từng báo -22 |
 | hardware | `cpu.info` | CPU0–7 online, MemTotal nằm trong dải 3–4 triệu KiB, hai cụm dùng schedutil và đọc được cả hai cảm biến nhiệt |
-| hardware, thermal | `cpu.policy` | Governor step_wise, A53 có 5 bước, M1 có 3 bước, nhận bảng 7.3 ban đầu hoặc bảng 70°C, hysteresis 3°C, critical 105°C |
-| hardware | `oled.console` | tty0, framebuffer 1440×2560, font TER16x32, DECON có frame và cấu hình cảm ứng đúng phạm vi |
+| hardware, thermal | `cpu.policy` | Governor step_wise, A53 có 5 bước, M1 có 4 bước trên #44. Riêng bước 72°C có độ trễ 4°C, các bước khác 3°C. Critical 105°C |
+| hardware | `oled.headless` | Kiểm tra DTB, panel ngủ, DSIM vào ULPS, DECON dừng, cả hai miền nguồn DISP đã tắt |
 | hardware | `debug.pstore` | pmsg, ramoops tối thiểu 16 KiB, pstore đã mount và không có bản ghi panic đang chờ đọc |
 | hardware, thermal, stress | `debug.health` | Kiểm toàn bộ dmesg còn lưu từ khi boot, bắt panic, Oops, lockup, lỗi I/O, DVFS, RCU và chỉ số Wi-Fi TCM/DMA |
 | thermal | `cpu.thermal` | 8 worker trong 90 giây, kiểm tải, nhiệt, giảm xung và hồi xung theo quy tắc bên dưới |
@@ -75,15 +75,13 @@ Trong bảng, LAN cần cả `--bind` (PC) và `--target` (điện thoại). `qu
 
 | Mã ca thuộc physical | Thao tác và điều kiện đạt |
 | --- | --- |
-| `oled.visual` | `--interactive`. Xác nhận trực tiếp có chữ log trên OLED |
 | `wifi.cold` | Tắt hẳn và bật máy. Dùng `--interactive --before-boot UUID` với boot ID cũ. Kiểm boot ID mới và Wi-Fi |
 | `wifi.ap-cycle` | `--interactive`. Tắt rồi bật lại cùng AP theo lời nhắc. Mất kết nối thật, tự có lại DHCP trong 60 giây sau khi AP sẵn sàng trên cùng boot |
-| `wifi.pcie-recovery` | Journal cùng boot ghi nhận mất endpoint và đọc lại đúng ID sau rebind, Wi-Fi và DHCP hoạt động. SKIP khi chưa có sự kiện |
-| `boot.sd` | COM12 trả lời, root overlay và có log switch_root sang MMC2. Đọc quy trình fallback trong README trước khi đổi marker |
+| `wifi.pcie-recovery` | Bộ đếm phục hồi PCIe từ 1 đến 3 trong cùng boot, host và endpoint sẵn sàng, PCI ID hợp lệ, Wi-Fi và DHCP hoạt động. SKIP khi chưa có sự kiện |
 | `ufs.persistence` | Sau `ufs.persistence.prepare` và reboot, boot ID đổi, hash tệp 1 MiB khớp, dọn tệp thử |
 | `docker.volume.reboot` | Sau `docker.volume.prepare` và reboot, đọc đúng chuỗi từ volume rồi xóa volume thử |
 
-Các lệnh chuẩn bị `ufs.persistence.prepare`, `docker.volume.prepare`, `boot.sd.prepare`, `boot.sd.restore` yêu cầu `--disruptive` và phải gọi riêng. Hai lệnh cuối đổi tên và khôi phục tệp chọn root UFS. `recovery --disruptive --expect-boot SHA256` kiểm SHA-256 toàn BOOT đang dùng trước khi gửi yêu cầu reboot về TWRP. Kiểm trạng thái recovery qua ADB sau đó.
+Các lệnh chuẩn bị `ufs.persistence.prepare` và `docker.volume.prepare` yêu cầu `--disruptive` và phải gọi riêng. `recovery --disruptive --expect-boot SHA256` kiểm SHA-256 toàn BOOT đang dùng trước khi gửi yêu cầu reboot về TWRP. Kiểm trạng thái recovery qua ADB sau đó.
 
 ## Đọc kết quả nhiệt và Wi-Fi
 
@@ -129,8 +127,9 @@ Khi đối chiếu lỗi COM12 sau reboot, `usb-startup.json` lưu lần mở c�
 - Samsung 4.4 dùng `dfs_set_rate_switch()` trong `pwrcal-dfs.c` để lấy mức chuyển phù hợp với giá trị lớn hơn giữa xung cũ và xung đích. `dfsbig_switches` trong `S5E8890-dfs.c` chọn 1.056 MHz cho cặp 1.456 → 1.040 MHz. Samsung đặt mux và bộ chia của nguồn tạm, bật đường clock, chỉnh các bộ chia cần thiết trước khi chuyển nguồn, đổi PLL, rồi chuyển về PLL và hạ bộ chia. Bản port dùng mức tạm cố định 528 MHz cho Mongoose. Lượt `20261217-102049-d9001f` chạy đủ 24 vòng của cặp xung này qua governor userspace mà không lỗi. Khác biệt thuật toán chọn clock tạm chưa giải thích được lần lỗi dưới schedutil.
 - Lượt `20261217-102131-d7e323` ghi năm lần COM12 chưa mở được và hai lần mở được nhưng ghi dòng trống timeout. Lệnh khởi động agent chỉ được gửi sau lần ghi thành công ở giây 15,03. Agent trả lời ở giây 17,14 tính từ lúc PC bắt đầu thử. Kernel xếp hàng nhận ACM khi đường USB đã kết nối và tty phía gadget đã mở. Kết quả khoanh lỗi vào giai đoạn vận chuyển USB, trước agent. Cần dấu thời gian từ tty phía thiết bị để phân biệt thời điểm mở tty với lỗi đường USB phía Windows.
 - Lượt `20261217-102237-451114` lặp lại hai timeout và qua 24 vòng đổi xung nữa. Ở lượt `20261217-102435-270551`, phép đối chiếu uptime đặt mốc tiến trình console bắt đầu ở khoảng giây 11,93 theo PC. Timeout thứ nhất kết thúc ở giây 9,05, trước khi tiến trình console bắt đầu. Timeout thứ hai kết thúc ở giây 14,05 sau khi tiến trình đã được chạy. Thời điểm tiến trình mở tty chưa được đo trực tiếp. Ghi thành công ở giây 15,05 và agent phản hồi ở giây 17,12.
-## Headless Ubuntu
+## Profile màn hình tắt trên Ubuntu
 
-`oled.headless` checks the running service, DECON RUN=0, all DSIM lanes in
-ULPS, and an unchanged frame counter over two seconds. Run it after boot
-alongside `boot.ufs`, `wifi.startup` and `docker.runtime`.
+`oled.headless` kiểm tra journal kernel của lần boot hiện tại và xác nhận
+không có fb0. Chạy cùng `boot.ufs`, `wifi.startup` và `docker.runtime`.
+Hai ca đọc framebuffer `oled.console`, `oled.visual` và ca Debian microSD
+`boot.sd` chỉ dùng riêng với phần mềm cũ.

@@ -9,13 +9,13 @@ Build the kernel with the native configuration. From this directory, pack a
 copy of the Ubuntu initramfs with `python3 pack.py BASELINE.cpio.gz OUTPUT.cpio.gz`.
 Use that output with the normal BOOT-only packaging and rollback tools.
 
-On Ubuntu with the dashboard already installed, run
-`sudo sh install-dashboard.sh`. The USB network advertises a single DHCP
-lease at `192.168.77.1/30`, with no default gateway or DNS server. If the
-Windows adapter uses manual IPv4, assign that same address without a gateway.
-Open `https://192.168.77.2:8443/` with the existing dashboard credentials.
-The USB socket uses the same read-only dashboard and TLS certificate as Wi-Fi.
-The existing certificate may not include the USB IP address.
+The [Ubuntu rootfs setup](../README.md) installs the USB network and
+`ss7e-monitor-usb.socket` alongside the Wi-Fi socket. The USB network
+advertises one DHCP lease at `192.168.77.1/30` without a default gateway or
+DNS server. Use that address without a gateway for manual host configuration.
+Open `https://192.168.77.2:8443/` with the dashboard credentials. Verify
+the certificate for each connection separately. Existing installations
+may use different certificates on USB and Wi-Fi.
 
 With Wi-Fi disconnected, verify the HTTPS response, authentication, and that
 the USB serial shell accepts commands. Repeat after unplugging and reconnecting

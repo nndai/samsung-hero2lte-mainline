@@ -8,6 +8,35 @@ import device
 import ss7e
 
 
+class DualBootTests(unittest.TestCase):
+    def test_headless_suite(self):
+        cases = ss7e.selected(["all"])
+        self.assertIn("oled.headless", ss7e.selected(["quick"]))
+        self.assertFalse({"oled.console", "oled.visual", "boot.sd"}.intersection(cases))
+        self.assertFalse({"boot.sd.prepare", "boot.sd.restore"}.intersection(device.CASES))
+
+    def test_refuse_android_root(self):
+        with patch.object(device, "root_source", return_value="/dev/sda18[/ss7e-ubuntu2404]"):
+            with self.assertRaises(device.TestFailure):
+                device.require_ufs_write_path()
+
+    def test_refuse_wrong_filesystem_uuid(self):
+        with (patch.object(device, "require_ufs", return_value="/dev/sda19[/ss7e-ubuntu2404]"),
+              patch.object(device, "out", return_value="unknown"),
+              self.assertRaisesRegex(device.TestFailure, "UUID")):
+            device.require_ufs_write_path()
+
+    def test_kernel_recovery(self):
+        with (patch.object(device, "wifi_state", return_value={"pci_id": "e4141544"}),
+              patch.object(device, "read", side_effect=["0", "1", "host=1 ready=1 pending=0",
+                                                       "1", "host=1 ready=1 pending=1"])):
+            with self.assertRaises(device.TestSkip):
+                device.bus_recovery(None)
+            self.assertEqual(device.bus_recovery(None)["recoveries"], 1)
+            with self.assertRaises(device.TestFailure):
+                device.bus_recovery(None)
+
+
 class ResidencyTests(unittest.TestCase):
     def measure(self, elapsed_us):
         snapshots = [[dict(time=t, usage=i, disable=0, rejected=0)]

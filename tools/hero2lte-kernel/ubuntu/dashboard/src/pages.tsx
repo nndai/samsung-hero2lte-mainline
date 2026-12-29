@@ -9,7 +9,7 @@ function MetricTiles() {
   const items = [
     { title: 'CPU load', value: '12', unit: '%', note: '8 / 8 cores online', icon: 'cpu', tone: 'green', page: 'cpu', ratio: 12 },
     { title: 'Memory used', value: '1.26', unit: 'GiB', note: '2.34 GiB available', icon: 'memory', tone: 'blue', page: 'ram', ratio: 35 },
-    { title: 'UFS free', value: '16.8', unit: 'GiB', note: 'of 25.2 GiB USERDATA', icon: 'disk', tone: 'green', page: 'storage', ratio: 67 },
+    { title: 'UFS free', value: '6.8', unit: 'GiB', note: 'of 15.2 GiB UBUNTU', icon: 'disk', tone: 'green', page: 'storage', ratio: 45 },
     { title: 'Peak temperature', value: '47.5', unit: '°C', note: 'Mongoose M1 cluster', icon: 'temp', tone: 'amber', page: 'cpu', ratio: 59.4 },
   ] as const
   return (
@@ -34,9 +34,9 @@ function HealthPanel() {
   const items = [
     { icon: 'wifi', name: 'Wi-Fi', detail: 'wlp1s0 / −53 dBm', state: 'Connected', page: 'network' },
     { icon: 'box', name: 'Docker', detail: '1 container running', state: 'Running', page: 'services' },
-    { icon: 'disk', name: 'Root filesystem', detail: '/dev/sda18 / ext4', state: 'UFS', page: 'storage' },
+    { icon: 'disk', name: 'Root filesystem', detail: '/dev/sda19 / ext4', state: 'UFS', page: 'storage' },
     { icon: 'usb', name: 'USB console', detail: 'CDC ACM / ttyGS0', state: 'Ready', page: 'cpu' },
-    { icon: 'screen', name: 'OLED', detail: '60-second console idle timer', state: 'Blanked', page: 'cpu' },
+    { icon: 'screen', name: 'OLED', detail: 'Display domains powered off', state: 'Blanked', page: 'cpu' },
   ]
   return (
     <Panel title="Device health">
@@ -141,8 +141,8 @@ export function Hardware() {
         <Panel title="Power, OLED and USB">
           <Facts rows={[
             ['Battery', '78%'], ['Battery voltage', '4.03 V'], ['Net battery current', 'Unavailable'], ['Power source', 'USB online'],
-            ['Display', '1440 × 2560 · tty1'], ['OLED', 'Blank after 60 seconds of console idle'], ['Wake', 'Power button'],
-            ['USB gadget', 'CDC ACM / ttyGS0'],
+            ['Charge limit', '70% – 80%'], ['OLED', 'Powered off by kernel'],
+            ['USB gadget', 'CDC ACM + NCM'],
           ]}/>
         </Panel>
         <Panel title="Device information">
@@ -198,11 +198,11 @@ export function Storage() {
         </div>
       </Panel>
       <div className="grid gap-4 lg:grid-cols-2">
-        <Panel title="Boot order and fallback">
+        <Panel title="Dual boot and storage">
           <Facts rows={[
-            ['Priority 1', 'Ubuntu 24.04 on UFS'], ['Priority 2', 'Debian 13 on UFS'],
-            ['Priority 3', 'Debian 13 on microSD'], ['Ubuntu directory', '/ss7e-ubuntu2404'],
-            ['Debian directory', '/ss7e-debian13'], ['Docker data', '/var/lib/docker'],
+            ['Ubuntu 24.04', '/dev/sda19'], ['Android EVG3 data', '/dev/sda18'],
+            ['Switch OS', 'TWRP'], ['Ubuntu directory', '/ss7e-ubuntu2404'],
+            ['Docker data', '/var/lib/docker'],
             ['containerd data', '/var/lib/containerd'],
           ]}/>
         </Panel>

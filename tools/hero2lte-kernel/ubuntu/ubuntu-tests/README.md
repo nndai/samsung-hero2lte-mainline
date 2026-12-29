@@ -2,13 +2,22 @@
 
 [Danh sách từng ca, tiêu chí đạt và lệnh chạy lại](TEST-CASES.md)
 
-Mã test nằm trong Git. Windows giữ một phiên COM12 cho cả lượt chạy và chỉ gửi mã ca kiểm qua JSON. Ubuntu chạy chương trình `device.py` đã cài. Log nằm trên PC, mỗi lượt một thư mục, ghi trực tiếp trong lúc chạy.
-
 ## Cài trên PC và điện thoại
 
-Cần Python 3.11 trở lên trên Windows, gói `pyserial`, cáp USB có dữ liệu và shell root Ubuntu trên COM12. Cần Python đầy đủ trên Ubuntu, cùng các gói của ca tương ứng như `busybox-static`, Docker và bộ lệnh hệ thống. Nếu thiếu Python đầy đủ, cài gói `python3` từ Ubuntu trước. Lệnh `install` đưa agent qua mạng LAN, kiểm SHA-256 rồi cài vào `/usr/local/lib/ss7e-test/device.py`. Thực hiện một lần cho mỗi bản agent hoặc mỗi rootfs thử. Dùng `--port` nếu Windows đổi số COM.
+Dùng Python 3.11 trở lên, pyserial và cáp USB dữ liệu. Cổng mặc định là
+`/dev/ttyACM0` trên Ubuntu và `COM12` trên Windows. Dùng `--port` để đổi.
+Điện thoại cần shell root qua USB, Python 3 và các gói tương ứng với ca kiểm.
+Lệnh `install` chuyển agent qua LAN, kiểm SHA-256 rồi cài vào
+`/usr/local/lib/ss7e-test/device.py`. Cài lại khi đổi agent hoặc rootfs.
+Chạy từ thư mục này, thay hai IP theo mạng hiện tại.
 
-Mở PowerShell trong thư mục này. Thay địa chỉ IP theo máy đang dùng.
+```bash
+python3 ss7e.py list
+python3 ss7e.py install --bind 192.168.1.33 --target 192.168.1.35
+python3 ss7e.py test quick
+```
+
+Các ví dụ PowerShell tương ứng trên Windows.
 
 ```powershell
 python -m pip install pyserial
@@ -25,18 +34,17 @@ Cho phép TCP từ IP S7 edge tới Python trên mạng thử nếu firewall PC 
 
 | Nhóm | Ca kiểm |
 | --- | --- |
-| hardware | Ubuntu systemd trên UFS, 8 lõi, RAM, DVFS và nhiệt, framebuffer và console OLED, pstore, dấu panic và lỗi UFS |
+| hardware | Ubuntu systemd trên UFS, 8 lõi, RAM, DVFS và nhiệt, xác nhận kernel tắt màn hình, pstore, dấu panic và lỗi UFS |
 | thermal | Ngưỡng hạ xung, 90 giây tải 8 lõi, nhiệt độ ổn định và khôi phục giới hạn xung khi nguội |
-| storage | Ghi, flush và đối chiếu SHA-256 trên USERDATA và SS7E_DATA, đọc cấu hình TRIM |
-| wifi | Kết nối, DHCP, route, BCM4359, dịch vụ retry, gửi đồng thời nhiều mức ưu tiên, tải đơn và song song có kiểm hash, tải xuống UFS và giải nén offline |
+| storage | Ghi, flush và đối chiếu SHA-256 trên UBUNTU và SS7E_DATA, đọc cấu hình TRIM |
+| wifi | Kết nối, DHCP, route, BCM4359, phục hồi PCIe trong kernel, gửi đồng thời nhiều mức ưu tiên, tải đơn và song song có kiểm hash, tải xuống UFS và giải nén offline |
 | docker | Module đúng phiên bản gồm `xt_nat`, overlay2, cgroup v2, CPU quota, swap zram thực tế, OOM, volume, DNS, NAT, publish cổng 18080 từ PC |
 | stress | Tạo/gỡ container với network none và bridge, kéo image, 8 worker tải cùng mạng và UFS, ghi tải/xung từng lõi và nhiệt |
-| physical | Nhìn OLED, cold boot Wi-Fi, tắt/bật điểm phát trên cùng boot, quan sát tự phục hồi PCIe, microSD fallback qua USB, đọc lại tệp UFS qua reboot |
+| physical | Cold boot Wi-Fi, tắt/bật điểm phát trên cùng boot, quan sát tự phục hồi PCIe, đọc lại tệp UFS qua reboot |
 
-`test all` liệt kê và thử toàn bộ ca. Một số ca cần hai môi trường boot hoặc thao tác tay. Chạy riêng những ca đó rồi dùng `qualify` để tổng hợp theo SHA-256 của BOOT và SHA-256 của agent. Lệnh trả mã khác 0 khi còn FAIL, ERROR hoặc ca thiếu. Muốn giới hạn bộ lượt dùng để kết luận, truyền tên các thư mục lượt chạy theo thứ tự cũ đến mới sau `qualify`. Dùng thư mục `--out` mới cho mỗi bản cần chốt.
+`test all` liệt kê và thử toàn bộ ca. Một số ca cần thao tác tay hoặc dữ liệu đã chuẩn bị trước reboot. Chạy riêng những ca đó rồi dùng `qualify` để tổng hợp theo SHA-256 của BOOT và SHA-256 của agent. Lệnh trả mã khác 0 khi còn FAIL, ERROR hoặc ca thiếu. Muốn giới hạn bộ lượt dùng để kết luận, truyền tên các thư mục lượt chạy theo thứ tự cũ đến mới sau `qualify`. Dùng thư mục `--out` mới cho mỗi bản cần chốt.
 
 ```powershell
-python .\ss7e.py test oled.visual --interactive
 python .\ss7e.py test wifi.ap-cycle --interactive
 python .\ss7e.py test wifi.cold --interactive --before-boot BOOT-ID-CU
 python .\ss7e.py qualify
@@ -44,7 +52,11 @@ python .\ss7e.py qualify
 
 Lấy boot ID cũ trong `device-start.json`, tắt máy hoàn toàn rồi bật bằng nút nguồn cho ca `wifi.cold`. Để kiểm UFS qua reboot, chạy `test ufs.persistence.prepare --disruptive`, reboot thường, rồi chạy `test ufs.persistence`. Với volume Docker, chạy `test docker.volume.prepare --disruptive`, reboot rồi chạy `test docker.volume.reboot`.
 
-Không dùng boot.sd.prepare hoặc boot.sd.restore của Debian khi Ubuntu đang được ưu tiên. Ca boot.sd chỉ dùng khi đã boot từ microSD.
+Ca `boot.ufs` yêu cầu root ext4 trên sda19, sda18 chỉ đọc.
+Ca ghi UFS kiểm thêm UUID của bản dual boot đã xác minh và mount của
+`/var/tmp`. Không đổi UUID để bỏ qua lỗi nhận dạng ổ.
+`oled.console`, `oled.visual` và `boot.sd` chỉ dành cho profile cũ, chạy
+riêng theo tên và không nằm trong `quick` hoặc `all`.
 
 ## Đọc log
 
@@ -61,9 +73,9 @@ Ca kiểm ghi marker đầu và cuối qua pmsg. Với reset cứng, kết quả
 
 `test wifi.single wifi.parallel wifi.ufs` tách tải LAN vào RAM, tải song song và tải tệp nén xuống UFS rồi giải nén offline. Chọn `--mib 32` khi cần tăng cỡ tệp. `test docker.churn.none docker.churn.bridge docker.pull` tách vòng đời container khỏi lần kéo image. Để thử đúng image từng gây reset, dùng `test docker.pull --image python:3.12` hoặc `--image postgres:16`. Ca kéo image yêu cầu tải lớp mới. Image đã có sẵn có thể cho kết quả SKIP. Suite giữ nguyên các image có sẵn.
 
-`wifi.pcie-recovery` kiểm bằng chứng endpoint BCM4359 bị mất rồi phục hồi trên cùng boot. Ca này là SKIP cho tới khi journal ghi nhận một sự kiện thật. `ufs.trim` chỉ đọc khả năng discard và lịch fstrim, đủ để phát hiện cấu hình thiếu mà không gửi lệnh TRIM trong bài tải.
+`wifi.pcie-recovery` kiểm bằng chứng endpoint BCM4359 bị mất rồi phục hồi trên cùng boot. Ca này là SKIP khi bộ đếm kernel chưa ghi nhận lần phục hồi nào. `ufs.trim` chỉ đọc khả năng discard và lịch fstrim, đủ để phát hiện cấu hình thiếu mà không gửi lệnh TRIM trong bài tải.
 
-Trong lúc test, agent đẩy các dòng kernel liên quan tới Wi-Fi/PCIe, UFS, watchdog và panic qua COM12 để PC ghi ngay vào `serial.log`. `device-logs.json` bổ sung các dòng dmesg, journal, pstore và bootstatus còn truy cập được.
+Trong lúc test, agent đẩy các dòng kernel liên quan tới Wi-Fi/PCIe, UFS, watchdog và panic qua USB serial để PC ghi ngay vào `serial.log`. `device-logs.json` bổ sung các dòng dmesg, journal, pstore và bootstatus còn truy cập được.
 
 ## Xung tự động và LED RGB trên Ubuntu ext4
 

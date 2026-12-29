@@ -293,7 +293,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
               'disk',
               'Root filesystem',
               [device, fsType].filter(Boolean).join(' · '),
-              device === '/dev/sda18' ? 'UFS' : 'Mounted',
+              device === '/dev/sda19' || device === '/dev/sda18' ? 'UFS' : 'Mounted',
               'storage',
               true,
             ],
