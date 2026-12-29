@@ -172,6 +172,13 @@ try {
     if (name === 'network') {
       await p.waitForFunction(() => document.querySelector('.summary')?.innerText.includes('B/s'))
     }
+    if (name === 'overview' || name === 'power') {
+      const raw = await p.evaluate((x) => window.framesSeen[x].battery.charge_limit, path)
+      const expected = !raw ? '—' : raw === '0 0' ? 'Off' : raw.split(' ').join('% – ') + '%'
+      const row = p.locator('dt').filter({ hasText: /^Charge limit$/ }).locator('..')
+      assert.equal(await row.locator('dd').innerText(), expected)
+      console.log('PASS charge limit', name, expected)
+    }
     if (name === 'power') {
       await p.getByText('Read events').click()
       await p.locator('.live-pre').waitFor({ timeout: 5000 })

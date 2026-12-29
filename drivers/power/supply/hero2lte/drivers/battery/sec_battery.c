@@ -42,12 +42,36 @@ enum {
 static unsigned int STORE_MODE_CHARGING_MAX = 35;
 static unsigned int STORE_MODE_CHARGING_MIN = 30;
 #else
-static unsigned int STORE_MODE_CHARGING_MAX = 75;
-static unsigned int STORE_MODE_CHARGING_MIN = 25;
+static unsigned int STORE_MODE_CHARGING_MAX = 80;
+static unsigned int STORE_MODE_CHARGING_MIN = 70;
 #endif
 
-module_param_named(store_mode_max, STORE_MODE_CHARGING_MAX, uint, S_IWUSR | S_IRUGO);
-module_param_named(store_mode_min, STORE_MODE_CHARGING_MIN, uint, S_IWUSR | S_IRUGO);
+static DEFINE_MUTEX(store_lock);
+
+static int store_threshold_set(const char *val, const struct kernel_param *kp)
+{
+	unsigned int n;
+	int ret = kstrtouint(val, 10, &n);
+
+	if (ret)
+		return ret;
+	mutex_lock(&store_lock);
+	if (!n || n > 100 ||
+	    (kp->arg == &STORE_MODE_CHARGING_MIN ?
+	     n >= STORE_MODE_CHARGING_MAX : n <= STORE_MODE_CHARGING_MIN))
+		ret = -EINVAL;
+	else
+		*(unsigned int *)kp->arg = n;
+	mutex_unlock(&store_lock);
+	return ret;
+}
+
+static const struct kernel_param_ops store_threshold_ops = {
+	.set = store_threshold_set,
+	.get = param_get_uint,
+};
+module_param_cb(store_mode_max, &store_threshold_ops, &STORE_MODE_CHARGING_MAX, 0644);
+module_param_cb(store_mode_min, &store_threshold_ops, &STORE_MODE_CHARGING_MIN, 0644);
 
 bool sleep_mode = false;
 
@@ -97,6 +121,7 @@ static struct device_attribute sec_battery_attrs[] = {
 	SEC_BATTERY_ATTR(hv_charger_set),
 	SEC_BATTERY_ATTR(factory_mode),
 	SEC_BATTERY_ATTR(store_mode),
+	__ATTR(charge_limit, 0644, sec_bat_show_attrs, sec_bat_store_attrs),
 	SEC_BATTERY_ATTR(update),
 	SEC_BATTERY_ATTR(test_mode),
 
@@ -546,6 +571,22 @@ static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 	return 0;
 }
 
+/* Keep the latch across cable changes. Only inhibit charging, never
+ * override the charger, thermal, missing-battery or OTG policies to start it.
+ */
+static bool sec_bat_store_hold(struct sec_battery_info *battery)
+{
+	bool hold;
+
+	mutex_lock(&store_lock);
+	hold = battery->store_mode &&
+		(battery->capacity >= (int)STORE_MODE_CHARGING_MAX ||
+		 (battery->store_hold && battery->capacity > (int)STORE_MODE_CHARGING_MIN));
+	battery->store_hold = hold;
+	mutex_unlock(&store_lock);
+	return hold;
+}
+
 static int sec_bat_set_charge(
 				struct sec_battery_info *battery,
 				int chg_mode)
@@ -556,6 +597,11 @@ static int sec_bat_set_charge(
 
 	if (battery->cable_type == POWER_SUPPLY_TYPE_HMT_CONNECTED)
 		return 0;
+
+	if (chg_mode == SEC_BAT_CHG_MODE_CHARGING && sec_bat_store_hold(battery)) {
+		chg_mode = SEC_BAT_CHG_MODE_CHARGING_OFF;
+		battery->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+	}
 
 	val.intval = battery->status;
 	psy_do_property(battery->pdata->charger_name, set,
@@ -1802,6 +1848,11 @@ static bool sec_bat_temperature_check(
 			return false;
 		}
 	} else {
+		/* Resume only through Samsung's normal temperature recovery path. */
+		if (battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING &&
+		    sec_bat_store_hold(battery))
+			return false;
+
 		/* if recovered from not charging */
 		if ((battery->health == POWER_SUPPLY_HEALTH_GOOD) &&
 			(battery->status ==
@@ -2322,7 +2373,12 @@ static bool sec_bat_time_management(
 		return true;
 	}
 
-	if (ts.tv_sec >= battery->charging_start_time)
+	/* Start time 0 means idle, so sec_bat_set_charge() records 1
+	 * during the first second. Match that floor before wrap handling.
+	 */
+	if (!ts.tv_sec && battery->charging_start_time == 1)
+		charging_time = 0;
+	else if (ts.tv_sec >= battery->charging_start_time)
 		charging_time = ts.tv_sec - battery->charging_start_time;
 	else
 		charging_time = 0xFFFFFFFF - battery->charging_start_time
@@ -3755,22 +3811,13 @@ continue_monitor:
 			"%s: battery->stability_test(%d), battery->eng_not_full_status(%d)\n",
 			__func__, battery->stability_test, battery->eng_not_full_status);
 #endif
-	if (battery->store_mode && battery->cable_type != POWER_SUPPLY_TYPE_BATTERY) {
-
-		dev_info(battery->dev,
-			"%s: @battery->capacity = (%d), battery->status= (%d), battery->store_mode=(%d)\n",
-			__func__, battery->capacity, battery->status, battery->store_mode);
-
-		if ((battery->capacity >= STORE_MODE_CHARGING_MAX) && (battery->status == POWER_SUPPLY_STATUS_CHARGING)) {
-			sec_bat_set_charging_status(battery,
-					POWER_SUPPLY_STATUS_DISCHARGING);
-			sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING_OFF);
-		}
-		if ((battery->capacity <= STORE_MODE_CHARGING_MIN) && (battery->status == POWER_SUPPLY_STATUS_DISCHARGING)) {
-			sec_bat_set_charging_status(battery,
-					POWER_SUPPLY_STATUS_CHARGING);
-			sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING);
-		}
+	/* CHARGING_OFF leaves the input buck enabled, unlike Slate mode. */
+	if (sec_bat_store_hold(battery) && !battery->slate_mode &&
+	    !battery->charging_block &&
+	    (battery->status == POWER_SUPPLY_STATUS_CHARGING ||
+	     battery->status == POWER_SUPPLY_STATUS_FULL)) {
+		battery->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		sec_bat_set_charge(battery, SEC_BAT_CHG_MODE_CHARGING_OFF);
 	}
 	power_supply_changed(battery->psy_bat);
 
@@ -4405,6 +4452,13 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 	case FACTORY_MODE:
 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
 			battery->factory_mode);
+		break;
+	case CHARGE_LIMIT:
+		mutex_lock(&store_lock);
+		i = sysfs_emit(buf, "%u %u\n",
+			       battery->store_mode ? STORE_MODE_CHARGING_MIN : 0,
+			       battery->store_mode ? STORE_MODE_CHARGING_MAX : 0);
+		mutex_unlock(&store_lock);
 		break;
 	case STORE_MODE:
 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
@@ -5064,12 +5118,33 @@ ssize_t sec_bat_store_attrs(
 			ret = count;
 		}
 		break;
-	case STORE_MODE:
-		if (sscanf(buf, "%d\n", &x) == 1) {
-			battery->store_mode = x ? true : false;
-			ret = count;
+	case CHARGE_LIMIT:
+	case STORE_MODE: {
+		unsigned int low, high;
+		char sep, extra;
+
+		if (offset == CHARGE_LIMIT) {
+			if (sscanf(buf, "%3u%c%3u %c", &low, &sep, &high, &extra) != 3 ||
+			    (sep != ' ' && sep != '\t'))
+				return -EINVAL;
+			if ((low || high) && (!low || low >= high || high > 100))
+				return -EINVAL;
+			x = !!high;
+		} else if (kstrtoint(buf, 10, &x) || (x != 0 && x != 1)) {
+			return -EINVAL;
 		}
+		mutex_lock(&store_lock);
+		if (offset == CHARGE_LIMIT && x) {
+			STORE_MODE_CHARGING_MIN = low;
+			STORE_MODE_CHARGING_MAX = high;
+		}
+		battery->store_mode = x;
+		mutex_unlock(&store_lock);
+		wake_lock(&battery->monitor_wake_lock);
+		mod_delayed_work(battery->monitor_wqueue, &battery->monitor_work, 0);
+		ret = count;
 		break;
+	}
 	case UPDATE:
 		if (sscanf(buf, "%d\n", &x) == 1) {
 			/* update battery info */

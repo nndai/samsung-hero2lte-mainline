@@ -31,6 +31,7 @@ printf 'ss7e-ubuntu2404-v1\n' > "$root/etc/ss7e-root-id"
 ln -sfn /run/systemd/resolve/resolv.conf "$root/etc/resolv.conf"
 
 install -m 0644 "$src/ss7e-usb-console.service" "$units/"
+install -D -m 0644 "$src/ss7e-charge-limit.conf" "$root/etc/tmpfiles.d/ss7e-charge-limit.conf"
 install -D -m 0644 "$src/90-ss7e-server.conf" "$root/etc/systemd/sleep.conf.d/90-ss7e-server.conf"
 install -D -m 0644 "$src/60-ss7e-power-key.conf" "$root/etc/systemd/logind.conf.d/60-ss7e-power-key.conf"
 install -D -m 0644 "$src/usb-console-shutdown.conf" "$units/ss7e-usb-console.service.d/20-shutdown.conf"

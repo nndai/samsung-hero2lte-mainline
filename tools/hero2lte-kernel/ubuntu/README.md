@@ -82,3 +82,28 @@ Giữ các script chuyển từ Debian và gói rollback cũ để tham chiếu 
 Cấu hình server chặn suspend ở systemd, giữ CPUIdle C2 và runtime PM. Kernel
 xử lý giữ nút nguồn 10 giây khi Ubuntu đang chạy. Xem
 [bộ test Ubuntu](ubuntu-tests/README.md) để kiểm tra sau khi cài.
+
+## Giới hạn sạc khi chạy Ubuntu trên kernel #43
+
+Khi Ubuntu khởi động, systemd-tmpfiles áp dụng hai ngưỡng trong
+`/etc/tmpfiles.d/ss7e-charge-limit.conf`. Mặc định dừng nạp pin khi mức
+pin từ 80% trở lên và cho phép sạc lại khi còn 70% hoặc thấp hơn. Giữa
+hai ngưỡng, driver giữ trạng thái trước đó trong phiên chạy. Sau khi khởi
+động lại giữa hai ngưỡng, máy có thể sạc đến ngưỡng trên. Mạch cấp nguồn
+từ cáp vẫn bật khi dừng nạp. Máy không chủ động xả pin về 80%.
+
+Đọc và thay đổi tạm thời qua SSH trên máy Ubuntu.
+
+```sh
+cat /sys/class/power_supply/battery/charge_limit
+echo '70 80' | sudo tee /sys/class/power_supply/battery/charge_limit
+# Bỏ giới hạn, cho phép Samsung tự quản lý sạc
+echo '0 0' | sudo tee /sys/class/power_supply/battery/charge_limit
+```
+
+Muốn lưu qua reboot, sửa cặp số cuối dòng trong file cấu hình rồi chạy
+`sudo systemd-tmpfiles --create /etc/tmpfiles.d/ss7e-charge-limit.conf`.
+Dùng hai số nguyên thỏa 1 ≤ ngưỡng dưới < ngưỡng trên ≤ 100 hoặc 0 0.
+Slate Mode, bảo vệ nhiệt, điện áp và các điều kiện sạc của Samsung vẫn
+có quyền chặn sạc. Giới hạn do Ubuntu nạp không áp dụng cho Android và
+chế độ sạc khi tắt nguồn.

@@ -182,6 +182,7 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
     )[b.batt_charging_source] ||
     b.batt_charging_source ||
     '—'
+  const limit = b.charge_limit?.match(/^(\d+)\s+(\d+)$/)
   const battery = (
     <Panel
       title="Battery & charging"
@@ -195,6 +196,14 @@ export function Monitor({ page, feed }: { page: string; feed: Feed }) {
         rows={[
           ['Source', source],
           ['Charger status', b.status || '—'],
+          [
+            'Charge limit',
+            !limit ? '—' : limit[2] === '0' ? 'Off' : (
+              <span title={`Resume at ${limit[1]}% · Stop at ${limit[2]}%`}>
+                {limit[1]}% – {limit[2]}%
+              </span>
+            ),
+          ],
           [
             'Net battery flow',
             <span className={ma < 0 ? 'outflow' : 'inflow'}>

@@ -236,7 +236,7 @@ static J *rootfs(void) {
 }
 static J *battery(void){
     const char *fields[]={"status","capacity","voltage_now","current_now","current_avg","temp","chg_temp",
-        "health","technology","batt_slate_mode","hv_charger_status","batt_charging_source",NULL};
+        "health","technology","batt_slate_mode","charge_limit","hv_charger_status","batt_charging_source",NULL};
     J *o=obj(),*b=obj();char path[256];
     for(int i=0;fields[i];i++){
         snprintf(path,sizeof path,"/sys/class/power_supply/battery/%s",fields[i]);put(b,fields[i],text(path));

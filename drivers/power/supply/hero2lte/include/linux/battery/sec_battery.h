@@ -266,6 +266,7 @@ struct sec_battery_info {
 	int test_mode;
 	bool factory_mode;
 	bool store_mode;
+	bool store_hold;
 	bool ignore_store_mode;
 	bool slate_mode;
 
@@ -402,6 +403,7 @@ enum {
 	HV_CHARGER_SET,
 	FACTORY_MODE,
 	STORE_MODE,
+	CHARGE_LIMIT,
 	UPDATE,
 	TEST_MODE,
 
