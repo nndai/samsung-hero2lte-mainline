@@ -15,6 +15,7 @@ components=$(realpath "$3")
 out=$(realpath -m "$4")
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 test ! -e "$out"
+test -x "$components/usr/local/libexec/ss7e-led-report-systemd"
 printf 'a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2  %s\n' "$base" |
     sha256sum -c
 
@@ -39,7 +40,7 @@ chroot "$root" /usr/bin/apt-get -o Acquire::Retries=2 update
 chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
     /usr/bin/apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
         systemd-sysv systemd-resolved udev dbus ca-certificates wpasupplicant iproute2 iw kmod \
-        python3 python3-dbus python3-gi openssh-server sudo openssl libssl3t64 libsystemd0 \
+        python3 openssh-server sudo openssl libssl3t64 libsystemd0 \
         libjson-c5 libnl-3-200 libnl-genl-3-200 libcurl4t64 docker.io curl
 chroot "$root" /usr/bin/dpkg-query -W > "$out/packages.tsv"
 chroot "$root" /usr/bin/apt-get clean

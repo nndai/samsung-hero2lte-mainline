@@ -55,7 +55,8 @@ install -D -m 0644 "$led" "$root/usr/lib/modules/$release/extra/ss7e_status_led.
 depmod -b "$root" -m /usr/lib/modules "$release"
 install -d "$root/etc/modules-load.d"
 printf 'ss7e_status_led\n' > "$root/etc/modules-load.d/ss7e-status-led.conf"
-install -D -m 0644 "$src/status-led-kernel/report-systemd.py" "$root/usr/local/libexec/ss7e-led-report-systemd.py"
+install -D -m 0755 "$components/usr/local/libexec/ss7e-led-report-systemd" \
+    "$root/usr/local/libexec/ss7e-led-report-systemd"
 install -m 0644 "$src"/status-led-kernel/ss7e-led-*.service "$units/"
 install -D -m 0644 "$components/$mif/hero_bus.ko" "$root/$mif/hero_bus.ko"
 install -m 0755 "$src/mif-dvfs/mif-service.sh" "$root/$mif/"
@@ -95,7 +96,8 @@ printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthenticat
 printf 'ss7e ALL=(ALL:ALL) NOPASSWD: ALL\n' > "$root/etc/sudoers.d/90-ss7e"
 chmod 0440 "$root/etc/sudoers.d/90-ss7e"
 
-systemctl --root="$root" disable docker.service
+# ss7e-wifi owns wlp1s0 and starts its own per-interface supplicant.
+systemctl --root="$root" disable docker.service wpa_supplicant.service
 systemctl --root="$root" enable systemd-networkd systemd-resolved ssh.socket \
     docker.socket ss7e-usb-console.service ss7e-wifi.service ss7e-mif-dvfs.service \
     ss7e-led-systemd-events.service ss7e-led-shutdown.service \

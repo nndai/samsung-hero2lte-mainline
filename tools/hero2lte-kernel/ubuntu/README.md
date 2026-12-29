@@ -36,6 +36,19 @@ từ `make -C dashboard/native` và cập nhật `dist-native` của Web Monitor
 - `lib/modules/7.3.0-hero2lte/extra/ss7e_status_led.ko`
 - `usr/local/lib/ss7e/mif-dvfs/{hero_bus.ko,mif-service.sh,SHA256SUMS}`
 - `opt/ss7e-monitor/{monitor,docker-list,wifi-control,dist-native/}`
+- `usr/local/libexec/ss7e-led-report-systemd`
+
+Build bộ báo lỗi LED từ thư mục `ubuntu` bằng trình biên dịch ARM64 và
+libsystemd của Ubuntu Noble. Đặt `SYSROOT` trỏ tới thư mục chứa `usr/include`
+và `usr/lib/aarch64-linux-gnu` của hệ đích khi biên dịch chéo.
+
+```bash
+status-led-kernel/build-reporter.sh /path/to/rootfs-inputs/usr/local/libexec/ss7e-led-report-systemd
+```
+
+`ss7e-wifi.service` chạy wpa_supplicant cho wlp1s0. Tắt tự khởi động
+`wpa_supplicant.service` toàn hệ thống để tránh tạo tiến trình dư.
+Python 3 vẫn dùng được cho bài kiểm thử 12 giờ.
 
 Từ gốc checkout kernel, chạy:
 

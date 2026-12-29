@@ -23,12 +23,15 @@ make -C "$KERNEL_SOURCE" O="$KERNEL_BUILD" ARCH=arm64 \
   CROSS_COMPILE=aarch64-linux-gnu- M="$PWD" modules
 ~~~
 
-The device needs Python packages python3-dbus and python3-gi for systemd fault
-reporting. Install ss7e_status_led.ko under /lib/modules/$(uname -r)/extra,
-run depmod, and list ss7e_status_led in a file under /etc/modules-load.d.
-Install report-systemd.py as /usr/local/libexec/ss7e-led-report-systemd.py
-and enable ss7e-led-systemd-events.service. Stop and disable
-ss7e-status-led.service before loading the module so the LED has one owner.
+Build the userspace bridge with the target libsystemd headers and library.
+Run `./build-reporter.sh "$COMPONENTS/usr/local/libexec/ss7e-led-report-systemd"`
+with an ARM64 compiler. The rootfs installer copies it to the same absolute
+path on the device. The bridge uses sd-bus signals and checks the failed
+unit list at startup and on changes to the seven watched units.
+
+Install ss7e_status_led.ko under /lib/modules/$(uname -r)/extra, run depmod,
+and list ss7e_status_led in a file under /etc/modules-load.d.
+Enable ss7e-led-systemd-events.service.
 Install and enable ss7e-led-shutdown.service to start red at the systemd
 shutdown transaction. The kernel reboot notifier provides the final transition.
 Set HandlePowerKeyLongPress=ignore in logind so the kernel owns the hold timer.
@@ -38,8 +41,3 @@ a static little-endian ARM64 binary and give it to package-charger-led.py.
 The generated ZIP updates the initramfs to set blue during startup and an
 orange mix of red and green during charger mode. It includes a separate
 BOOT rollback ZIP based on the verified starting image.
-
-To restore the previous producer, stop and disable
-ss7e-led-systemd-events.service, remove the module entry from
-/etc/modules-load.d, unload ss7e_status_led, and enable and start
-ss7e-status-led.service.
