@@ -5,6 +5,7 @@
 
 #include <linux/netdevice.h>
 #include <linux/module.h>
+#include <linux/of.h>
 
 #include <brcm_hw_ids.h>
 #include <brcmu_wifi.h>
@@ -286,6 +287,42 @@ static int brcmf_feat_fwcap_debugfs_read(struct seq_file *seq, void *data)
 	return 0;
 }
 
+/* BCM43596 starts in automatic RSDB (two independent 1x1 radios).
+ * Use both calibrated chains on the server's single channel. Select
+ * before wiphy registration so the VHT MCS map matches the firmware.
+ */
+static bool hero_mimo = true;
+module_param(hero_mimo, bool, 0600);
+MODULE_PARM_DESC(hero_mimo, "Prefer single-channel MIMO on hero2lte at firmware load");
+
+static bool brcmf_hero_mimo(struct brcmf_if *ifp)
+{
+	__le32 mode[2] = {}; /* wl_config_t: config, status */
+	u32 rx, tx;
+	int err;
+
+	if (!READ_ONCE(hero_mimo) ||
+	    ifp->drvr->revinfo.deviceid != BRCM_PCIE_43596_DEVICE_ID ||
+	    !of_machine_is_compatible("samsung,hero2lte"))
+		return false;
+
+	/* Firmware only accepts rsdb_mode while down. The normal
+	 * brcmf_config_dongle path brings the radio up after attach.
+	 */
+	err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_DOWN, 1);
+	if (!err)
+		err = brcmf_fil_iovar_data_set(ifp, "rsdb_mode", mode, sizeof(mode));
+	if (err) {
+		brcmf_info("MIMO unavailable (%d), keeping firmware defaults\n", err);
+		return false;
+	}
+	if (!brcmf_fil_iovar_int_get(ifp, "rxchain", &rx) &&
+	    !brcmf_fil_iovar_int_get(ifp, "txchain", &tx))
+		brcmf_info("hero2lte single-channel RX mask %#x TX mask %#x\n",
+			   rx, tx);
+	return true;
+}
+
 void brcmf_feat_attach(struct brcmf_pub *drvr)
 {
 	struct brcmf_if *ifp = brcmf_get_ifp(drvr, 0);
@@ -327,7 +364,8 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 	default:
 		break;
 	}
-	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_RSDB, "rsdb_mode");
+	if (!brcmf_hero_mimo(ifp))
+		brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_RSDB, "rsdb_mode");
 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_TDLS, "tdls_enable");
 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_MFP, "mfp");
 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_DUMP_OBSS, "dump_obss");

@@ -5914,6 +5914,14 @@ static int sec_bat_get_property(struct power_supply *psy,
 	struct sec_battery_info *battery = power_supply_get_drvdata(psy);
 	union power_supply_propval value;
 
+	/* Fall back to the policy sample if the gauge is unavailable. */
+	if ((psp == POWER_SUPPLY_PROP_VOLTAGE_NOW ||
+	     psp == POWER_SUPPLY_PROP_VOLTAGE_AVG ||
+	     psp == POWER_SUPPLY_PROP_CURRENT_NOW ||
+	     psp == POWER_SUPPLY_PROP_CURRENT_AVG) &&
+	    !hero_fg_sample(psp, &val->intval))
+		return 0;
+
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
 		if ((battery->health == POWER_SUPPLY_HEALTH_OVERVOLTAGE) ||

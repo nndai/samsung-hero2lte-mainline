@@ -2154,6 +2154,48 @@ static const struct power_supply_desc max77854_fuelgauge_desc = {
 	.set_property = max77854_fg_set_property,
 };
 
+/*
+ * Read telemetry without invoking Samsung's empty-cell recovery, current
+ * correction or capacity accounting. Keep the policy worker's samples intact.
+ */
+int hero_fg_sample(enum power_supply_property prop, int *result)
+{
+	struct max77854_fuelgauge_data *fg;
+	struct power_supply *psy;
+	int raw, reg;
+	bool voltage;
+
+	switch (prop) {
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+	case POWER_SUPPLY_PROP_VOLTAGE_AVG:
+		reg = prop == POWER_SUPPLY_PROP_VOLTAGE_NOW ? VCELL_REG : AVR_VCELL_REG;
+		voltage = true;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+	case POWER_SUPPLY_PROP_CURRENT_AVG:
+		reg = prop == POWER_SUPPLY_PROP_CURRENT_NOW ? CURRENT_REG : AVG_CURRENT_REG;
+		voltage = false;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	psy = power_supply_get_by_name(max77854_fuelgauge_desc.name);
+	if (!psy)
+		return -ENODEV;
+	fg = power_supply_get_drvdata(psy);
+	raw = max77854_read_word(fg->i2c, reg);
+	if (raw >= 0) {
+		/* 78.125 uV/LSB and signed 156.25 uA/LSB at 10 milliohms. */
+		if (voltage)
+			*result = raw * 625 / 8;
+		else
+			*result = (s16)raw * 625 * (int)fg->fg_resistor / 4;
+	}
+	power_supply_put(psy);
+	return raw < 0 ? raw : 0;
+}
+
 static int max77854_fuelgauge_probe(struct platform_device *pdev)
 {
 	struct max77854_dev *max77854 = dev_get_drvdata(pdev->dev.parent);

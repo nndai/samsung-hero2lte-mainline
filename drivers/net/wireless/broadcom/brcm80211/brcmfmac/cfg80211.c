@@ -2333,7 +2333,30 @@ enum nl80211_auth_type brcmf_war_auth_type(struct brcmf_if *ifp,
 	return type;
 }
 
-static void brcmf_set_join_pref(struct brcmf_if *ifp,
+/* SM-G935F has a single BCM4359 station. Read once per association,
+ * including after a PCIe firmware reload. Never change the active link
+ * from a parameter setter or issue periodic host-side roaming scans.
+ */
+enum hero_roam_mode {
+	HERO_ROAM_AUTO,
+	HERO_ROAM_5G,
+	HERO_ROAM_2G,
+	HERO_ROAM_LOCK,
+};
+
+static unsigned char hero_roam_mode;
+module_param(hero_roam_mode, byte, 0600);
+MODULE_PARM_DESC(hero_roam_mode,
+		 "hero2lte next join: 0 auto, 1 prefer 5 GHz, 2 prefer 2.4 GHz, 3 lock BSSID");
+
+static bool brcmf_hero_sta(struct brcmf_if *ifp)
+{
+	return !ifp->ifidx && ifp->vif->wdev.iftype == NL80211_IFTYPE_STATION &&
+	       ifp->drvr->revinfo.deviceid == BRCM_PCIE_43596_DEVICE_ID &&
+	       of_machine_is_compatible("samsung,hero2lte");
+}
+
+static int brcmf_set_join_pref(struct brcmf_if *ifp,
 				struct cfg80211_bss_selection *bss_select)
 {
 	struct brcmf_pub *drvr = ifp->drvr;
@@ -2350,7 +2373,7 @@ static void brcmf_set_join_pref(struct brcmf_if *ifp,
 	switch (bss_select->behaviour) {
 	case __NL80211_BSS_SELECT_ATTR_INVALID:
 		brcmf_c_set_joinpref_default(ifp);
-		return;
+		return 0;
 	case NL80211_BSS_SELECT_ATTR_BAND_PREF:
 		join_pref_params[i].type = BRCMF_JOIN_PREF_BAND;
 		band = bss_select->param.band_pref;
@@ -2373,9 +2396,10 @@ static void brcmf_set_join_pref(struct brcmf_if *ifp,
 	join_pref_params[i].rssi_gain = 0;
 	join_pref_params[i].band = 0;
 	err = brcmf_fil_iovar_data_set(ifp, "join_pref", join_pref_params,
-				       sizeof(join_pref_params));
+				       (i + 1) * sizeof(*join_pref_params));
 	if (err)
 		bphy_err(drvr, "Set join_pref error (%d)\n", err);
+	return err;
 }
 
 static s32
@@ -2396,6 +2420,8 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 	struct brcmf_ext_join_params_le *ext_join_params;
 	u16 chanspec;
 	s32 err = 0;
+	struct cfg80211_bss_selection selection = sme->bss_select;
+	bool prefer = false;
 	u32 ssid_len;
 
 	brcmf_dbg(TRACE, "Enter\n");
@@ -2407,10 +2433,36 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 		return -EOPNOTSUPP;
 	}
 
-	if (sme->channel_hint)
-		chan = sme->channel_hint;
+	if (brcmf_hero_sta(ifp)) {
+		u8 mode = READ_ONCE(hero_roam_mode);
+		bool lock = mode == HERO_ROAM_LOCK;
 
-	if (sme->bssid_hint)
+		if (mode > HERO_ROAM_LOCK ||
+		    (lock && !sme->bssid && !sme->bssid_hint))
+			return -EINVAL;
+		/* Pin at both levels. A fixed initial join alone does not
+		 * prevent the firmware from later moving to another BSS.
+		 */
+		err = brcmf_fil_iovar_int_set(ifp, "roam_off",
+					      lock || drvr->settings->roamoff);
+		if (err)
+			return err;
+
+		/* Only relax advisory hints. Explicit nl80211 restrictions
+		 * still win. A finite bonus permits a stronger alternate AP.
+		 */
+		prefer = (mode == HERO_ROAM_5G || mode == HERO_ROAM_2G) &&
+			 !sme->bssid && !sme->channel && !selection.behaviour;
+		if (prefer) {
+			selection.behaviour = NL80211_BSS_SELECT_ATTR_RSSI_ADJUST;
+			selection.param.adjust.band = mode == HERO_ROAM_5G ?
+				NL80211_BAND_5GHZ : NL80211_BAND_2GHZ;
+			selection.param.adjust.delta = 16;
+		}
+	}
+	if (!prefer && sme->channel_hint && !chan)
+		chan = sme->channel_hint;
+	if (!prefer && sme->bssid_hint && !sme->bssid)
 		sme->bssid = sme->bssid_hint;
 
 	if (ifp->vif == cfg->p2p.bss_idx[P2PAPI_BSSCFG_PRIMARY].vif) {
@@ -2586,7 +2638,11 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 		ext_join_params->scan_le.nprobes = cpu_to_le32(-1);
 	}
 
-	brcmf_set_join_pref(ifp, &sme->bss_select);
+	err = brcmf_set_join_pref(ifp, &selection);
+	if (prefer && err) {
+		kfree(ext_join_params);
+		goto done;
+	}
 
 	err  = brcmf_fil_bsscfg_data_set(ifp, "join", ext_join_params,
 					 join_params_size);
@@ -3174,6 +3230,9 @@ brcmf_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 				       &sta_info_le,
 				       sizeof(sta_info_le));
 	is_tdls_peer = !err;
+	/* BCM43596 also accepts tdls_sta_info for the infrastructure AP. */
+	if (brcmf_hero_sta(ifp) && ether_addr_equal(mac, ifp->vif->profile.bssid))
+		is_tdls_peer = false;
 	if (err) {
 		err = brcmf_fil_iovar_data_get(ifp, "sta_info",
 					       &sta_info_le,
@@ -3244,6 +3303,22 @@ brcmf_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 				BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL_AVG);
 			sinfo->signal = total_rssi / count_rssi;
 			sinfo->signal_avg = total_rssi_avg / count_rssi;
+
+			/* Match Samsung STA reporting: use the associated link
+			 * RSSI, not the last packet's per-chain mean. Keep the
+			 * chain samples and fall back to them on a failed query.
+			 */
+			if (brcmf_hero_sta(ifp) && !is_tdls_peer &&
+			    test_bit(BRCMF_VIF_STATUS_CONNECTED,
+				     &ifp->vif->sme_state)) {
+				memset(&scb_val, 0, sizeof(scb_val));
+				if (!brcmf_fil_cmd_data_get(ifp, BRCMF_C_GET_RSSI,
+							    &scb_val, sizeof(scb_val))) {
+					rssi = le32_to_cpu(scb_val.val);
+					if (rssi < 0 && rssi >= -127)
+						sinfo->signal = rssi;
+				}
+			}
 		} else if (test_bit(BRCMF_VIF_STATUS_CONNECTED,
 			&ifp->vif->sme_state)) {
 			memset(&scb_val, 0, sizeof(scb_val));
@@ -6957,7 +7032,19 @@ static s32 brcmf_dongle_roam(struct brcmf_if *ifp)
 	if (err)
 		bphy_err(drvr, "WLC_SET_ROAM_TRIGGER error (%d)\n", err);
 
-	roam_delta[0] = cpu_to_le32(WL_ROAM_DELTA);
+	/* Samsung bcmdhd4359/4361 defaults for the international SKU. */
+	if (brcmf_hero_sta(ifp) && !drvr->settings->roamoff) {
+		__le32 period[] = { cpu_to_le32(10), cpu_to_le32(BRCM_BAND_ALL) };
+
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_ROAM_SCAN_PERIOD,
+					     period, sizeof(period));
+		if (err)
+			bphy_err(drvr, "roam scan period error (%d)\n", err);
+		err = brcmf_fil_iovar_int_set(ifp, "fullroamperiod", 120);
+		if (err)
+			bphy_err(drvr, "fullroamperiod error (%d)\n", err);
+	}
+	roam_delta[0] = cpu_to_le32(brcmf_hero_sta(ifp) ? 10 : WL_ROAM_DELTA);
 	roam_delta[1] = cpu_to_le32(BRCM_BAND_ALL);
 	err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_ROAM_DELTA,
 				     (void *)roam_delta, sizeof(roam_delta));

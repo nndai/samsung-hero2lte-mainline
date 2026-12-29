@@ -70,6 +70,7 @@ static inline bool hero_supply_registered(const char *name)
 	return true;
 }
 
+int hero_fg_sample(enum power_supply_property prop, int *result);
 int hero_power_check_inputs(struct device *dev);
 #define POWER_SUPPLY_TYPE_HV_WIRELESS_ETX 100
 /* Private callback values index sec_bat_health_str[] in Samsung order. */
