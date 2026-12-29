@@ -8,7 +8,7 @@ settings=Path.home()/'.ss7e'
 def upload(s):
     buf=io.BytesIO()
     with tarfile.open(fileobj=buf,mode='w:gz',compresslevel=6) as tar:
-        for name in ('monitor','docker-list','install.sh','../dist-native','ss7e-monitor.socket','ss7e-monitor.service','ss7e-docker.socket','ss7e-docker.service','wifi-control.py','ss7e-wifi-control.socket','ss7e-wifi-control.service'):
+        for name in ('monitor','docker-list','install.sh','../dist-native','ss7e-monitor.socket','ss7e-monitor.service','ss7e-docker.socket','ss7e-docker.service','wifi-control','roaming.conf','75-roaming.conf','ss7e-wifi-control.socket','ss7e-wifi-control.service'):
             tar.add(here/name,arcname=Path(name).name)
     data=buf.getvalue()
     print('Sending',len(data),'bytes',flush=True)

@@ -5,6 +5,7 @@ dist-native/
 native/*.o
 native/monitor
 native/docker-list
+native/wifi-control
 __pycache__/
 *.log
 *.pem

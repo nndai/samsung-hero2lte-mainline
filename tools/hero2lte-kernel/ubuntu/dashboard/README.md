@@ -13,6 +13,37 @@ the previous configuration if association and DHCP fail. The serial
 interface stays available on the same cable. Set `SS7E_PORT` to the COM
 number assigned by Windows before running serial deployment tools.
 
+### Wi-Fi roaming on Ubuntu #39
+
+The USB picker groups access points by SSID bytes and security type. Choose
+a network, then select a connection mode before connecting. The active band
+and BSSID are snapshots taken when opening Settings or completing an action.
+
+| Mode | BCM4359 policy |
+| --- | --- |
+| Auto roaming | Keep the supplicant's initial choice and the driver's default 8 dB 5 GHz bonus. |
+| Prefer 5 GHz | Give 5 GHz a 16 dB bonus. Firmware may still use 2.4 GHz. |
+| Prefer 2.4 GHz | Give 2.4 GHz a 16 dB bonus. Firmware may still use 5 GHz. |
+| Lock BSSID | Pin the selected AP in wpa_supplicant and disable firmware roaming. No alternate BSSID is allowed. |
+
+The 16 dB adjustment is a local policy choice. Samsung 3.18 bcmdhd4359 and
+4.4 bcmdhd4361 set the driver defaults in dhd_linux.c and dhd.h. The SM-G935F
+profile follows their −75 dBm trigger, 10 dB delta, 10 s roam scan period and
+120 s full scan period. Actual scan timing and handoffs are firmware decisions.
+The driver applies join_pref and roam_off at association, including reconnects.
+The existing USB-only systemd socket starts the native wifi-control helper
+on demand. It exits after five idle minutes and does no periodic checks.
+The Wi-Fi unit reads id_str from the protected network profile once at startup.
+On older kernels use Auto. Switch to Auto before downgrading.
+The networkd drop-in retains the lease for carrier gaps of up to five seconds.
+An explicit network change drops the old lease and waits for IPv4.
+
+Run `node native/check-roaming.mjs` for a read-only USB scan. For hardware
+testing, provide the dual-band WPA2 SSID as the first argument and the
+passphrase on stdin. This changes Wi-Fi and finishes on that SSID in Auto.
+The test uses the saved USB certificate and the ss7e-usb SSH alias to check
+firmware values, active BSSID and gateway reachability.
+
 Dashboard files install independently of the kernel. Keep authentication
 files and TLS private keys on the device. For a fresh install, verify the
 certificate fingerprint before trusting it on the client.
@@ -30,7 +61,10 @@ systemd binds the HTTPS socket to wlp1s0 and launches the C server on demand.
 Both workers use CPUs 0–3 at nice +10. Each browser tab opens a Server-Sent
 Events (SSE) stream for its selected dashboard page. The stream stays open
 when the browser tab loses focus. Switching dashboard pages closes the
-previous stream. Settings uses one-off requests for Wi-Fi over USB.
+previous page stream. Outside Overview, a lightweight /events/trend stream
+keeps only the Overview chart metrics (total CPU, memory, CPU heat and battery
+power) in browser memory for up to an hour. Overview supplies its own samples
+while open. Settings uses one-off requests for Wi-Fi over USB.
 Show processes adds a stream only while enabled on Services. The server runs
 the collectors needed by connected viewers and shares cached samples.
 Charts keep history only in the browser. Closing the last stream stops collection.
@@ -96,16 +130,22 @@ For Wi-Fi, set `SS7E_MONITOR_URL` to the device's Wi-Fi HTTPS URL and
 
 The button beside the connection indicator opens the local terminal after
 one-time registration on that computer. The browser may prompt for permission
-to open the application the first time.
+to open the application the first time. Re-register after updating the launcher.
+The USB dashboard opens SSH only through the USB link. The Wi-Fi dashboard
+prefers Wi-Fi and can fall back to USB. Separate registered protocols keep the
+destination fixed on the PC.
+The phone advertises `ss7e-ubuntu.local` over Wi-Fi using systemd-resolved.
+The PC and phone need multicast DNS on the same LAN. Both launchers require
+the verified SSH host key even when DHCP assigns a different address.
 
 On Linux, configure the `ss7e` and `ss7e-usb` SSH aliases with the verified
 device host key and a working client identity. Run `sh native/register-terminal.sh`
-from the dashboard directory on the desktop PC. The launcher tries Wi-Fi, then USB.
+from the dashboard directory on the desktop PC. The launcher tries mDNS, then a distinct configured host, then USB. For direct `ssh ss7e`, set `HostName ss7e-ubuntu.local` and add that name to the device's verified known_hosts entry.
 
 On Windows 11, enroll the Windows public key for the `ss7e` user and run
 `native\register-terminal.ps1` in PowerShell. Pass the verified device public
 host key as `-HostKey` (the first two fields of the device's
-`/etc/ssh/ssh_host_ed25519_key.pub`). Set `-WifiAddress` to the device's current IP
+`/etc/ssh/ssh_host_ed25519_key.pub`). Optionally supply `-WifiAddress` as a fallback
 and `-IdentityFile` to the Windows client private key if it differs from
 `~/.ssh/id_rsa`. Registration checks that at least one route can log in.
 

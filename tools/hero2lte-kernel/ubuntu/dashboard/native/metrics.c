@@ -72,7 +72,7 @@ static J *cpu_temperatures(void)
     return out;
 }
 
-static J *processor(void) {
+static J *processor_sample(bool aggregate) {
     char line[512],key[40],path[256];
     J *o=obj(),*cpu=obj(),*freq=arr(),*res=arr();
     FILE *f=fopen("/proc/stat","re");
@@ -90,8 +90,15 @@ static J *processor(void) {
             sum+=t;if(i==3||i==4)idle+=t;
         }
         add(a,num(sum));add(a,num(idle));put(cpu,key,a);
+        if (aggregate) break;
     }
     if(f)fclose(f);
+    put(o,"cpu",cpu);
+    if (aggregate) {
+        drop(freq);
+        drop(res);
+        return o;
+    }
     for(int c=0;c<=4;c+=4){
         J *cl=arr(),*states=obj();
         const char *fields[]={"scaling_cur_freq","scaling_min_freq","scaling_max_freq"};
@@ -110,7 +117,30 @@ static J *processor(void) {
         }
         add(res,states);
     }
-    put(o,"cpu",cpu);put(o,"cores",freq);put(o,"residency",res);put(o,"load",text("/proc/loadavg"));
+    put(o,"cores",freq);put(o,"residency",res);put(o,"load",text("/proc/loadavg"));
+    return o;
+}
+
+static J *processor(void) { return processor_sample(false); }
+
+/* Background chart needs no clock tables, device inventory or per-core data. */
+static J *trend(void)
+{
+    J *o = processor_sample(true), *b = obj(), *mem = obj();
+    put(b, "voltage_now", text("/sys/class/power_supply/battery/voltage_now"));
+    put(b, "current_now", text("/sys/class/power_supply/battery/current_now"));
+    put(o, "battery", b);
+    FILE *f = fopen("/proc/meminfo", "re");
+    char line[128], key[40];
+    long long kb;
+    while (f && fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%39[^:]: %lld", key, &kb) != 2) continue;
+        if (!strcmp(key, "MemTotal") || !strcmp(key, "MemAvailable"))
+            put(mem, key, num(kb));
+        if (json_object_object_length(mem) == 2) break;
+    }
+    if (f) fclose(f);
+    put(o, "mem", mem);
     return o;
 }
 
@@ -439,7 +469,8 @@ static struct collector {
     double sampled;
     J *cache;
 } jobs[]={
-    {SYS,1,processor,0,NULL},{SYS,3600,identity,0,NULL},{SYS,5,cpu_temperatures,0,NULL},
+    {SYS,1,processor,0,NULL},{SYS,3600,identity,0,NULL},{SYS|P(TREND),5,cpu_temperatures,0,NULL},
+    {P(TREND),2,trend,0,NULL},
     {P(OVERVIEW)|P(POWER),2,battery,0,NULL},
     {P(POWER),5,coil_thermistor,0,NULL},
     {P(OVERVIEW)|P(RAM),3,memory,0,NULL},{P(RAM),3,memory_clock,0,NULL},

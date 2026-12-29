@@ -27,16 +27,17 @@ chmod 0640 "$dir"/{auth,key.pem,cert.pem}
 umask 022
 target=/opt/ss7e-monitor
 install -d -m 0755 "$target" "$target/dist-native/assets"
-for f in monitor docker-list; do
+for f in monitor docker-list wifi-control; do
     install -m 0755 "$f" "$target/$f.new"
     mv -f "$target/$f.new" "$target/$f"
 done
 install -m 0644 dist-native/assets/* "$target/dist-native/assets/"
 install -m 0644 dist-native/*.svg dist-native/index.html "$target/dist-native/"
-install -m 0644 wifi-control.py "$target/"
+install -D -m 0644 75-roaming.conf /etc/systemd/network/10-ss7e-wifi.network.d/75-roaming.conf
+install -D -m 0644 roaming.conf /etc/systemd/system/ss7e-wifi.service.d/roaming.conf
 install -m 0644 ss7e-*.service ss7e-*.socket /etc/systemd/system/
 systemctl daemon-reload
-systemctl stop ss7e-monitor.service ss7e-docker.service
+systemctl stop ss7e-monitor.service ss7e-docker.service ss7e-wifi-control.service
 systemctl enable ss7e-docker.socket ss7e-monitor.socket
 systemctl enable --now ss7e-wifi-control.socket
 systemctl restart ss7e-docker.socket ss7e-monitor.socket

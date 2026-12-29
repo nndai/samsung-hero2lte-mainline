@@ -205,7 +205,7 @@ function App() {
   const [route, setRoute] = useState(locationState)
   const [prefs, setPrefs] = useState(native ? loadSettings : () => defaults)
   const settings = route.page.id === 'settings'
-  const feed = useTelemetry(live && !settings, native ? route.page.id : '', prefs)
+  const feed = useTelemetry(live && !settings, native ? route.page.id : '', prefs, native)
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [dark, setDark] = useState(() => window.localStorage.getItem('ss7e-demo-theme') === 'dark')
@@ -282,7 +282,8 @@ function App() {
               </span>
               {native && <span className="host-address">{location.hostname}</span>}
               {desktopTerminal && (
-                <a className="control open-ssh" href="ss7e-terminal:open" title="Open SSH in Terminal" aria-label="Open SSH">
+                <a className="control open-ssh" href={usbDashboard ? 'ss7e-terminal-usb:open' : 'ss7e-terminal:open'}
+                  title={usbDashboard ? 'Open SSH via USB' : 'Open SSH via Wi-Fi'} aria-label="Open SSH">
                   <Icon name="terminal" /> <span>Open SSH</span>
                 </a>
               )}

@@ -82,7 +82,7 @@ try {
     /Windows|Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent),
   )
   assert.equal(await terminal.count(), desktop ? 1 : 0)
-  if (desktop) assert.equal(await terminal.getAttribute('href'), 'ss7e-terminal:open')
+  if (desktop) assert.equal(await terminal.getAttribute('href'), usb ? 'ss7e-terminal-usb:open' : 'ss7e-terminal:open')
   await header.getByText(usb ? 'Live · USB' : 'Live · Wi-Fi').waitFor({ timeout: 8000 })
   await p.setViewportSize({ width: 360, height: 800 })
   if (desktop) assert.ok(await terminal.isVisible())
@@ -161,7 +161,7 @@ try {
     if (process.argv.includes('--screens')) await p.screenshot({ path: 'native/' + name + '.png' })
     console.log(name, JSON.stringify(info))
     await checkMobile(name)
-    assert.deepEqual(info.active, [path])
+    assert.deepEqual(info.active.sort(), name === 'overview' ? [path] : [path, '/events/trend'].sort())
     assert.ok(info.fields.includes(field) && info.body > 200)
     for (const [key, owner] of Object.entries(detailPages)) {
       assert.equal(info.fields.includes(key), name === owner, name + ' stream field ' + key)
@@ -271,9 +271,9 @@ try {
         .click()
       await p.getByText('Parent PID').waitFor()
       await p.getByText('Stop monitoring').click()
-      await p.waitForFunction(() => window.streams.size === 1)
-      await p.getByText('Show processes').click()
       await p.waitForFunction(() => window.streams.size === 2)
+      await p.getByText('Show processes').click()
+      await p.waitForFunction(() => window.streams.size === 3)
     }
     assert.deepEqual(errors, [])
   }
@@ -281,7 +281,7 @@ try {
     location.hash = 'hardware'
   })
   await p.waitForFunction(() =>
-    window.streams.size === 1 && [...window.streams][0].path === '/events/cpu',
+    window.streams.size === 2 && [...window.streams].some((s) => s.path === '/events/cpu') && window.framesSeen['/events/trend'],
   )
   const before = await p.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
@@ -289,11 +289,21 @@ try {
     return window.framesSeen['/events/cpu'].uptime
   })
   await p.waitForFunction((uptime) => window.framesSeen['/events/cpu'].uptime > uptime + 1, before)
+  assert.equal(await p.evaluate(() => window.streams.size), 2)
+  const chart = await p.evaluate(() => window.framesSeen['/events/trend'])
+  assert.deepEqual(Object.keys(chart).sort(), ['battery', 'boot', 'cpu', 'mem', 'temp', 'uptime'])
+  assert.deepEqual(Object.keys(chart.cpu), ['cpu'])
+  assert.deepEqual(Object.keys(chart.battery).sort(), ['current_now', 'voltage_now'])
+  await p.waitForFunction((t) => window.framesSeen['/events/trend'].uptime > t + 3, chart.uptime)
+  await p.evaluate(() => (location.hash = 'overview'))
+  await p.waitForFunction((t) => window.framesSeen['/events/overview'].uptime > t, chart.uptime)
+  const points = await p.locator('path[stroke-width="2.4"]').first().getAttribute('d')
+  assert.ok((points.match(/[ML]/g) || []).length >= 3, 'Overview history survived navigation')
   assert.equal(await p.evaluate(() => window.streams.size), 1)
-  console.log('PASS only the selected dashboard page receives data when the browser tab is hidden')
+  console.log('PASS Overview kept history while hidden and across page changes')
   const wifiResponse = usb ? p.waitForResponse((r) => new URL(r.url()).pathname === '/api/wifi') : null
   await p.evaluate(() => (location.hash = 'settings'))
-  await p.waitForFunction(() => window.streams.size === 0)
+  await p.waitForFunction(() => window.streams.size === 1 && [...window.streams][0].path === '/events/trend')
   if (wifiResponse) {
     assert.equal((await wifiResponse).status(), 200)
     const scan = p.getByRole('button', { name: 'Scan networks' })
@@ -308,8 +318,21 @@ try {
       const found = await p.locator('.wifi-picker tbody tr').count()
       assert.ok(found > 0, 'No access points available to check the picker')
       await checkMobile('Wi-Fi scan')
-      console.log('PASS Wi-Fi scan', found, 'access points')
-      await p.getByRole('button', { name: 'Close', exact: true }).click()
+      console.log('PASS Wi-Fi scan', found, 'networks')
+      const first = p.locator('.wifi-picker tbody tr button:enabled').first()
+      if (await first.count()) {
+        await first.click()
+        const mode = p.getByLabel('Connection mode')
+        assert.deepEqual(await mode.locator('option').evaluateAll(opts => opts.map(o => o.value)),
+          ['auto', 'prefer5', 'prefer24', 'lock'])
+        await mode.selectOption('lock')
+        assert.ok(await p.getByLabel('Access point').locator('option').count())
+        await checkMobile('Wi-Fi BSSID picker')
+        await mode.selectOption('auto')
+        assert.equal(await p.getByLabel('Access point').count(), 0)
+      } else {
+        await p.getByRole('button', { name: 'Close', exact: true }).click()
+      }
     }
   } else {
     await p.getByRole('link', { name: 'Open via USB' }).waitFor()
@@ -324,7 +347,7 @@ try {
   assert.equal(await p.evaluate(() => window.streams.size), 0)
   await p.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')))
   assert.deepEqual(await p.evaluate(() => [...window.streams].map((stream) => stream.path)),
-    ['/events/network?min=5'])
+    ['/events/trend?min=5', '/events/network?min=5'])
   assert.deepEqual(errors, [])
   console.log('PASS filters, on-demand collectors, saved preferences and page leave/restore')
   await p.close()

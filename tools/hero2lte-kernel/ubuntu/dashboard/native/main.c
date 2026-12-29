@@ -22,8 +22,8 @@
 #define IDLE_SECONDS 5
 static const char *paths[NPAGES]={"/events/overview","/events/cpu","/events/power","/events/storage",
                                  "/events/network","/events/services","/events/logs","/events/processes",
-                                 "/events/ram"};
-static const int period[NPAGES]={2,1,2,2,1,15,15,3,3};
+                                 "/events/ram","/events/trend"};
+static const int period[NPAGES]={2,1,2,2,1,15,15,3,3,2};
 static struct evhttp_request *clients[LIMIT];
 static int pages[LIMIT], intervals[LIMIT];
 static int cadence(int page){

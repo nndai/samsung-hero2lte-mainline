@@ -147,7 +147,67 @@ function measure(s: Sample, prev?: Sample, idle?: (IdleValue | undefined)[][]) {
 type Reading = ReturnType<typeof measure>
 type Point = Reading['point']
 type Feed = ReturnType<typeof useTelemetry>
-export function useTelemetry(enabled: boolean, page: string, prefs = defaults) {
+function parseSample(data: string): Sample {
+  return {
+    cpu: {},
+    temp: {},
+    cores: [],
+    mem: {},
+    load: '',
+    ps: [],
+    root: [],
+    source: '',
+    net: {},
+    link: '',
+    battery: {},
+    services: {},
+    events: [],
+    ...JSON.parse(data),
+  }
+}
+
+type History = { previous?: Sample; points: Point[] }
+function appendOverview(history: History, s: Sample) {
+  const prev = history.previous
+  const same = prev?.boot === s.boot && s.uptime >= prev.uptime
+  if (same && prev.uptime === s.uptime) return history.points
+  const point = measure(s, same ? prev : undefined).point
+  const points = same ? history.points.filter((x) => s.uptime - x.t < 3600) : []
+  points.push(point)
+  history.previous = s
+  history.points = points
+  return points
+}
+
+export function useTelemetry(enabled: boolean, page: string, prefs = defaults, keepOverview = false) {
+  const history = useRef<History>({ points: [] })
+  // Only the app-level feed owns history. Keep one subscription across detail pages.
+  const background = keepOverview && page !== 'overview'
+  useEffect(() => {
+    if (!background) return
+    let stream: EventSource | undefined
+    const stop = () => {
+      stream?.close()
+      stream = undefined
+    }
+    const start = () => {
+      if (stream) return
+      const src = new EventSource('/events/trend' + (prefs.interval ? '?min=' + prefs.interval : ''))
+      stream = src
+      src.onmessage = (event) => {
+        if (stream === src) appendOverview(history.current, parseSample(event.data))
+      }
+    }
+    start()
+    window.addEventListener('pagehide', stop)
+    window.addEventListener('pageshow', start)
+    return () => {
+      stop()
+      window.removeEventListener('pagehide', stop)
+      window.removeEventListener('pageshow', start)
+    }
+  }, [background, prefs.interval])
+
   const [data, set] = useState<{ reading?: Reading; points: Point[]; last?: Date; page?: string }>({
     points: [],
   })
@@ -177,22 +237,8 @@ export function useTelemetry(enabled: boolean, page: string, prefs = defaults) {
         }
         src.onmessage = (event) => {
           if (stream !== src) return
-          const s: Sample = {
-            cpu: {},
-            temp: {},
-            cores: [],
-            mem: {},
-            load: '',
-            ps: [],
-            root: [],
-            source: '',
-            net: {},
-            link: '',
-            battery: {},
-            services: {},
-            events: [],
-            ...JSON.parse(event.data),
-          }
+          const s = parseSample(event.data)
+          const overview = page === 'overview' ? appendOverview(history.current, s) : undefined
           const stamp = s.idleSampleUs
           if (idleBoot !== s.boot) {
             idleBoot = s.boot
@@ -232,8 +278,9 @@ export function useTelemetry(enabled: boolean, page: string, prefs = defaults) {
             const prev = old.page === page ? old.reading?.s : undefined
             const same = prev?.boot === s.boot && s.uptime > prev.uptime
             const reading = measure(s, same ? prev : undefined, idle)
+            if (overview) return { page, reading, points: overview, last: new Date() }
             const points = same ? old.points.filter((x) => s.uptime - x.t < 3600) : []
-            if (page === 'overview' || page === 'power' || page === 'ram') points.push(reading.point)
+            if (page === 'power' || page === 'ram') points.push(reading.point)
             return { page, reading, points, last: new Date() }
           })
         }

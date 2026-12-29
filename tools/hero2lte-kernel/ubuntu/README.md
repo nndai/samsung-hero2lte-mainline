@@ -29,11 +29,13 @@ cấu hình build của #29. Trên host x86-64 cần QEMU user ARM64 và binfmt_
 Host cần `kmod`, `systemd`, GNU tar và quyền root để mount chroot và giữ UID/GID.
 
 Thư mục đầu vào `COMPONENTS` có các thành phần đã xác minh tương ứng với BOOT
-đã chọn. Bản phát hành #29 có thể dùng lại thư mục `rootfs-inputs` của gói:
+đã chọn. Nếu dùng lại `rootfs-inputs` của #29, hãy bổ sung binary ARM64 `wifi-control`
+từ `make -C dashboard/native` và cập nhật `dist-native` của Web Monitor.
+Để chọn đủ bốn chế độ Wi-Fi cần kernel #39 trở lên.
 
 - `lib/modules/7.3.0-hero2lte/extra/ss7e_status_led.ko`
 - `usr/local/lib/ss7e/mif-dvfs/{hero_bus.ko,mif-service.sh,SHA256SUMS}`
-- `opt/ss7e-monitor/{monitor,docker-list,dist-native/}`
+- `opt/ss7e-monitor/{monitor,docker-list,wifi-control,dist-native/}`
 
 Từ gốc checkout kernel, chạy:
 

@@ -24,12 +24,14 @@ Path(desktop).write_text(
     f'Exec={quoted} %u\n'
     'Terminal=true\n'
     'Categories=System;TerminalEmulator;\n'
-    'MimeType=x-scheme-handler/ss7e-terminal;\n',
+    'MimeType=x-scheme-handler/ss7e-terminal;x-scheme-handler/ss7e-terminal-usb;\n',
     encoding='utf-8',
 )
 PY
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$applications"
 fi
-xdg-mime default "$entry" x-scheme-handler/ss7e-terminal
-test "$(xdg-mime query default x-scheme-handler/ss7e-terminal)" = "$entry"
+for scheme in ss7e-terminal ss7e-terminal-usb; do
+    xdg-mime default "$entry" "x-scheme-handler/$scheme"
+    test "$(xdg-mime query default "x-scheme-handler/$scheme")" = "$entry"
+done

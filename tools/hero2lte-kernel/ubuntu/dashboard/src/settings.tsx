@@ -45,13 +45,28 @@ type WifiNetwork = {
   id: string; name: string; signal: number; security: 'open' | 'wpa2' | 'unsupported'; flags: string
   bssid: string; frequency: number; channel: number | null
 }
-type WifiStatus = { phase: string; networks?: WifiNetwork[]; ip?: string; message?: string }
+const policies = {
+  auto: 'Auto roaming',
+  prefer5: 'Prefer 5 GHz',
+  prefer24: 'Prefer 2.4 GHz',
+  lock: 'Lock BSSID',
+}
+type WifiMode = keyof typeof policies
+function networkName(ap: WifiNetwork) {
+  const bytes = ap.id.match(/../g)?.map(pair => parseInt(pair, 16))
+  if (!bytes) return ap.name
+  const decoded = new TextDecoder().decode(new Uint8Array(bytes))
+  return /[\u0000-\u001f\ufffd]/.test(decoded) ? ap.name : decoded
+}
+const band = (freq: number) => freq >= 5000 ? '5 GHz' : '2.4 GHz'
+type WifiStatus = { mode?: WifiMode; activeBssid?: string; activeFrequency?: string; phase: string; networks?: WifiNetwork[]; ip?: string; message?: string }
 const usbOrigin = 'https://192.168.77.2:8443'
 export const usbDashboard = window.location.origin === usbOrigin
 
 function WifiSettings() {
   const [status, setStatus] = useState<WifiStatus>({ phase: 'idle' })
   const [selected, select] = useState<WifiNetwork>()
+  const [mode, setMode] = useState<WifiMode>('auto')
   const [password, setPassword] = useState('')
   const [waiting, setWaiting] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
@@ -70,6 +85,7 @@ function WifiSettings() {
         const next = await response.json() as WifiStatus
         if (controller.signal.aborted) return
         setStatus(next)
+        if (next.phase === 'connected') select(undefined)
         if (next.phase === 'scanning' || next.phase === 'connecting') timer = window.setTimeout(update, 900)
       } catch {
         if (!controller.signal.aborted) setStatus({ phase: 'error', message: 'Wi-Fi control is unavailable.' })
@@ -86,7 +102,7 @@ function WifiSettings() {
     setWaiting(true)
     try {
       const body = action === 'scan' ? { action } : {
-        action, bssid: selected?.bssid, ...(needsPassword ? { password } : {}),
+        action, mode, bssid: selected?.bssid, ...(needsPassword ? { password } : {}),
       }
       const response = await fetch('/api/wifi', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -106,7 +122,17 @@ function WifiSettings() {
     void request('scan')
   }
 
-  const networks = status.networks ?? []
+  const groups = new Map<string, WifiNetwork[]>()
+  for (const ap of status.networks ?? []) {
+    const key = ap.id + ':' + ap.security
+    const members = groups.get(key)
+    if (members) members.push(ap)
+    else groups.set(key, [ap])
+  }
+  const networks = [...groups.values()]
+  const choices = selected ? groups.get(selected.id + ':' + selected.security) ?? [selected] : []
+  const active = status.activeBssid && status.activeFrequency && status.mode
+    ? 'Connected on ' + band(Number(status.activeFrequency)) + ' · ' + status.activeBssid + ' · ' + policies[status.mode] : ''
   return (
     <Panel title="Wi-Fi" action={usb ? (
       <button className="control" disabled={busy && status.phase !== 'scanning'} onClick={() => {
@@ -117,6 +143,7 @@ function WifiSettings() {
       <div className="wifi-settings-body">
       {usb ? (
         <>
+          {active && <p className="muted wifi-active">{active}</p>}
           <dialog className="wifi-picker" ref={dialog} aria-labelledby="wifi-picker-title">
             <div className="wifi-picker-header">
               <h2 id="wifi-picker-title">Nearby Wi-Fi networks</h2>
@@ -127,22 +154,25 @@ function WifiSettings() {
             </div>
             <div className="wifi-picker-scroll">
               {networks.length > 0 && <div className="wifi-picker-hint">
-                <span>Select an access point</span>
+                <span>Select a network</span>
                 <span className="muted">{networks.length} found</span>
               </div>}
               {busy && <p className="wifi-picker-hint muted" role="status">Scanning…</p>}
               {networks.length > 0 && <table className="data-table">
-                <thead><tr><th>Network / BSSID</th><th>Frequency</th><th>Channel</th><th>RSSI</th><th>Security</th><th></th></tr></thead>
-                <tbody>{networks.map((network) => <tr key={network.bssid}>
-                  <td><strong>{network.name}</strong><small className="muted mono">{network.bssid}</small></td>
-                  <td>{network.frequency} MHz</td><td data-label="Channel">{network.channel ?? '—'}</td>
+                <thead><tr><th>Network</th><th>Bands</th><th>APs</th><th>Best RSSI</th><th>Security</th><th></th></tr></thead>
+                <tbody>{networks.map(([network, ...others]) => <tr key={network.bssid}>
+                  <td><strong>{networkName(network)}</strong></td>
+                  <td>{[...new Set([network, ...others].map(ap => band(ap.frequency)))].join(' / ')}</td>
+                  <td data-label="APs">{others.length + 1}</td>
                   <td>{network.signal} dBm</td>
                   <td title={network.flags}>{network.security === 'open' ? 'Open' :
                     network.security === 'wpa2' ? 'WPA2 Personal' : 'Unsupported'}</td>
                   <td><button type="button" className="control" disabled={network.security === 'unsupported'}
-                    aria-label={`Select ${network.name} (${network.bssid})`}
+                    aria-label={`Select ${networkName(network)} (${network.bssid})`}
                     onClick={() => {
-                      select(network)
+                      const activeAp = [network, ...others].find(ap => ap.bssid === status.activeBssid)
+                      select(activeAp ?? network)
+                      setMode(activeAp && status.mode ? status.mode : 'auto')
                       setPassword('')
                       dialog.current?.close()
                     }}>Select</button></td>
@@ -157,10 +187,26 @@ function WifiSettings() {
             setPassword('')
           }}>
             <div className="wifi-connect-summary">
-              <div><strong>{selected.name}</strong>
-                <p className="muted">{selected.frequency} MHz · Channel {selected.channel ?? '—'} · {selected.signal} dBm</p>
+              <div><strong>{networkName(selected)}</strong>
+                <p className="muted">{mode === 'lock' ? 'Only this access point. No fallback.'
+                  : mode === 'auto' ? 'Firmware chooses when to roam.' : 'May use the other band if reception is better.'}</p>
               </div>
               <span className="wifi-security">{needsPassword ? 'WPA2 Personal' : 'Open network'}</span>
+            </div>
+            <div className="wifi-connect-actions">
+              <label className="wifi-password">Connection mode
+                <select className="control" value={mode} disabled={busy} onChange={e => setMode(e.target.value as WifiMode)}>
+                  {Object.entries(policies).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+              {mode === 'lock' && <label className="wifi-password">Access point
+                <select className="control" value={selected.bssid} disabled={busy}
+                  onChange={e => select(choices.find(ap => ap.bssid === e.target.value))}>
+                  {choices.map(ap => <option key={ap.bssid} value={ap.bssid}>
+                    {band(ap.frequency)} · Ch {ap.channel} · {ap.signal} dBm · {ap.bssid}
+                  </option>)}
+                </select>
+              </label>}
             </div>
             <div className="wifi-connect-actions">
               {needsPassword && <label className="wifi-password">
