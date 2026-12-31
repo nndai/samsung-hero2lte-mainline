@@ -457,9 +457,9 @@ alternative_else_nop_endif
 	apply_ssbd 0, x0, x1
 #ifdef CONFIG_ARM64_HERO2LTE_TLBI
 	/*
-	 * Exynos8890 Mongoose M1 can stall on return to EL0. Invalidate
-	 * both active ASIDs after SW PAN restores TTBR0 and before the
-	 * KPTI trampoline changes TTBR1, even on same-mm returns.
+	 * Exynos8890 Mongoose M1 can stall on return to EL0. Apply the
+	 * vendor local TLB conflict recovery sequence here, after SW PAN
+	 * restores TTBR0 and before the KPTI trampoline changes TTBR1.
 	 */
 	mrs	x0, midr_el1
 	mov	w1, #0x11
@@ -467,16 +467,7 @@ alternative_else_nop_endif
 	cmp	w0, w1
 	b.ne	.Lhero_ret_done\@
 	dsb	nshst
-	/* TCR.A1 selects TTBR1's ASID. Include both KPTI ASIDs. */
-	mrs	x1, ttbr1_el1
-	and	x1, x1, #TTBRx_EL1_ASID_MASK
-	tlbi	aside1, x1
-#ifdef CONFIG_UNMAP_KERNEL_AT_EL0
-alternative_if ARM64_UNMAP_KERNEL_AT_EL0
-	orr	x1, x1, #USER_ASID_FLAG
-	tlbi	aside1, x1
-alternative_else_nop_endif
-#endif
+	tlbi	vmalle1
 	dsb	nsh
 	isb
 .Lhero_ret_done\@:

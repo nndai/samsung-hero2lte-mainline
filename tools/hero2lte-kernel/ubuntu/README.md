@@ -5,6 +5,25 @@ Android EVG3 giữ `USERDATA` 10 GiB trên `sda18`. Ubuntu dùng ext4 trực ti�
 trên `sda19` (`UBUNTU`, khoảng 15,15 GiB), với root ở `ss7e-ubuntu2404`.
 Bản BOOT Ubuntu #45 dùng DTB native full-bus. PWM quạt cần BOOT/DTB thử riêng.
 
+## Bản thử #46 sau khi CPU7 mất phản hồi
+
+Bộ `deliverables/ubuntu46/` gồm hai ZIP tương thích với BOOT #46. Dùng
+cả cặp trong cùng thư mục. BOOT Android giữ nguyên, trình cài Android
+nhận thêm BOOT #46. Giữ cặp #45 bên dưới làm mốc so sánh.
+
+Trên Mongoose M1, #46 dùng lại `TLBI VMALLE1` cục bộ khi về EL0.
+Panic #45 ghi nhận CPU7 không trả lời NMI, chưa xác định được lệnh gây
+kẹt. Việc đổi cách xóa TLB là biện pháp phòng ngừa.
+
+Khi đóng gói BOOT từ ramdisk #45, chạy
+`python3 ramdisk.py --enable-ufs-replay ramdisk45.gz ramdisk46.gz`
+trước khi ghép ảnh và tính lại mã băm. Sau khi kiểm tra GPT và UUID,
+lần mount thử sda19 dùng `ro` để ext4 có thể phát lại journal trước
+khi dọn inode mồ côi. Việc khôi phục journal có thể ghi metadata
+ngay cả khi mount chỉ đọc. Giữ nguyên tùy chọn thẻ SD và các bước
+kiểm tra thư mục gốc. Nếu ext4 báo lỗi, kiểm tra ngoại tuyến trong
+recovery trước khi chạy thử tải hoặc khởi động MIF DVFS.
+
 ## Chuyển hệ trong TWRP
 
 **Dữ liệu Android mã hóa và BOOT tắt rung.** Trên máy thử, dữ liệu tạo
