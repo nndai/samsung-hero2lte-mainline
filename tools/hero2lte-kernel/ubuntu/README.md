@@ -156,6 +156,23 @@ hai ngưỡng, driver giữ trạng thái trước đó trong phiên chạy. Sau
 động lại giữa hai ngưỡng, máy có thể sạc đến ngưỡng trên. Mạch cấp nguồn
 từ cáp vẫn bật khi dừng nạp. Máy không chủ động xả pin về 80%.
 
+Từ #47, giới hạn phần trăm pin không ép dòng vào AFC xuống 440 mA.
+Khi đàm phán xong, máy dùng cấu hình dòng của loại sạc đã nhận diện.
+Với AFC 9 V, mức 1.675 mA tương ứng khoảng 15 W ở đầu vào. Nguồn,
+cáp, nhiệt độ và tải của máy ảnh hưởng đến công suất thực. Web Monitor
+hiển thị công suất ở pin sau khi máy đã tiêu thụ điện.
+
+Trên #49, AFC 9 V dùng cảm biến mạch sạc `chg_temp` để điều khiển
+riêng dòng vào và nạp pin. Trên 50°C, dòng nạp pin bị giới hạn tối đa
+1.000 mA và chỉ bỏ giới hạn khi dưới 49,5°C. Từ 65°C dừng nạp pin,
+giữ BUCK cấp nguồn cho main. Khi xuống 60°C hoặc thấp hơn, chỉ cho
+nạp lại nếu cả giới hạn phần trăm và bảo vệ Samsung đều cho phép.
+Từ 70°C giảm giới hạn dòng vào xuống 1.100 mA, khi xuống 65°C hoặc
+thấp hơn khôi phục mức theo cáp. Phần mềm dùng chu kỳ kiểm tra 2 giây
+khi AFC nóng từ 50°C trong lúc máy thức. Bảo vệ nhiệt kết hợp của pin
+và mạch sạc có thể giảm dòng vào sớm hơn. Các ngưỡng thử nghiệm này
+chưa được xác nhận an toàn cho vận hành liên tục.
+
 Đọc và thay đổi tạm thời qua SSH trên máy Ubuntu.
 
 ```sh

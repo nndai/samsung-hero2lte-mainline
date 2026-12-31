@@ -546,7 +546,6 @@ struct sec_battery_platform_data {
 	/* NO NEED TO BE CHANGED */
 	unsigned int pre_afc_input_current;
 	unsigned int pre_wc_afc_input_current;
-	unsigned int store_mode_afc_input_current;
 	unsigned int store_mode_hv_wireless_input_current;
 
 	char *pmic_name;

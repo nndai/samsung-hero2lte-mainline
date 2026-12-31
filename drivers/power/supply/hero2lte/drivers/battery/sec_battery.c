@@ -450,6 +450,20 @@ static int sec_bat_get_charging_current_in_power_list(struct sec_battery_info *b
 }
 #endif
 
+/* Board charger thermistor, in 0.1 C. These are independent of battery SOC. */
+#define HERO_AFC_CHARGE_STOP	650
+#define HERO_AFC_CHARGE_RESUME	600
+#define HERO_AFC_INPUT_LIMIT	700
+#define HERO_AFC_INPUT_RECOVER	650
+
+static bool sec_bat_afc_9v(struct sec_battery_info *battery)
+{
+	return battery->cable_type == POWER_SUPPLY_TYPE_HV_MAINS &&
+		battery->muic_cable_type == ATTACHED_DEV_AFC_CHARGER_9V_MUIC &&
+		!battery->slate_mode && battery->pdata->chg_temp_check &&
+		!(battery->current_event & SEC_BAT_CURRENT_EVENT_AFC);
+}
+
 static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 {
 	union power_supply_propval value;
@@ -468,7 +482,11 @@ static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 			battery->pdata->charging_current[POWER_SUPPLY_TYPE_BATTERY].input_current_limit;
 	} else {
 		sec_bat_get_charging_current_by_siop(battery, &input_current, &charging_current);
-		/* check input current */
+		/*
+		 * Ubuntu store_mode controls charge hysteresis only. Keep the
+		 * Samsung cable/SIOP limit after AFC negotiation, just as on
+		 * thermal recovery. Never force the nominal 9 V profile here.
+		 */
 		if (battery->current_event & SEC_BAT_CURRENT_EVENT_AFC) {
 			if (battery->cable_type == POWER_SUPPLY_TYPE_WIRELESS ||
 				battery->cable_type == POWER_SUPPLY_TYPE_PMA_WIRELESS) {
@@ -484,12 +502,6 @@ static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 				cancel_delayed_work(&battery->afc_work);
 				queue_delayed_work(battery->monitor_wqueue,
 					&battery->afc_work, msecs_to_jiffies(2000));
-			}
-		} else if (battery->store_mode && !battery->ignore_store_mode) {
-			if (battery->cable_type == POWER_SUPPLY_TYPE_HV_MAINS ||
-				battery->cable_type == POWER_SUPPLY_TYPE_HV_MAINS_12V ||
-				battery->cable_type == POWER_SUPPLY_TYPE_HV_ERR) {
-				input_current = battery->pdata->store_mode_afc_input_current;
 			}
 		}
 
@@ -544,6 +556,18 @@ static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 			battery->wireless_input_current = input_current;
 		}
 	} else {
+		/* Recalculating the cell current must not release an input limit. */
+		if (sec_bat_afc_9v(battery)) {
+			if (battery->afc_charge_limited)
+				charging_current = min_t(int, charging_current,
+					battery->pdata->siop_hv_charging_limit_current);
+			if (battery->chg_limit)
+				input_current = min_t(int, input_current,
+					battery->pdata->chg_charging_limit_current);
+			if (battery->mix_limit)
+				input_current = min_t(int, input_current,
+					battery->pdata->mix_input_limit_current_hv);
+		}
 		/* set input current for wired charging */
 		if (battery->wired_input_current != input_current) {
 			value.intval = input_current;
@@ -574,7 +598,7 @@ static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 /* Keep the latch across cable changes. Only inhibit charging, never
  * override the charger, thermal, missing-battery or OTG policies to start it.
  */
-static bool sec_bat_store_hold(struct sec_battery_info *battery)
+static bool sec_bat_charge_hold(struct sec_battery_info *battery)
 {
 	bool hold;
 
@@ -583,6 +607,14 @@ static bool sec_bat_store_hold(struct sec_battery_info *battery)
 		(battery->capacity >= (int)STORE_MODE_CHARGING_MAX ||
 		 (battery->store_hold && battery->capacity > (int)STORE_MODE_CHARGING_MIN));
 	battery->store_hold = hold;
+	/* Never let an SOC change clear the independent thermal latch. */
+	if (sec_bat_afc_9v(battery)) {
+		if (battery->chg_adc_failed || battery->chg_temp >= HERO_AFC_CHARGE_STOP)
+			battery->afc_charge_hold = true;
+		else if (battery->chg_temp <= HERO_AFC_CHARGE_RESUME)
+			battery->afc_charge_hold = false;
+		hold |= battery->afc_charge_hold;
+	}
 	mutex_unlock(&store_lock);
 	return hold;
 }
@@ -598,7 +630,7 @@ static int sec_bat_set_charge(
 	if (battery->cable_type == POWER_SUPPLY_TYPE_HMT_CONNECTED)
 		return 0;
 
-	if (chg_mode == SEC_BAT_CHG_MODE_CHARGING && sec_bat_store_hold(battery)) {
+	if (chg_mode == SEC_BAT_CHG_MODE_CHARGING && sec_bat_charge_hold(battery)) {
 		chg_mode = SEC_BAT_CHG_MODE_CHARGING_OFF;
 		battery->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	}
@@ -1350,7 +1382,7 @@ static bool sec_bat_get_temperature_by_adc(
 
 	temp_adc = sec_bat_get_adc_value(battery, channel);
 	if (temp_adc < 0)
-		return true;
+		return channel != SEC_BAT_ADC_CHANNEL_CHG_TEMP;
 
 	switch (channel) {
 	case SEC_BAT_ADC_CHANNEL_TEMP:
@@ -1850,7 +1882,7 @@ static bool sec_bat_temperature_check(
 	} else {
 		/* Resume only through Samsung's normal temperature recovery path. */
 		if (battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING &&
-		    sec_bat_store_hold(battery))
+		    sec_bat_charge_hold(battery))
 			return false;
 
 		/* if recovered from not charging */
@@ -1903,8 +1935,16 @@ static void sec_bat_chg_temperature_check(
 			 (battery->cable_type == POWER_SUPPLY_TYPE_HV_ERR) ||
 			 (battery->cable_type == POWER_SUPPLY_TYPE_HV_MAINS_12V))) {
 		union power_supply_propval value;
-		if ((battery->chg_limit == SEC_BATTERY_CHG_TEMP_NONE) &&
-				(battery->chg_temp > battery->pdata->chg_high_temp_1st)) {
+		bool afc = sec_bat_afc_9v(battery) &&
+			battery->health == POWER_SUPPLY_HEALTH_GOOD;
+		bool hot = afc ? battery->chg_adc_failed ||
+			battery->chg_temp >= HERO_AFC_INPUT_LIMIT :
+			battery->chg_temp > battery->pdata->chg_high_temp_1st;
+		bool cool = afc ? !battery->chg_adc_failed &&
+			battery->chg_temp <= HERO_AFC_INPUT_RECOVER :
+			battery->chg_temp < battery->pdata->chg_high_temp_recovery;
+
+		if (battery->chg_limit == SEC_BATTERY_CHG_TEMP_NONE && hot) {
 			battery->chg_limit = SEC_BATTERY_CHG_TEMP_HIGH_1ST;
 			if (battery->wired_input_current > battery->pdata->chg_charging_limit_current) {
 				value.intval = battery->pdata->chg_charging_limit_current;
@@ -1914,7 +1954,7 @@ static void sec_bat_chg_temperature_check(
 				dev_info(battery->dev,"%s: Chg current is reduced by Temp: %d\n",
 						__func__, battery->chg_temp);
 			}
-		} else if ((battery->chg_limit == SEC_BATTERY_CHG_TEMP_HIGH_1ST) &&
+		} else if (!afc && (battery->chg_limit == SEC_BATTERY_CHG_TEMP_HIGH_1ST) &&
 				(battery->pre_chg_temp < battery->pdata->chg_high_temp_2nd) &&
 				(battery->chg_temp > battery->pdata->chg_high_temp_2nd)) {
 			battery->chg_limit = SEC_BATTERY_CHG_TEMP_HIGH_2ND;
@@ -1926,8 +1966,7 @@ static void sec_bat_chg_temperature_check(
 				dev_info(battery->dev,"%s: Chg current 2nd is reduced by Temp: %d\n",
 						__func__, battery->chg_temp);
 			}
-		} else if ((battery->chg_limit != SEC_BATTERY_CHG_TEMP_NONE) &&
-				(battery->chg_temp < battery->pdata->chg_high_temp_recovery)) {
+		} else if (battery->chg_limit != SEC_BATTERY_CHG_TEMP_NONE && cool) {
 			battery->chg_limit = SEC_BATTERY_CHG_TEMP_NONE;
 			value.intval = battery->pdata->charging_current
 				[battery->cable_type].input_current_limit;
@@ -2844,8 +2883,10 @@ static void sec_bat_get_temperature_info(
 			POWER_SUPPLY_PROP_TEMP_AMBIENT, value);
 
 		if (battery->pdata->chg_thermal_source) {
-			sec_bat_get_temperature_by_adc(battery,
+			battery->chg_adc_failed = !sec_bat_get_temperature_by_adc(battery,
 				   SEC_BAT_ADC_CHANNEL_CHG_TEMP, &value);
+			if (battery->chg_adc_failed)
+				value.intval = battery->chg_temp;
 			if (battery->pre_chg_temp == 0) {
 				battery->pre_chg_temp = value.intval;
 				battery->chg_temp = value.intval;
@@ -2952,16 +2993,6 @@ static void sec_bat_get_battery_info(
 			queue_delayed_work_on(0, battery->monitor_wqueue, &battery->siop_work, 0);
 		else
 			queue_delayed_work_on(0, battery->monitor_wqueue, &battery->siop_work, 0);
-	}
-
-	if (battery->store_mode) {
-		if (battery->capacity > 5 && battery->ignore_store_mode) {
-			battery->ignore_store_mode = false;
-			sec_bat_set_charging_current(battery);
-		} else if(battery->capacity <= 5 && !battery->ignore_store_mode) {
-			battery->ignore_store_mode = true;
-			sec_bat_set_charging_current(battery);
-		}
 	}
 
 #if defined(CONFIG_SW_SELF_DISCHARGING)
@@ -3094,6 +3125,13 @@ static unsigned int sec_bat_get_polling_time(
 			battery->polling_short = false;
 		}
 		break;
+	}
+
+	/* Reuse the existing monitor; avoid a 30 s blind spot near the trips. */
+	if (sec_bat_afc_9v(battery) && !battery->polling_in_sleep &&
+	    (battery->chg_temp >= 500 || battery->chg_adc_failed)) {
+		battery->polling_short = false;
+		battery->polling_time = min_t(unsigned int, battery->polling_time, 2);
 	}
 
 	if (battery->polling_short)
@@ -3627,12 +3665,39 @@ static void sec_bat_misc_event_work(struct work_struct *work)
 	queue_delayed_work(battery->monitor_wqueue, &battery->monitor_work, 0);
 }
 
+static void sec_bat_monitor_input_temperature(struct sec_battery_info *battery)
+{
+#if !defined(CONFIG_SEC_FACTORY)
+	bool limited = battery->afc_charge_limited;
+
+	/* Combined battery/charger protection always takes precedence. */
+	if (battery->pdata->mix_temp_check)
+		sec_bat_mix_temperature_check(battery);
+	if (battery->pdata->chg_temp_check || battery->pdata->wpc_temp_check)
+		sec_bat_chg_temperature_check(battery);
+
+	if (sec_bat_afc_9v(battery) && !battery->mix_limit &&
+	    battery->health == POWER_SUPPLY_HEALTH_GOOD) {
+		if (battery->chg_adc_failed ||
+		    battery->chg_temp > battery->pdata->chg_high_temp_1st)
+			limited = true;
+		else if (battery->chg_temp < battery->pdata->chg_high_temp_recovery)
+			limited = false;
+		if (battery->afc_charge_limited != limited) {
+			battery->afc_charge_limited = limited;
+			sec_bat_set_charging_current(battery);
+		}
+	}
+#endif
+}
+
 static void sec_bat_monitor_work(
 				struct work_struct *work)
 {
 	struct sec_battery_info *battery =
 		container_of(work, struct sec_battery_info,
 		monitor_work.work);
+	bool was_held;
 	static struct timespec64 old_ts;
 	struct timespec64 c_ts;
 	union power_supply_propval value;
@@ -3731,8 +3796,17 @@ static void sec_bat_monitor_work(
 		goto continue_monitor;
 
 	/* 4. temperature check */
-	if (!sec_bat_temperature_check(battery))
+	was_held = battery->store_hold || battery->afc_charge_hold;
+	if (!sec_bat_temperature_check(battery)) {
+		/* A charge hold and the first resume cycle both return early.
+		 * The input buck still powers the board in either case.
+		 */
+		if ((was_held || battery->store_hold || battery->afc_charge_hold) && !battery->slate_mode &&
+		    battery->health == POWER_SUPPLY_HEALTH_GOOD &&
+		    battery->cable_type == POWER_SUPPLY_TYPE_HV_MAINS)
+			sec_bat_monitor_input_temperature(battery);
 		goto continue_monitor;
+	}
 
 	if (!sec_bat_wc_heating_time_management(battery))
 		goto continue_monitor;
@@ -3770,15 +3844,7 @@ static void sec_bat_monitor_work(
 	if (battery->pdata->monitor_additional_check)
 		battery->pdata->monitor_additional_check();
 
-#if !defined(CONFIG_SEC_FACTORY)
-	/* 7. battery temperature check */
-	if (battery->pdata->mix_temp_check)
-		sec_bat_mix_temperature_check(battery);
-
-	/* 7. charger temperature check */
-	if (battery->pdata->chg_temp_check | battery->pdata->wpc_temp_check)
-		sec_bat_chg_temperature_check(battery);
-#endif
+	sec_bat_monitor_input_temperature(battery);
 	if ((battery->cable_type == POWER_SUPPLY_TYPE_WIRELESS ||
 		battery->cable_type == POWER_SUPPLY_TYPE_WIRELESS_STAND ||
 		battery->cable_type == POWER_SUPPLY_TYPE_WIRELESS_PACK_TA) &&
@@ -3811,8 +3877,12 @@ continue_monitor:
 			"%s: battery->stability_test(%d), battery->eng_not_full_status(%d)\n",
 			__func__, battery->stability_test, battery->eng_not_full_status);
 #endif
+	if (battery->cable_type == POWER_SUPPLY_TYPE_BATTERY) {
+		battery->afc_charge_hold = false;
+		battery->afc_charge_limited = false;
+	}
 	/* CHARGING_OFF leaves the input buck enabled, unlike Slate mode. */
-	if (sec_bat_store_hold(battery) && !battery->slate_mode &&
+	if (sec_bat_charge_hold(battery) && !battery->slate_mode &&
 	    !battery->charging_block &&
 	    (battery->status == POWER_SUPPLY_STATUS_CHARGING ||
 	     battery->status == POWER_SUPPLY_STATUS_FULL)) {
@@ -7239,13 +7309,6 @@ static int sec_bat_parse_dt(struct device *dev,
 		pdata->pre_wc_afc_input_current = 500;
 	}
 
-	ret = of_property_read_u32(np, "battery,store_mode_afc_input_current",
-		&pdata->store_mode_afc_input_current);
-	if (ret) {
-		pr_info("%s : store_mode_afc_input_current is Empty\n", __func__);
-		pdata->store_mode_afc_input_current = 440;
-	}
-
 	ret = of_property_read_u32(np, "battery,store_mode_hv_wireless_input_current",
 		&pdata->store_mode_hv_wireless_input_current);
 	if (ret) {
@@ -8013,7 +8076,6 @@ static int sec_battery_probe(struct platform_device *pdev)
 	battery->factory_mode = false;
 	/* Userspace enables store mode through sysfs when requested. */
 	battery->store_mode = false;
-	battery->ignore_store_mode = false;
 	battery->slate_mode = false;
 	battery->is_hc_usb = false;
 	battery->ignore_siop = false;
