@@ -10,8 +10,10 @@
 #include <linux/acpi.h>
 #include <linux/bitfield.h>
 #include <linux/bpf_defs.h>
+#include <linux/debugfs.h>
 #include <linux/extable.h>
 #include <linux/kfence.h>
+#include <linux/seq_file.h>
 #include <linux/signal.h>
 #include <linux/mm.h>
 #include <linux/hardirq.h>
@@ -38,6 +40,7 @@
 #include <asm/daifflags.h>
 #include <asm/debug-monitors.h>
 #include <asm/esr.h>
+#include <asm/hero2lte-tlbi.h>
 #include <asm/kprobes.h>
 #include <asm/mte.h>
 #include <asm/processor.h>
@@ -862,6 +865,50 @@ static int do_alignment_fault(unsigned long far, unsigned long esr,
 	do_bad_area(far, esr, regs);
 	return 0;
 }
+
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+/* Format M1 TLB events only on demand, outside exception entry. */
+DEFINE_PER_CPU(struct hero2lte_tlb_stats, hero2lte_tlb_el0);
+DEFINE_PER_CPU(struct hero2lte_tlb_stats, hero2lte_tlb_el1);
+DEFINE_PER_CPU(unsigned long, hero2lte_uaccess_irqs);
+
+static void hero2lte_tlb_show_level(struct seq_file *m, unsigned int cpu, int el,
+				    const struct hero2lte_tlb_stats *stats)
+{
+	unsigned long pc = READ_ONCE(stats->pc);
+
+	/* Live counters. Fields may advance independently during a read. */
+	seq_printf(m, "cpu%u EL%d iabt=%lu dabt=%lu exhausted=%lu burst=%lu last_tick=%lu esr=%#lx",
+		   cpu, el, READ_ONCE(stats->iabt), READ_ONCE(stats->dabt),
+		   READ_ONCE(stats->exhausted), READ_ONCE(stats->retries),
+		   READ_ONCE(stats->last), READ_ONCE(stats->esr));
+	if (el) {
+		seq_printf(m, " uaccess_irqs=%lu", READ_ONCE(per_cpu(hero2lte_uaccess_irqs, cpu)));
+		if (pc)
+			seq_printf(m, " pc=%pS", (void *)pc);
+	}
+	seq_putc(m, '\n');
+}
+
+static int hero2lte_tlb_show(struct seq_file *m, void *unused)
+{
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		hero2lte_tlb_show_level(m, cpu, 0, per_cpu_ptr(&hero2lte_tlb_el0, cpu));
+		hero2lte_tlb_show_level(m, cpu, 1, per_cpu_ptr(&hero2lte_tlb_el1, cpu));
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(hero2lte_tlb);
+
+static int __init hero2lte_tlb_init(void)
+{
+	debugfs_create_file("hero2lte_tlb", 0400, NULL, NULL, &hero2lte_tlb_fops);
+	return 0;
+}
+late_initcall(hero2lte_tlb_init);
+#endif /* CONFIG_ARM64_HERO2LTE_TLBI */
 
 static int do_bad(unsigned long far, unsigned long esr, struct pt_regs *regs)
 {

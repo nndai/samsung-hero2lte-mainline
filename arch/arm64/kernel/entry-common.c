@@ -7,7 +7,6 @@
 
 #include <linux/context_tracking.h>
 #include <linux/irq-entry-common.h>
-#include <linux/jiffies.h>
 #include <linux/kasan.h>
 #include <linux/linkage.h>
 #include <linux/livepatch.h>
@@ -382,56 +381,6 @@ static void noinstr el1_abort(struct pt_regs *regs, unsigned long esr,
 	arm64_exit_to_kernel_mode(regs, state);
 }
 
-#ifdef CONFIG_ARM64_HERO2LTE_TLBI
-#define HERO2LTE_TLB_RETRIES	8
-
-struct hero2lte_tlb_burst {
-	unsigned long last;
-	unsigned int retries;
-	bool reporting;
-};
-
-static DEFINE_PER_CPU(struct hero2lte_tlb_burst, hero2lte_tlb_burst);
-
-/*
- * entry.S has flushed this M1's TLB with DAIF masked. Share the budget
- * across PCs and both abort classes so alternating faults cannot spin.
- * Only a full second without a conflict starts a new burst on this CPU.
- */
-asmlinkage void noinstr hero2lte_el1_tlb_conflict(struct pt_regs *regs,
-						  unsigned long esr, unsigned long far)
-{
-	struct hero2lte_tlb_burst *burst = raw_cpu_ptr(&hero2lte_tlb_burst);
-	unsigned long now = jiffies;
-	irqentry_state_t state;
-	unsigned int retry;
-
-	if (time_after_eq(now, burst->last + HZ))
-		burst->retries = 0;
-	burst->last = now;
-	if (burst->retries >= HERO2LTE_TLB_RETRIES) {
-		el1_abort(regs, esr, far);
-		return;
-	}
-
-	retry = ++burst->retries;
-	state = arm64_enter_from_kernel_mode(regs);
-	if (!burst->reporting) {
-		burst->reporting = true;
-		instrumentation_begin();
-		printk_deferred("hero2lte: TLB conflict CPU%u %s ESR=%#lx PC=%pS retry %u/%u\n",
-				raw_smp_processor_id(),
-				ESR_ELx_EC(esr) == ESR_ELx_EC_IABT_CUR ? "IABT" : "DABT",
-				esr, (void *)instruction_pointer(regs),
-				retry, HERO2LTE_TLB_RETRIES);
-		instrumentation_end();
-		burst->reporting = false;
-	}
-	/* Retry the saved PC on the CPU whose local TLB we invalidated. */
-	__arm64_exit_to_kernel_mode(regs, state);
-}
-#endif /* CONFIG_ARM64_HERO2LTE_TLBI */
-
 static void noinstr el1_pc(struct pt_regs *regs, unsigned long esr)
 {
 	unsigned long far = read_sysreg(far_el1);
@@ -654,31 +603,24 @@ asmlinkage void noinstr el1h_64_error_handler(struct pt_regs *regs)
 	irqentry_nmi_exit(regs, state);
 }
 
-static void noinstr el0_da(struct pt_regs *regs, unsigned long esr)
+static void noinstr el0_abort(struct pt_regs *regs, unsigned long esr)
 {
 	unsigned long far = read_sysreg(far_el1);
+	bool retry = false;
 
-	arm64_enter_from_user_mode(regs);
-	local_daif_restore(DAIF_PROCCTX);
-	do_mem_abort(far, esr, regs);
-	arm64_exit_to_user_mode(regs);
-}
-
-static void noinstr el0_ia(struct pt_regs *regs, unsigned long esr)
-{
-	unsigned long far = read_sysreg(far_el1);
-
-	/*
-	 * We've taken an instruction abort from userspace and not yet
-	 * re-enabled IRQs. If the address is a kernel address, apply
-	 * BP hardening prior to enabling IRQs and pre-emption.
-	 */
-	if (!is_ttbr0_addr(far))
+	/* Harden kernel-address instruction aborts before re-enabling IRQs. */
+	if (ESR_ELx_EC(esr) == ESR_ELx_EC_IABT_LOW && !is_ttbr0_addr(far))
 		arm64_apply_bp_hardening();
 
 	arm64_enter_from_user_mode(regs);
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	/* Keep the local invalidation on the faulting CPU, before IRQs. */
+	if (unlikely((esr & ESR_ELx_FSC) == ESR_ELx_FSC_TLB_CONFLICT))
+		retry = hero2lte_el0_tlb_conflict(regs, esr);
+#endif
 	local_daif_restore(DAIF_PROCCTX);
-	do_mem_abort(far, esr, regs);
+	if (!retry)
+		do_mem_abort(far, esr, regs);
 	arm64_exit_to_user_mode(regs);
 }
 
@@ -866,10 +808,8 @@ asmlinkage void noinstr el0t_64_sync_handler(struct pt_regs *regs)
 		el0_svc(regs);
 		break;
 	case ESR_ELx_EC_DABT_LOW:
-		el0_da(regs, esr);
-		break;
 	case ESR_ELx_EC_IABT_LOW:
-		el0_ia(regs, esr);
+		el0_abort(regs, esr);
 		break;
 	case ESR_ELx_EC_FP_ASIMD:
 		el0_fpsimd_acc(regs, esr);
@@ -1016,10 +956,8 @@ asmlinkage void noinstr el0t_32_sync_handler(struct pt_regs *regs)
 		el0_svc_compat(regs);
 		break;
 	case ESR_ELx_EC_DABT_LOW:
-		el0_da(regs, esr);
-		break;
 	case ESR_ELx_EC_IABT_LOW:
-		el0_ia(regs, esr);
+		el0_abort(regs, esr);
 		break;
 	case ESR_ELx_EC_FP_ASIMD:
 		el0_fpsimd_acc(regs, esr);

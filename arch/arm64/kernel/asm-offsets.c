@@ -17,6 +17,7 @@
 #include <linux/suspend.h>
 #include <asm/cpufeature.h>
 #include <asm/fixmap.h>
+#include <asm/hero2lte-tlbi.h>
 #include <asm/thread_info.h>
 #include <asm/memory.h>
 #include <asm/smp_plat.h>
@@ -26,6 +27,17 @@
 
 int main(void)
 {
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	DEFINE(HERO_TLB_HZ,		HZ);
+	OFFSET(HERO_TLB_LAST,		hero2lte_tlb_stats, last);
+	OFFSET(HERO_TLB_RETRIES,	hero2lte_tlb_stats, retries);
+	OFFSET(HERO_TLB_IABT,		hero2lte_tlb_stats, iabt);
+	OFFSET(HERO_TLB_DABT,		hero2lte_tlb_stats, dabt);
+	OFFSET(HERO_TLB_EXHAUSTED,	hero2lte_tlb_stats, exhausted);
+	OFFSET(HERO_TLB_PC,		hero2lte_tlb_stats, pc);
+	OFFSET(HERO_TLB_ESR,		hero2lte_tlb_stats, esr);
+	BLANK();
+#endif
   DEFINE(TSK_TI_CPU,		offsetof(struct task_struct, thread_info.cpu));
   DEFINE(TSK_TI_FLAGS,		offsetof(struct task_struct, thread_info.flags));
   DEFINE(TSK_TI_PREEMPT,	offsetof(struct task_struct, thread_info.preempt_count));

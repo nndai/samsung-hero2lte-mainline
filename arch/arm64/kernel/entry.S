@@ -383,7 +383,7 @@ alternative_else_nop_endif
 	.endm
 
 #ifdef CONFIG_ARM64_HERO2LTE_TLBI
-	/* Both the return workaround and conflict recovery are M1-only. */
+	/* Return, uaccess IRQ and conflict workarounds are M1-only. */
 	.macro	hero2lte_m1_flush, id:req, tmp:req, skip:req
 	mrs	x\id, midr_el1
 	mov	w\tmp, #0x11
@@ -394,6 +394,44 @@ alternative_else_nop_endif
 	tlbi	vmalle1
 	dsb	nsh
 	isb
+	.endm
+
+	/*
+	 * Samsung ETI2 handles either abort locally, with IRQs still masked.
+	 * x0 = pt_regs, x1 = ESR. Preserve both for normal fault handling.
+	 * Each CPU has independent EL0 and EL1 budgets. Alternating between
+	 * PCs or instruction/data aborts must not bypass the retry limit.
+	 */
+	.macro	hero2lte_retry, stats:req, iabt:req, skip:req
+	hero2lte_m1_flush 3, 4, \skip
+	adr_this_cpu x3, \stats, x4
+	ldr_l	x4, jiffies
+	ldr	x5, [x3, #HERO_TLB_LAST]
+	ldr	x6, [x3, #HERO_TLB_RETRIES]
+	sub	x5, x4, x5
+	cmp	x5, #HERO_TLB_HZ
+	csel	x6, xzr, x6, hs
+	str	x4, [x3, #HERO_TLB_LAST]
+	ldr	x5, [x0, #S_PC]
+	str	x5, [x3, #HERO_TLB_PC]
+	str	x1, [x3, #HERO_TLB_ESR]
+	ubfx	x2, x1, #ESR_ELx_EC_SHIFT, #ESR_ELx_EC_WIDTH
+	cmp	x2, #\iabt
+	add	x4, x3, #HERO_TLB_IABT
+	add	x5, x3, #HERO_TLB_DABT
+	csel	x4, x4, x5, eq
+	ldr	x5, [x4]
+	add	x5, x5, #1
+	str	x5, [x4]
+	cmp	x6, #HERO2LTE_TLB_RETRIES
+	b.lo	.Lretry\@
+	ldr	x5, [x3, #HERO_TLB_EXHAUSTED]
+	add	x5, x5, #1
+	str	x5, [x3, #HERO_TLB_EXHAUSTED]
+	b	\skip
+.Lretry\@:
+	add	x6, x6, #1
+	str	x6, [x3, #HERO_TLB_RETRIES]
 	.endm
 #endif /* CONFIG_ARM64_HERO2LTE_TLBI */
 
@@ -638,6 +676,18 @@ SYM_CODE_START_LOCAL(__bad_stack)
 	ASM_BUG()
 SYM_CODE_END(__bad_stack)
 
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+/* el0_abort() has checked the lower-EL abort class and FSC. */
+SYM_FUNC_START(hero2lte_el0_tlb_conflict)
+	hero2lte_retry hero2lte_tlb_el0, ESR_ELx_EC_IABT_LOW, .Lnormal_el0
+	mov	w0, #1
+	ret
+.Lnormal_el0:
+	mov	w0, wzr
+	ret
+SYM_FUNC_END(hero2lte_el0_tlb_conflict)
+#endif
+
 
 	.macro entry_handler el:req, ht:req, regsize:req, label:req
 SYM_CODE_START_LOCAL(el\el\ht\()_\regsize\()_\label)
@@ -646,9 +696,8 @@ SYM_CODE_START_LOCAL(el\el\ht\()_\regsize\()_\label)
 #ifdef CONFIG_ARM64_HERO2LTE_TLBI
 	.ifc	el\el\ht\()_\regsize\()_\label,el1h_64_sync
 	/*
-	 * Samsung 3.18/4.4 handle both aborts before re-enabling IRQs.
-	 * A conflict can affect the first instruction of a C handler.
-	 * Invalidate locally before calling C, with pt_regs already saved.
+	 * Like 3.18/4.4, retry directly via kernel_exit. No printk, C entry
+	 * tracking or preemption between the local flush and the retry.
 	 */
 	mrs	x1, esr_el1
 	and	x2, x1, #ESR_ELx_FSC
@@ -660,12 +709,29 @@ SYM_CODE_START_LOCAL(el\el\ht\()_\regsize\()_\label)
 	cmp	x2, #ESR_ELx_EC_DABT_CUR
 	b.ne	.Lnormal_sync
 .Lm1_conflict:
-	hero2lte_m1_flush 3, 4, .Lnormal_sync
-	mrs	x2, far_el1
-	bl	hero2lte_el1_tlb_conflict
+	hero2lte_retry hero2lte_tlb_el1, ESR_ELx_EC_IABT_CUR, .Lnormal_sync
 	b	ret_to_kernel
 .Lnormal_sync:
 	.endif
+#ifdef CONFIG_ARM64_SW_TTBR0_PAN
+	.ifc	el\el\ht\()_\regsize\()_\label,el1h_64_irq
+	/*
+	 * Only an IRQ that interrupted uaccess just switched from an
+	 * active ASID to the reserved one in __swpan_entry_el1. Flush
+	 * before fetching the C IRQ handler, where M1 has seen IABT.
+	 */
+alternative_if ARM64_HAS_PAN
+	b	.Lnormal_irq
+alternative_else_nop_endif
+	tbnz	x23, #22, .Lnormal_irq		// emulated PSR_PAN_BIT
+	hero2lte_m1_flush 3, 4, .Lnormal_irq
+	adr_this_cpu x3, hero2lte_uaccess_irqs, x4
+	ldr	x4, [x3]
+	add	x4, x4, #1
+	str	x4, [x3]
+.Lnormal_irq:
+	.endif
+#endif /* CONFIG_ARM64_SW_TTBR0_PAN */
 #endif /* CONFIG_ARM64_HERO2LTE_TLBI */
 	bl	el\el\ht\()_\regsize\()_\label\()_handler
 	.if \el == 0

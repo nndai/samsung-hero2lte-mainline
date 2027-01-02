@@ -44,7 +44,23 @@ static inline void cpu_set_reserved_ttbr0_nosync(void)
 {
 	unsigned long ttbr = phys_to_ttbr(__pa_symbol(reserved_pg_dir));
 
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	/*
+	 * ETI2 orders the reserved TTBR0 write with local VA-zero
+	 * invalidations across all ASIDs. Keep this out of the frequent
+	 * SW PAN uaccess toggles and the active TTBR0 install.
+	 */
+	asm volatile("tlbi vaae1, xzr\n"
+		     "dsb nsh\n"
+		     "tlbi vaae1, xzr\n"
+		     "msr ttbr0_el1, %0\n"
+		     "tlbi vaae1, xzr\n"
+		     "isb\n"
+		     "tlbi vaae1, xzr\n"
+		     "dsb nsh" : : "r" (ttbr) : "memory");
+#else
 	write_sysreg(ttbr, ttbr0_el1);
+#endif
 }
 
 static inline void cpu_set_reserved_ttbr0(void)

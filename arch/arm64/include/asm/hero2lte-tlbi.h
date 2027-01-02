@@ -2,6 +2,23 @@
 #ifndef __ASM_HERO2LTE_TLBI_H
 #define __ASM_HERO2LTE_TLBI_H
 
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+#define HERO2LTE_TLB_RETRIES	8
+
+#ifndef __ASSEMBLER__
+/* One writer per CPU and exception level, with interrupts masked. */
+struct hero2lte_tlb_stats {
+	unsigned long last;
+	unsigned long retries;
+	unsigned long iabt;
+	unsigned long dabt;
+	unsigned long exhausted;
+	unsigned long pc;
+	unsigned long esr;
+};
+#endif
+#endif /* CONFIG_ARM64_HERO2LTE_TLBI */
+
 /* Live TTBR1/ASID updates, following the Exynos8890 3.18 and 4.4 trees.
  * Keep the surrounding 7.3 TTBR0 reservations and barriers in the caller.
  */
