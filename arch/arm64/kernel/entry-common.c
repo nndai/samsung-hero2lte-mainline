@@ -7,6 +7,7 @@
 
 #include <linux/context_tracking.h>
 #include <linux/irq-entry-common.h>
+#include <linux/jiffies.h>
 #include <linux/kasan.h>
 #include <linux/linkage.h>
 #include <linux/livepatch.h>
@@ -370,9 +371,9 @@ UNHANDLED(el1t, 64, irq)
 UNHANDLED(el1t, 64, fiq)
 UNHANDLED(el1t, 64, error)
 
-static void noinstr el1_abort(struct pt_regs *regs, unsigned long esr)
+static void noinstr el1_abort(struct pt_regs *regs, unsigned long esr,
+			      unsigned long far)
 {
-	unsigned long far = read_sysreg(far_el1);
 	irqentry_state_t state;
 
 	state = arm64_enter_from_kernel_mode(regs);
@@ -380,6 +381,56 @@ static void noinstr el1_abort(struct pt_regs *regs, unsigned long esr)
 	do_mem_abort(far, esr, regs);
 	arm64_exit_to_kernel_mode(regs, state);
 }
+
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+#define HERO2LTE_TLB_RETRIES	8
+
+struct hero2lte_tlb_burst {
+	unsigned long last;
+	unsigned int retries;
+	bool reporting;
+};
+
+static DEFINE_PER_CPU(struct hero2lte_tlb_burst, hero2lte_tlb_burst);
+
+/*
+ * entry.S has flushed this M1's TLB with DAIF masked. Share the budget
+ * across PCs and both abort classes so alternating faults cannot spin.
+ * Only a full second without a conflict starts a new burst on this CPU.
+ */
+asmlinkage void noinstr hero2lte_el1_tlb_conflict(struct pt_regs *regs,
+						  unsigned long esr, unsigned long far)
+{
+	struct hero2lte_tlb_burst *burst = raw_cpu_ptr(&hero2lte_tlb_burst);
+	unsigned long now = jiffies;
+	irqentry_state_t state;
+	unsigned int retry;
+
+	if (time_after_eq(now, burst->last + HZ))
+		burst->retries = 0;
+	burst->last = now;
+	if (burst->retries >= HERO2LTE_TLB_RETRIES) {
+		el1_abort(regs, esr, far);
+		return;
+	}
+
+	retry = ++burst->retries;
+	state = arm64_enter_from_kernel_mode(regs);
+	if (!burst->reporting) {
+		burst->reporting = true;
+		instrumentation_begin();
+		printk_deferred("hero2lte: TLB conflict CPU%u %s ESR=%#lx PC=%pS retry %u/%u\n",
+				raw_smp_processor_id(),
+				ESR_ELx_EC(esr) == ESR_ELx_EC_IABT_CUR ? "IABT" : "DABT",
+				esr, (void *)instruction_pointer(regs),
+				retry, HERO2LTE_TLB_RETRIES);
+		instrumentation_end();
+		burst->reporting = false;
+	}
+	/* Retry the saved PC on the CPU whose local TLB we invalidated. */
+	__arm64_exit_to_kernel_mode(regs, state);
+}
+#endif /* CONFIG_ARM64_HERO2LTE_TLBI */
 
 static void noinstr el1_pc(struct pt_regs *regs, unsigned long esr)
 {
@@ -504,7 +555,7 @@ asmlinkage void noinstr el1h_64_sync_handler(struct pt_regs *regs)
 	switch (ESR_ELx_EC(esr)) {
 	case ESR_ELx_EC_DABT_CUR:
 	case ESR_ELx_EC_IABT_CUR:
-		el1_abort(regs, esr);
+		el1_abort(regs, esr, read_sysreg(far_el1));
 		break;
 	/*
 	 * We don't handle ESR_ELx_EC_SP_ALIGN, since we will have hit a

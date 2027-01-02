@@ -382,6 +382,21 @@ alternative_else_nop_endif
 	*/
 	.endm
 
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	/* Both the return workaround and conflict recovery are M1-only. */
+	.macro	hero2lte_m1_flush, id:req, tmp:req, skip:req
+	mrs	x\id, midr_el1
+	mov	w\tmp, #0x11
+	movk	w\tmp, #0x531f, lsl #16
+	cmp	w\id, w\tmp
+	b.ne	\skip
+	dsb	nshst
+	tlbi	vmalle1
+	dsb	nsh
+	isb
+	.endm
+#endif /* CONFIG_ARM64_HERO2LTE_TLBI */
+
 	.macro	kernel_exit, el
 	.if	\el != 0
 	pcpu_gprs_exit	tsk, sp, x0
@@ -461,15 +476,7 @@ alternative_else_nop_endif
 	 * vendor local TLB conflict recovery sequence here, after SW PAN
 	 * restores TTBR0 and before the KPTI trampoline changes TTBR1.
 	 */
-	mrs	x0, midr_el1
-	mov	w1, #0x11
-	movk	w1, #0x531f, lsl #16
-	cmp	w0, w1
-	b.ne	.Lhero_ret_done\@
-	dsb	nshst
-	tlbi	vmalle1
-	dsb	nsh
-	isb
+	hero2lte_m1_flush 0, 1, .Lhero_ret_done\@
 .Lhero_ret_done\@:
 #endif
 	.endif
@@ -636,6 +643,30 @@ SYM_CODE_END(__bad_stack)
 SYM_CODE_START_LOCAL(el\el\ht\()_\regsize\()_\label)
 	kernel_entry \el, \regsize
 	mov	x0, sp
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+	.ifc	el\el\ht\()_\regsize\()_\label,el1h_64_sync
+	/*
+	 * Samsung 3.18/4.4 handle both aborts before re-enabling IRQs.
+	 * A conflict can affect the first instruction of a C handler.
+	 * Invalidate locally before calling C, with pt_regs already saved.
+	 */
+	mrs	x1, esr_el1
+	and	x2, x1, #ESR_ELx_FSC
+	cmp	x2, #ESR_ELx_FSC_TLB_CONFLICT
+	b.ne	.Lnormal_sync
+	ubfx	x2, x1, #ESR_ELx_EC_SHIFT, #ESR_ELx_EC_WIDTH
+	cmp	x2, #ESR_ELx_EC_IABT_CUR
+	b.eq	.Lm1_conflict
+	cmp	x2, #ESR_ELx_EC_DABT_CUR
+	b.ne	.Lnormal_sync
+.Lm1_conflict:
+	hero2lte_m1_flush 3, 4, .Lnormal_sync
+	mrs	x2, far_el1
+	bl	hero2lte_el1_tlb_conflict
+	b	ret_to_kernel
+.Lnormal_sync:
+	.endif
+#endif /* CONFIG_ARM64_HERO2LTE_TLBI */
 	bl	el\el\ht\()_\regsize\()_\label\()_handler
 	.if \el == 0
 	b	ret_to_user

@@ -38,6 +38,11 @@ asmlinkage void el1h_64_irq_handler(struct pt_regs *regs);
 asmlinkage void el1h_64_fiq_handler(struct pt_regs *regs);
 asmlinkage void el1h_64_error_handler(struct pt_regs *regs);
 
+#ifdef CONFIG_ARM64_HERO2LTE_TLBI
+asmlinkage void hero2lte_el1_tlb_conflict(struct pt_regs *regs, unsigned long esr,
+					  unsigned long far);
+#endif
+
 asmlinkage void el0t_64_sync_handler(struct pt_regs *regs);
 asmlinkage void el0t_64_irq_handler(struct pt_regs *regs);
 asmlinkage void el0t_64_fiq_handler(struct pt_regs *regs);

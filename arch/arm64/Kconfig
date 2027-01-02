@@ -464,6 +464,9 @@ config ARM64_HERO2LTE_TLBI
 	help
 	  Apply the hero2lte vendor TLBI sequence to all CPUs at MMU enable
 	  and address-space switches, KPTI, SW PAN and CPU resume.
+	  On Mongoose M1, also invalidate the local TLB on return to EL0
+	  and retry EL1 instruction and data TLB conflicts up to eight
+	  times per CPU until a second passes without another conflict.
 	  Dedicated hero2lte test images only.
 
 config ARM64_WORKAROUND_CLEAN_CACHE
